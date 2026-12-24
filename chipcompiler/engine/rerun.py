@@ -341,7 +341,9 @@ def _run_selected(
                 steps=steps,
                 rerun=rerun,
                 observer=observer,
-                prepare_step=lambda step: _reset_step_artifacts(step, output_dirs[step.name]),
+                prepare_step=lambda step: _reset_step_artifacts(
+                    step, output_dirs[step.name], workspace=flow.workspace
+                ),
             )
 
     from chipcompiler.engine.execution import ExecutionPlan, execute
@@ -415,7 +417,7 @@ def _validated_output_dirs(workspace: Workspace, steps: list[WorkspaceStep]) -> 
     return output_dirs
 
 
-def _reset_step_artifacts(step: WorkspaceStep, output_dir: Path) -> None:
+def _reset_step_artifacts(step: WorkspaceStep, output_dir: Path, *, workspace: Workspace) -> None:
     """Invalidate results only when the selected step is about to execute."""
     from chipcompiler.engine.workspace.reset import _reset_step_subflow
 
@@ -433,7 +435,7 @@ def _reset_step_artifacts(step: WorkspaceStep, output_dir: Path) -> None:
     if step.name == StepEnum.STA.value:
         from chipcompiler.tools.ecc.sta_artifacts import discard_sta_step_artifacts
 
-        discard_sta_step_artifacts(step, clear_corner_logs=True)
+        discard_sta_step_artifacts(step, workspace=workspace, clear_corner_logs=True)
     else:
         discard_step_analysis_and_checklist(step)
 

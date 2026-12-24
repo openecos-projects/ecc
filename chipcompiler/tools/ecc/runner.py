@@ -58,7 +58,12 @@ from chipcompiler.tools.ecc.rcx_artifacts import (
     resolve_rcx_dirs,
     wipe_stale_spef_artifacts,
 )
-from chipcompiler.tools.ecc.sta_artifacts import discard_sta_outputs, run_sta_attempt
+from chipcompiler.tools.ecc.sta_artifacts import (
+    discard_sta_outputs,
+    record_sta_published_corners,
+    run_sta_attempt,
+    sta_signoff_item_corners,
+)
 from chipcompiler.tools.ecc.sta_qor import (
     POST_SYNTHESIS_STA_CORNER,
     sta_artifact_directory,
@@ -1393,7 +1398,7 @@ def run_sta(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
         module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
         return module is not None and run_prepared_sta(workspace, step, module)
 
-    return run_sta_attempt(step, execute)
+    return run_sta_attempt(step, execute, workspace=workspace)
 
 
 def run_prepared_sta(workspace, step, ecc_module, execute_corner=None) -> bool:
@@ -1405,6 +1410,7 @@ def run_prepared_sta(workspace, step, ecc_module, execute_corner=None) -> bool:
         workspace.logger.error("No signoff STA items found")
         sub_flow.update_step(step_name=EccSubFlowEnum.run_sta.value, state=StateEnum.Imcomplete)
         return False
+    record_sta_published_corners(step, sta_signoff_item_corners(signoff_items))
     sta_config = _workspace_sta_config_path(workspace)
     if sta_config is None:
         workspace.logger.error("workspace STA config path is not configured")

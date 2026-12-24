@@ -19,7 +19,12 @@ from chipcompiler.tools.ecc.corner_runner import (
     isolated_corner_module,
     run_corner_processes,
 )
-from chipcompiler.tools.ecc.sta_artifacts import copy_sta_artifact, run_sta_attempt
+from chipcompiler.tools.ecc.sta_artifacts import (
+    copy_sta_artifact,
+    record_sta_published_corners,
+    run_sta_attempt,
+    sta_signoff_item_corners,
+)
 from chipcompiler.utility.path import MissingPathError, require_path
 
 
@@ -132,6 +137,7 @@ class _ParallelTiming:
 def run_parallel_sta(workspace, step, ecc_module, workers):
     def execute() -> bool:
         items = runner.collect_sta_signoff_items(workspace, step)
+        record_sta_published_corners(step, sta_signoff_item_corners(items))
         if not step.analysis.dir:
             return False
         module = runner.get_eda_instance(workspace, step, ecc_module)
@@ -148,4 +154,4 @@ def run_parallel_sta(workspace, step, ecc_module, workers):
         except MissingPathError:
             return False
 
-    return run_sta_attempt(step, execute)
+    return run_sta_attempt(step, execute, workspace=workspace)

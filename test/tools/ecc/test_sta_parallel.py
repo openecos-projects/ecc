@@ -15,6 +15,7 @@ from chipcompiler.data import Workspace
 from chipcompiler.tools.ecc import corner_runner
 from chipcompiler.tools.ecc import sta_parallel as sta
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
+from chipcompiler.tools.ecc.sta_artifacts import record_sta_published_corners
 from chipcompiler.tools.ecc.sta_qor import sta_artifact_directory
 from test.tools.ecc.sta_requests import sta_config
 
@@ -304,6 +305,10 @@ def test_failed_validation_clears_stale_corner_and_aggregate(tmp_path, monkeypat
     workspace = Workspace(directory=tmp_path)
     step = build_step(workspace, "sta", None, None)
     build_step_space(step)
+    assert step.report.dir is not None
+    notes = step.report.dir / "notes_2026/review/baseline.sdf.gz"
+    notes.parent.mkdir(parents=True)
+    notes.write_text("review")
     item = dict(corner="MAX", temperature=125, rcx_corner="rcworst")
     corners = []
     for root, filename in (
@@ -323,6 +328,7 @@ def test_failed_validation_clears_stale_corner_and_aggregate(tmp_path, monkeypat
     monkeypatch.setattr(sta.runner, "run_prepared_sta", lambda *_: False)
     assert sta.run_parallel_sta(workspace, step, None, 2) is False
     assert not any(path.exists() for path in [*corners, aggregate])
+    assert notes.read_text() == "review"
     assert step.data.dir is not None and not list(step.data.dir.glob("ecc-sta-*"))
 
 
@@ -336,12 +342,21 @@ def test_sta_isolates_results_from_startup_through_publication(
     build_step_space(step)
     root = step.directory
     assert root is not None
+    config = tmp_path / "sta.json"
+    config.write_text(json.dumps(sta_config(signoff=[{"MAX": ["Cworst"]}])))
+    workspace.config["sta"] = config
+    record_sta_published_corners(step, ["REMOVED_125/RCworst"])
     stale = root / "report/REMOVED_125/RCworst"
     stale.mkdir(parents=True)
     (stale / "qor_summary.rpt").write_text("old")
-    notes = root / "report/notes/review/README.md"
-    notes.parent.mkdir(parents=True)
-    notes.write_text("review")
+    notes = [
+        root / "report/notes/review/README.md",
+        root / "report/notes_2026/review/baseline.sdf.gz",
+        root / "feature/notes_2026/review/qor_summary.json",
+    ]
+    for path in notes:
+        path.parent.mkdir(parents=True)
+        path.write_text("review")
     log = root / "log/sta-corner-0.log"
     results = [
         root / "feature/sta.db.json",
@@ -380,7 +395,7 @@ def test_sta_isolates_results_from_startup_through_publication(
             run()
     else:
         assert run() is (outcome == "success")
-    assert notes.read_text() == "review"
+    assert all(path.read_text() == "review" for path in notes)
     assert log.read_text() == "current diagnostics"
     published = [corner, *results]
     assert [p for p in published if p.exists()] == (published if outcome == "success" else [])

@@ -70,6 +70,36 @@ def test_snapshot_indexes_sta_corner_artifacts(tmp_path):
     assert all(artifact["availability"] == "available" for artifact in timing_artifacts)
 
 
+def test_snapshot_projects_only_published_sta_corners(tmp_path):
+    workspace = _sta_workspace(tmp_path)
+    feature = workspace.directory / "sta_ecc/feature"
+    for corner in ("MAX_125/RCworst", "notes_2026/review"):
+        (feature / corner).mkdir(parents=True)
+        (feature / corner / "qor_summary.json").write_text("{}")
+    (feature / "sta_published_corners.json").write_text(
+        json.dumps({"schema_version": 1, "corners": ["MAX_125/RCworst"]})
+    )
+
+    snapshot = create_engineering_snapshot(workspace, workspace_id="engineering-gcd")
+
+    assert [
+        artifact["name"]
+        for artifact in snapshot["artifacts"]
+        if artifact["kind"] == "timing_summary"
+    ] == ["MAX_125/RCworst/qor_summary.json"]
+
+    # After a failed STA rollback removes the manifest, preserved diagnostics
+    # must not be projected as STA corners.
+    workspace.flow.data["steps"][0]["state"] = "Incomplete"
+    (feature / "sta_published_corners.json").unlink()
+    failed = create_engineering_snapshot(workspace, workspace_id="engineering-gcd")
+    assert not [
+        artifact
+        for artifact in failed["artifacts"]
+        if artifact["kind"] in {"timing_summary", "timing_paths"}
+    ]
+
+
 def test_snapshot_indexes_step_subflow_artifact(tmp_path):
     workspace = _sta_workspace(tmp_path)
     root = Path(workspace.directory)

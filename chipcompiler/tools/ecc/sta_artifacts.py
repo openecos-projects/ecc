@@ -7,11 +7,12 @@ them to the per-corner report/feature directories.
 """
 
 import os
-import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable
+from dataclasses import replace
 from pathlib import Path
 
-from chipcompiler.data import StepEnum, WorkspaceStep
+from chipcompiler.data import StepEnum, Workspace, WorkspaceStep, workspace_config_key_path
+from chipcompiler.data.checklist import CHECKLIST_FILENAME
 from chipcompiler.data.step.cleanup import (
     discard_step_analysis_and_checklist,
     unlink_owned_file,
@@ -23,7 +24,10 @@ from chipcompiler.tools.ecc.sta_qor import (
     STA_QOR_SUMMARY_FILENAME,
     STA_REPORT_FILENAMES,
     STA_TIMING_PATHS_FILENAME,
+    configured_sta_artifact_directories,
+    sta_artifact_directory,
 )
+from chipcompiler.utility import JsonObject, json_read_object, json_write
 from chipcompiler.utility.compressed_io import (
     compress_file_atomic,
     link_or_copy_atomic,
@@ -31,7 +35,8 @@ from chipcompiler.utility.compressed_io import (
 from chipcompiler.utility.path import optional_path
 
 STA_REQUIRED_STRUCTURED_FILENAMES = (STA_QOR_SUMMARY_FILENAME,)
-_STA_CORNER_DIR_RE = re.compile(r"^.+_(?:m?\d+(?:p\d+)?|None)$")
+STA_PUBLISHED_CORNERS_FILENAME = "sta_published_corners.json"
+_CornerKey = tuple[str, str]
 _STA_REPORT_FILENAMES = frozenset(
     {
         *STA_REPORT_FILENAMES,
@@ -90,22 +95,167 @@ def _rmdir_if_empty(directory: Path) -> bool:
         return False
 
 
-def _subdirectories(root: Path) -> Iterator[Path]:
-    for child in root.iterdir():
-        if not child.is_symlink() and child.is_dir():
-            yield child
+def _safe_segment(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and value not in {"", ".", ".."}
+        and not any(char in value for char in ("/", "\\", "\x00"))
+    )
 
 
-def _discard_corner_files(root: Path, is_owned: Callable[[Path], bool]) -> None:
-    for corner_dir in _subdirectories(root):
-        if not _STA_CORNER_DIR_RE.fullmatch(corner_dir.name):
+def _corner_key_from_label(raw: object) -> _CornerKey | None:
+    if not isinstance(raw, str):
+        return None
+    corner, _, rc = raw.partition("/")
+    return (corner, rc) if _safe_segment(corner) and _safe_segment(rc) else None
+
+
+def _corner_key_from_path(raw: object) -> _CornerKey | None:
+    # Extract names only. Never open a path supplied by legacy metadata.
+    if not isinstance(raw, str) or "\x00" in raw:
+        return None
+    parts = raw.replace("\\", "/").split("/")
+    if ".." in parts:
+        return None
+    for index, part in enumerate(parts):
+        if part not in {"report", "feature"}:
             continue
-        for rc_dir in _subdirectories(corner_dir):
-            artifacts = [path for path in rc_dir.iterdir() if is_owned(path)]
-            for path in artifacts:
+        tail = parts[index + 1 :]
+        if len(tail) in (2, 3) and all(map(_safe_segment, tail)):
+            return tail[0], tail[1]
+    return None
+
+
+def _normalized_corner_keys(corners: Iterable[object]) -> frozenset[_CornerKey]:
+    return frozenset(key for raw in corners if (key := _corner_key_from_label(raw)) is not None)
+
+
+def _corner_labels(keys: Iterable[_CornerKey]) -> list[str]:
+    return sorted(f"{corner}/{rc}" for corner, rc in keys)
+
+
+def _read_metadata(path: Path | str | None, root: Path | None) -> JsonObject:
+    target = optional_path(path)
+    if root is None or target is None or target.parent != root or target.is_symlink():
+        return JsonObject()
+    return json_read_object(target)
+
+
+def read_sta_published_corners(feature_dir: Path | str | None) -> tuple[_CornerKey, ...] | None:
+    """Distinguish an authoritative empty manifest from missing or invalid metadata."""
+    root = validated_step_subdir(feature_dir, None)
+    if root is None:
+        return None
+    manifest = _read_metadata(root / STA_PUBLISHED_CORNERS_FILENAME, root)
+    corners = manifest.get("corners")
+    if manifest.get_number("schema_version") != 1 or not isinstance(corners, list):
+        return None
+    return tuple(sorted(_normalized_corner_keys(corners)))
+
+
+def sta_signoff_item_corners(items: Iterable[object]) -> tuple[str, ...]:
+    labels = []
+    for raw in items:
+        item = JsonObject(raw)
+        corner = item.get_str("corner")
+        rc = item.get_str("rcx_corner")
+        if corner and rc:
+            directory = sta_artifact_directory(Path(), corner, item.get("temperature"), rc)
+            if directory is not None:
+                labels.append(directory.as_posix())
+    return tuple(labels)
+
+
+def record_sta_published_corners(step: WorkspaceStep, corners: Iterable[str]) -> None:
+    """Persist ownership before allowing a corner to publish any artifacts."""
+    keys = _normalized_corner_keys(corners)
+    if not keys:
+        return
+    step_root = optional_path(getattr(step, "directory", None))
+    feature_dir = optional_path(getattr(step.feature, "dir", None))
+    if (
+        feature_dir is None
+        or not _safe_segment(feature_dir.name)
+        or feature_dir.is_symlink()
+        or (step_root is not None and (step_root.is_symlink() or feature_dir.parent != step_root))
+    ):
+        raise OSError(f"Invalid STA feature directory: {feature_dir}")
+    feature_dir.mkdir(parents=True, exist_ok=True)
+    path = feature_dir / STA_PUBLISHED_CORNERS_FILENAME
+    if path.is_symlink():
+        raise OSError(f"Refusing to write symlinked STA manifest: {path}")
+    merged = keys.union(read_sta_published_corners(feature_dir) or ())
+    if not json_write(path, {"schema_version": 1, "corners": _corner_labels(merged)}):
+        raise OSError(f"Failed to write STA manifest: {path}")
+
+
+def _configured_corner_keys(
+    workspace: Workspace | None, step: WorkspaceStep
+) -> frozenset[_CornerKey]:
+    if workspace is None:
+        return frozenset()
+    key = StepEnum.STA.value
+    if key not in workspace.config:
+        path = workspace_config_key_path(workspace.directory, key)
+        if path is None:
+            return frozenset()
+        workspace = replace(workspace, config={key: path})
+    root = step.feature.dir or step.report.dir or Path()
+    directories = configured_sta_artifact_directories(workspace, root)
+    return _normalized_corner_keys(label for label, _ in directories)
+
+
+def _legacy_corner_keys(step: WorkspaceStep) -> frozenset[_CornerKey]:
+    root = optional_path(step.directory)
+    if root is None or root.is_symlink():
+        return frozenset()
+    feature_dir = validated_step_subdir(step.feature.dir, root)
+    analysis_dir = validated_step_subdir(step.analysis.dir, root)
+    sta = _read_metadata(step.feature.step, feature_dir).get_obj("sta")
+    timing = _read_metadata(getattr(step.analysis, "sta_timing_issues", None), analysis_dir)
+    metrics = _read_metadata(step.analysis.qor_metrics or step.analysis.metrics, analysis_dir)
+    checklist = _read_metadata(step.checklist.path or root / CHECKLIST_FILENAME, root)
+
+    labels = [*sta.get_list("loaded_corners"), *sta.get_list("missing_corners")]
+    labels.extend(timing.get_list("missing_corners"))
+    paths = list(timing.get_list("source_files"))
+    for entry in map(JsonObject, sta.get_obj("signoff_metrics").get_list("corners")):
+        labels.append(entry.get("sta_corner"))
+        paths.append(entry.get("summary_file"))
+    for artifact in map(JsonObject, timing.get_list("artifact_paths")):
+        labels.append(artifact.get("corner"))
+        paths.extend((artifact.get("report_dir"), artifact.get("feature_dir")))
+    for metric in map(JsonObject, metrics.get_list("metrics")):
+        labels.append(metric.get("corner"))
+        paths.append(metric.get_obj("source").get("path"))
+    for item in map(JsonObject, checklist.get_list("checklist")):
+        paths.extend(JsonObject(evidence).get("path") for evidence in item.get_list("evidence"))
+    return _normalized_corner_keys(labels).union(
+        key for path in paths if (key := _corner_key_from_path(path)) is not None
+    )
+
+
+def preserve_sta_published_corners(step: WorkspaceStep) -> None:
+    """Keep legacy ownership evidence across checklist regeneration."""
+    if keys := _legacy_corner_keys(step):
+        record_sta_published_corners(step, _corner_labels(keys))
+
+
+def _discard_corner_files(
+    root: Path, corners: Iterable[_CornerKey], is_owned: Callable[[Path], bool]
+) -> None:
+    for corner, rc in corners:
+        corner_dir = validated_step_subdir(root / corner, root)
+        if corner_dir is None:
+            continue
+        rc_dir = validated_step_subdir(corner_dir / rc, corner_dir)
+        if rc_dir is None:
+            continue
+        for path in rc_dir.iterdir():
+            if is_owned(path):
                 path.unlink()
-            if artifacts and _rmdir_if_empty(rc_dir):
-                _rmdir_if_empty(corner_dir)
+        if _rmdir_if_empty(rc_dir):
+            _rmdir_if_empty(corner_dir)
 
 
 def _discard_legacy_traces(directory: Path, *, archived: bool) -> None:
@@ -138,42 +288,70 @@ def _discard_sta_startup_files(step: WorkspaceStep, step_root: Path | None) -> N
             _discard_legacy_traces(scratch, archived=False)
 
 
-def discard_sta_step_artifacts(step: WorkspaceStep, *, clear_corner_logs: bool = False) -> None:
+def discard_sta_step_artifacts(
+    step: WorkspaceStep,
+    *,
+    workspace: Workspace | None = None,
+    corners: Iterable[str] = (),
+    clear_corner_logs: bool = False,
+) -> None:
     """Discard published results, including corners no longer in the signoff set."""
     step_root = optional_path(getattr(step, "directory", None))
     if step_root is not None and step_root.is_symlink():
         return
 
     report_dir = validated_step_subdir(step.report.dir, step_root)
+    feature_dir = validated_step_subdir(step.feature.dir, step_root)
+    explicit = _normalized_corner_keys(corners)
+    owned = explicit.union(
+        read_sta_published_corners(feature_dir) or (),
+        _legacy_corner_keys(step),
+        _configured_corner_keys(workspace, step),
+    )
     if report_dir is not None:
+        _discard_corner_files(report_dir, owned, _is_sta_report_file)
         for name in ("db", "step"):
             unlink_owned_file(getattr(step.report, name, None), expected_parent=report_dir)
-        _discard_corner_files(report_dir, _is_sta_report_file)
 
-    feature_dir = validated_step_subdir(step.feature.dir, step_root)
     if feature_dir is not None:
+        _discard_corner_files(feature_dir, owned, _is_sta_structured_file)
+        unlink_owned_file(feature_dir / STA_PUBLISHED_CORNERS_FILENAME)
         for name in ("db", "step", "map"):
             unlink_owned_file(getattr(step.feature, name, None), expected_parent=feature_dir)
         archive = validated_step_subdir(feature_dir / "sta", feature_dir)
         if archive is not None:
             _discard_legacy_traces(archive, archived=True)
-        _discard_corner_files(feature_dir, _is_sta_structured_file)
 
     discard_step_analysis_and_checklist(step)
     if clear_corner_logs:
         _discard_sta_startup_files(step, step_root)
 
 
-def run_sta_attempt(step: WorkspaceStep, execute: Callable[[], bool]) -> bool:
+def run_sta_attempt(
+    step: WorkspaceStep,
+    execute: Callable[[], bool],
+    *,
+    workspace: Workspace | None = None,
+    corners: Iterable[str] = (),
+) -> bool:
     """Publish results only on success, but keep this attempt's diagnostic logs."""
-    discard_sta_step_artifacts(step, clear_corner_logs=True)
+    explicit = _normalized_corner_keys(corners)
+    explicit_labels = _corner_labels(explicit)
+    discard_sta_step_artifacts(
+        step, workspace=workspace, corners=explicit_labels, clear_corner_logs=True
+    )
+    planned = _configured_corner_keys(workspace, step) | explicit
     succeeded = False
     try:
+        if planned:
+            record_sta_published_corners(step, _corner_labels(planned))
         succeeded = execute()
         return succeeded
     finally:
         if not succeeded:
-            discard_sta_step_artifacts(step, clear_corner_logs=False)
+            discard_sta_step_artifacts(
+                step, workspace=workspace, corners=explicit_labels, clear_corner_logs=False
+            )
 
 
 def discard_sta_run_outputs(work_dir, report_dir, feature_dir, modes) -> None:

@@ -27,6 +27,7 @@ from chipcompiler.data.workspace.macro_location import (
     macro_placements,
     manual_placement_required,
 )
+from chipcompiler.tools.ecc.sta_artifacts import preserve_sta_published_corners
 
 GEOMETRY_MANIFEST_FILENAME = "geometry.manifest"
 QOR_SUMMARY_FILENAME = "qor_summary.json"
@@ -204,6 +205,8 @@ def build_step_config(workspace: Workspace, step: EccStep):
     # build subflow json
     build_sub_flow(workspace=workspace, workspace_step=step)
 
+    if step.name == StepEnum.STA.value:
+        preserve_sta_published_corners(step)
     build_checklist(workspace=workspace, workspace_step=step)
 
     if not workspace.config:

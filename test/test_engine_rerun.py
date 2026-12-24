@@ -211,8 +211,12 @@ class TestRunFrom:
         keep = [root / "analysis/notes.txt"]
         if name == "sta":
             keep.append(root / "report/notes/review/README.md")
+            keep.append(root / "report/notes_2026/review/baseline.sdf.gz")
+            evidence = {"path": "report/OLD_125/RCworst/qor_summary.rpt"}
+            checklist = {"checklist": [{"evidence": [evidence]}]}
+            (root / "checklist.json").write_text(json.dumps(checklist))
             stale.extend([root / "feature/sta.step.json", root / "log/sta-corner-1.log"])
-            stale.append(root / "report/OLD_125/RCworst/qor_summary.rpt")
+            stale.append(root / evidence["path"])
         for path in [*stale, *keep]:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
