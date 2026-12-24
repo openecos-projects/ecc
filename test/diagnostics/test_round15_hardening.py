@@ -40,7 +40,7 @@ from chipcompiler.data.step.generation_lock import (
 )
 from chipcompiler.data.step.generation_staging import write_staged_bytes_nofollow
 from chipcompiler.data.step.results import STATE_FILE
-from chipcompiler.data.types import AnalysisData, DesignState
+from chipcompiler.data.types import AnalysisData, DesignState, default_flow_step_category
 from chipcompiler.diagnostics.model import WorkspaceError
 from chipcompiler.engine.step.process import _authoritative_request_upstream
 from chipcompiler.engine.storage.generations import (
@@ -58,7 +58,7 @@ def _rec(
     out: dict[str, Any] = {
         "name": name,
         "tool": "ecc",
-        "category": "flow",
+        "category": default_flow_step_category(name).value,
         "directory": directory,
         "state": state,
     }
