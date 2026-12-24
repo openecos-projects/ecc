@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from chipcompiler.tools.ecc.module import ECCToolsModule
@@ -119,27 +120,53 @@ def insert_buffer(ecc_module: ECCToolsModule, edit: InsertBuffer) -> list[str]:
     created_nets: list[str] = []
     created_inst = False
 
-    def undo() -> None:
-        """Return the design to its pre-edit state."""
+    def undo() -> list[str]:
+        """Return the design to its pre-edit state.
+
+        Every native call is checked, and a refusal and a raise are the same
+        outcome for cleanup: the step did not happen. Steps keep going so the
+        rest of the edit is still removed, and what could not be done is
+        returned. A created net still holding a pin is left alone rather than
+        deleted under the pin whose restore just failed.
+        """
+        undone: list[str] = []
+
+        def attempt(step: str, call: Callable[[], bool]) -> None:
+            try:
+                if not call():
+                    undone.append(f"{step} was refused")
+            except BaseException as error:
+                undone.append(f"{step} raised {error}")
+
         for inst_name, pin_name in reversed(moved):
-            ecc_module.connect_pin_to_net(inst_name, pin_name, edit.net)
+            attempt(
+                f"restore {inst_name}/{pin_name} to {edit.net}",
+                lambda i=inst_name, p=pin_name: ecc_module.connect_pin_to_net(i, p, edit.net),
+            )
         if created_inst:
-            ecc_module.delete_inst(edit.name)
+            attempt(
+                f"delete instance {edit.name}",
+                lambda: ecc_module.delete_inst(edit.name),
+            )
         for net_name in reversed(created_nets):
-            ecc_module.delete_net(net_name)
+            if _net_carries_pins(ecc_module, net_name):
+                undone.append(f"keep net {net_name}: it still carries pins")
+                continue
+            attempt(f"delete net {net_name}", lambda n=net_name: ecc_module.delete_net(n))
+        return undone
 
     def undo_or_report(label: str, failure: BaseException) -> None:
         """Run the cleanup shared by every failed call.
 
         Returns only once the design is back where it started, so the caller
-        raises the failure it already holds. A cleanup that fails itself is
-        reported instead of leaving a half-reverted design unmentioned.
+        raises the failure it already holds. Steps the cleanup could not undo
+        are reported in place of a silently half-reverted design, chained from
+        the failure that started it.
         """
-        try:
-            undo()
-        except BaseException as cleanup_error:
+        undone = undo()
+        if undone:
             raise EcoApplyError(
-                f"ECO stopped at {label}; cleanup failed: {cleanup_error}; "
+                f"ECO stopped at {label}; cleanup left undone: {'; '.join(undone)}; "
                 f"applied: {', '.join(applied) or 'none'}"
             ) from failure
 
@@ -263,6 +290,20 @@ def _split_pin(pin: str) -> tuple[str, str]:
     """
     inst_name, _, pin_name = pin.rpartition("/")
     return inst_name, pin_name
+
+
+def _net_carries_pins(ecc_module: ECCToolsModule, net_name: str) -> bool:
+    """Whether *net_name* still holds a pin that has to keep its connection.
+
+    Asked of the design rather than of our own bookkeeping, so it also covers a
+    buffer whose instance survived the cleanup. When the query itself fails the
+    answer is "yes": deleting a net we could not inspect risks taking the only
+    connection of a pin we failed to restore.
+    """
+    try:
+        return bool(ecc_module.net_pin_names(net_name))
+    except BaseException:
+        return True
 
 
 __all__ = [

@@ -137,6 +137,11 @@ def test_insert_buffer_reports_the_native_preflight_verdict():
 
 def test_insert_buffer_undoes_the_partial_edit_when_a_call_refuses():
     module = _module()
+    # The cleanup asks the design whether each created net is empty before
+    # deleting it, so only the cut net may report pins.
+    module.net_pin_names.side_effect = (
+        lambda net: ["u0/Y", "block/u1/A", "PIN/y"] if net == "n1" else []
+    )
     module.connect_pin_to_net.side_effect = lambda inst, pin, net: pin != "ZZ"
 
     with pytest.raises(EcoApplyError, match=r"ECO stopped at connect_pin_to_net\(eco_buf0 ZZ"):

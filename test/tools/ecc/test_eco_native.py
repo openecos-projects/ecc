@@ -13,6 +13,7 @@ from textwrap import dedent
 import pytest
 
 from chipcompiler.tools.ecc.eco import (
+    EcoApplyError,
     EcoPlanError,
     InsertBuffer,
     insert_buffer,
@@ -359,3 +360,45 @@ def test_insert_buffer_undoes_an_exception_from_the_binding(ecc):
         "n1__eco_buf0_in": ["eco_buf0/A", "u0/Y"],
         "n1__eco_buf0_out": ["eco_buf0/Y", "u1/A"],
     }
+
+
+def test_insert_buffer_reports_a_refused_restore_during_cleanup(ecc):
+    """A rollback step that is refused has to be reported, and must not take
+    the pin it failed to restore down with it."""
+    module, _tmp_path = ecc
+    edit = InsertBuffer(
+        name="eco_buf0",
+        cell_master="BUF2",
+        net="n1",
+        driver_pin="u0/Y",
+        x=3000,
+        y=0,
+    )
+
+    real_connect = module.connect_pin_to_net
+
+    def flaky_connect(inst_name, pin_name, net_name):
+        if inst_name == "eco_buf0" and pin_name == "Y":
+            raise RuntimeError("injected connect failure")
+        # The driver's own way back to the cut net is refused during cleanup.
+        if inst_name == "u0" and pin_name == "Y" and net_name == "n1":
+            return False
+        return real_connect(inst_name, pin_name, net_name)
+
+    module.connect_pin_to_net = flaky_connect
+    try:
+        with pytest.raises(EcoApplyError, match=r"restore u0/Y to n1") as raised:
+            insert_buffer(module, edit)
+    finally:
+        module.connect_pin_to_net = real_connect
+
+    # The failure that started the edit survives as the cause.
+    assert isinstance(raised.value.__cause__, RuntimeError)
+
+    # The pin we could not restore keeps its connection: the net holding it is
+    # not deleted under it, so nothing is lost beyond the step we report.
+    assert _pins(module, "n1__eco_buf0_in") == {"n1__eco_buf0_in": ["u0/Y"]}
+
+    # The rest of the cleanup still ran: the buffer instance is gone, so its
+    # own pin no longer appears on that net.
+    assert _pins(module, "n1") == {"n1": ["u1/A"]}
