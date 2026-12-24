@@ -168,8 +168,7 @@ def phase_actions(step: WorkspaceStep, workspace: Path) -> dict:
                             commit.get("ok") is not False
                             and requested is not None
                             and accepted is not None
-                            and requested > 0
-                            and accepted == requested
+                            and accepted <= requested
                             and rejected == 0
                             and failed == 0
                         ):
