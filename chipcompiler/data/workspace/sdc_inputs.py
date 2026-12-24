@@ -6,6 +6,7 @@ import tomllib
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
+from .generated_clocks import generated_clock_periods
 from .primary_clocks import PrimaryClock, parse_primary_clocks
 
 # Internal workspace parameter: design.frequency_mhz was set explicitly when the
@@ -59,6 +60,7 @@ class SdcInputs:
                 raise ValueError(f"{name} must be a string")
         inputs = cls(**{_FILE_FIELDS[name]: value for name, value in values.items()})
         inputs.primary_clock()
+        inputs.generated_clocks(inputs.clocks({}, "TYP"))
         return inputs
 
     @classmethod
@@ -137,6 +139,10 @@ class SdcInputs:
         if len(set(names)) != len(names):
             raise ValueError("sdc.clock_list: targets produce duplicate clock names")
         return tuple(clocks)
+
+    def generated_clocks(self, clocks: tuple[PrimaryClock, ...]) -> tuple[tuple[str, float], ...]:
+        """Name and period (ns) of each generated clock derived from *clocks*."""
+        return generated_clock_periods(self.generated_clock_txt, clocks)
 
 
 def validate_frequency_edit(parameters: dict, param: str, value: object) -> None:

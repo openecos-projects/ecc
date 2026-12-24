@@ -35,6 +35,7 @@ from chipcompiler.engine.workspace.paths import (
 )
 from chipcompiler.engine.workspace.provenance import (
     UPSTREAM_PROVENANCE_FILENAME,
+    bounded_origin,
     build_upstream_provenance,
     entry_input_digests,
     read_upstream_provenance,
@@ -338,11 +339,10 @@ def _derive_provenance(
     names = [row["name"] for row in records]
     # The operation is reported by plan.summary(); provenance identifies the
     # producer of the design in origin, not necessarily the most recent fork.
-    has_handoff = bool(
-        prior and prior.get("mode") == "bounded" and StepEnum.SYNTHESIS.value not in names
-    )
+    bounded_prior = bounded_origin(prior) if prior else None
+    has_handoff = bool(bounded_prior and StepEnum.SYNTHESIS.value not in names)
     if plan.mode == "full_reset":
-        return prior if has_handoff else None
+        return bounded_prior if has_handoff else None
     entry = plan.reset_steps[0]
     if entry == StepEnum.SYNTHESIS.value:
         return None
@@ -358,12 +358,12 @@ def _derive_provenance(
         inherited_step_names=(
             plan.preserved_steps if plan.mode == "continuation" else names[: names.index(entry)]
         ),
-        prior_provenance=prior,
+        prior_provenance=bounded_prior if has_handoff else prior,
         attempt_workspace_dir=source,
     )
-    if prior and has_handoff:
+    if bounded_prior and has_handoff:
         inherited_steps = {
-            **prior.get("inherited_steps", {}),
+            **bounded_prior.get("inherited_steps", {}),
             **provenance["inherited_steps"],
         }
         if plan.mode == "continuation":
@@ -373,12 +373,12 @@ def _derive_provenance(
                 "attempt_id" in step or "outputs" in step
                 for step in provenance["inherited_steps"].values()
             ):
-                return prior
-            return {**prior, "inherited_steps": inherited_steps}
+                return bounded_prior
+            return {**bounded_prior, "inherited_steps": inherited_steps}
         if _predecessor_design_step(records, entry) is None:
             # Dropping only analysis/checker steps does not add a design producer.
             return {
-                **prior,
+                **bounded_prior,
                 "entry_step": entry,
                 "end_step": plan.reset_steps[-1],
                 "inherited_steps": inherited_steps,

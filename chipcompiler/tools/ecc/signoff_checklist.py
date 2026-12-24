@@ -51,9 +51,6 @@ from chipcompiler.tools.ecc.lec_gates import (
     latest_pnr_output as _latest_pnr_output,
 )
 from chipcompiler.tools.ecc.lec_gates import (
-    post_route_lec_netlists as _post_route_lec_netlists,
-)
-from chipcompiler.tools.ecc.lec_gates import (
     requires_post_route_lec as _requires_post_route_lec,
 )
 from chipcompiler.tools.ecc.power_artifacts import power_step_path
@@ -874,18 +871,21 @@ def _lec_artifact_items(
         result_json,
         golden_verilog=golden_verilog,
         gate_verilog=gate_verilog,
+        base_dir=workspace.directory,
     )
+    return _lec_result_items(step_name, status, _path_text(workspace, result_json))
+
+
+def _lec_result_items(step_name: str, status: str, result_path: str | None) -> list[dict]:
     if status == "proven":
         state, summary = "pass", "LEC proved equivalence."
     elif status == "stale":
         state = "failed"
         summary = "LEC proof is stale; golden or gate netlist changed."
-    elif result_json and Path(result_json).is_file():
-        state = "failed"
-        summary = "LEC did not prove equivalence."
+    elif status in ("missing", "unavailable"):
+        state, summary = "failed", "Required LEC evidence is unavailable."
     else:
-        state, summary = _file_state(result_json)
-    result_path = _path_text(workspace, result_json)
+        state, summary = "failed", "LEC did not prove equivalence."
     return [
         _item(
             item_id=f"artifact.{step_name.lower()}.result",
@@ -897,7 +897,7 @@ def _lec_artifact_items(
             title="LEC result",
             summary=summary,
             source={"kind": "output", "path": result_path},
-            evidence=[{"kind": "output", "path": result_path}] if result_json else [],
+            evidence=[{"kind": "output", "path": result_path}] if result_path else [],
         )
     ]
 
@@ -922,7 +922,7 @@ def refresh_step_checklist(workspace: Workspace, step: WorkspaceStep) -> bool:
     return not any(item["blocked"] for item in step.checklist.checklist)
 
 
-def _flow_items(workspace: Workspace) -> list[dict]:
+def _flow_items(workspace: Workspace, *, require_lec: bool | None = None) -> list[dict]:
     flow = getattr(workspace, "flow", None)
     states = {
         item.get("name"): item.get("state")
@@ -942,12 +942,11 @@ def _flow_items(workspace: Workspace) -> list[dict]:
         if step in ADVISORY_FLOW_STEPS and step not in states:
             continue
         skipped = states.get(step) == StateEnum.Skipped.value
-        if (
-            step == SkippableStepEnum.POST_ROUTE_LEC.value
-            and not skipped
-            and not _requires_post_route_lec(workspace)
-        ):
-            continue
+        if step == SkippableStepEnum.POST_ROUTE_LEC.value and not skipped:
+            if require_lec is None:
+                require_lec = step in states and _requires_post_route_lec(workspace)
+            if not require_lec:
+                continue
         state = "pass" if states.get(step) == StateEnum.Success.value else "failed"
         advisory = step in ADVISORY_FLOW_STEPS or skipped
         if skipped:
@@ -1102,6 +1101,7 @@ def rebuild_home_checklist(
         evaluate_signoff_freshness,
         freshness_checklist_items,
     )
+    from chipcompiler.engine.signoff.lec_evidence import evaluate_post_route_lec
     from chipcompiler.engine.signoff.lineage import (
         lineage_checklist_items,
         resolve_signoff_lineage,
@@ -1137,11 +1137,11 @@ def rebuild_home_checklist(
     ]
     for step_name, result_json in inserted.items():
         items.extend(_lec_artifact_items(workspace, step_name, result_json, None, None))
-    if _requires_post_route_lec(workspace):
-        design = getattr(getattr(workspace, "design", None), "name", "") or ""
-        golden, gate = _post_route_lec_netlists(workspace)
-        result_json = post_route_lec_dir / "output" / f"{design}_{post_route_lec}_result.json"
-        items.extend(_lec_artifact_items(workspace, post_route_lec, result_json, golden, gate))
+    lec = evaluate_post_route_lec(workspace_dir, workspace=workspace)
+    if lec.required:
+        items.extend(
+            _lec_result_items(SkippableStepEnum.POST_ROUTE_LEC.value, lec.status, lec.source)
+        )
     lineage_items, lineage_resolved_steps = lineage_checklist_items(
         workspace, lineage, qor_step_gate_ids=QOR_STEP_GATE_IDS
     )
@@ -1167,7 +1167,7 @@ def rebuild_home_checklist(
         and emir not in lineage_resolved_steps
     ):
         items.extend(emir_checklist_items(workspace, directories.path(emir)))
-    items.extend(_flow_items(workspace))
+    items.extend(_flow_items(workspace, require_lec=lec.required))
     items.extend(_workspace_items(workspace))
     items.extend(lineage_items)
     items.extend(_package_items(resource_issues))

@@ -1867,7 +1867,7 @@ ecc signoff check --json
 `check` is read-only: it does not refresh analysis, launch EDA, or modify the workspace.
 It evaluates the saved flow, QoR, checklist, and DRC/LVS/STA evidence and reports each
 gate as `pass`, `fail`, or `unknown`. Missing evidence never becomes a pass. The overall
-status is `pass` only when every gate passes, `fail` when any gate fails, and `unknown`
+status is `pass` only when every required gate passes, `fail` when any required gate fails, and `unknown`
 otherwise. The initial `rtl2gds` profile contains `flow_complete`, `qor_available`,
 `checklist_ready`, `drc_clean`, `lvs_clean`, `sta_setup_clean`, and `sta_hold_clean`.
 
@@ -1881,9 +1881,18 @@ and `provisional`. Artifact gates may additionally include `bytes` and `sha256`.
 ecc signoff check --profile physical_signoff --json
 ```
 
-It reads the post_route_lec proven result and Harden/filler final outputs, but does not hash
-file contents. Missing or ambiguous artifacts return `unknown`. This is an assessment of
-saved evidence, not tapeout approval. The physical profile marks QoR and checklist as
+`lec_proven` uses `lec_result_status()` to recheck the saved `post_route_lec` proof against
+both inputs selected by the flow. Paths are relative to the proof workspace unless absolute.
+Both paths, byte sizes and SHA-256 digests must match. Missing identities or changed or
+missing inputs fail the gate (`lec_stale`, `stale=true`, exit `6`). An inherited proof must
+also match the current physical netlist and any local golden by content. A missing or
+ambiguous proof returns `unknown`. The separate artifact gates check for nonempty Harden
+GDS and gate netlist files; availability alone does not prove equivalence.
+When LEC is not required (for example, the nearest declaration is `Skipped`), `lec_proven`
+reports `unknown` with `reason=lec_not_required` and `required=false`. The final filler
+netlist is still checked without reading an older proof.
+
+This is an assessment of saved evidence, not tapeout approval. The physical profile marks QoR and checklist as
 informational (`required=false`); missing QoR alone does not block its physical gate result.
 Unknown profiles return `unknown_signoff_profile`; argument errors use exit code 2.
 
@@ -2361,8 +2370,9 @@ A real first JSON record (excerpt; the `columns`/`workspaces` arrays expand in f
 
 Checker categories follow ECC metadata. DRC/LVS show explicit counts and clean/violated;
 STA keeps setup and hold counts separate without summing across corners. Unfinished
-checkers never reuse stale zero counts. LEC only shows a saved proven verdict, without
-verifying netlist content or inventing a count. RCX/power_analysis without a supported
+checkers never reuse stale zero counts. `report project` shows only the saved LEC verdict
+(`proven_saved`), without checking netlist content or inventing a count. Use `signoff check
+--profile physical_signoff` to revalidate the proof. RCX/power_analysis without a supported
 violation count show N/A. Execution success is separate from checker cleanliness.
 
 No workspace loading, EDA execution, QoR/snapshot refresh or file writing occurs.
@@ -2566,8 +2576,9 @@ Run serially by default — never run, tune, refresh, or export the same workspa
 
 `ecc signoff check` always prints its JSON records, including when a gate is not
 clean. Automation should inspect both the summary record and the process exit code:
-`0` means pass, `6` means a required gate failed, and `7` means the required gates
-could not be rated because evidence is missing, stale, or ambiguous. Usage errors
+`0` means pass. `6` means a required gate failed, including `lec_stale` under
+`physical_signoff`. `7` means no required gate failed but at least one is `unknown`
+(for example, a missing or ambiguous proof). Usage errors
 remain `2`; the existing workspace/process codes (`20`–`23`) are unchanged.
 
 A packaged executable can be checked against a real project without importing the

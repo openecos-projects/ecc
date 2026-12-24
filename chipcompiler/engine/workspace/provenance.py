@@ -31,6 +31,26 @@ _LAYOUT_INTEGRITY_ROLES = (
 )
 
 
+def bounded_origin(provenance: dict[str, Any]) -> dict[str, Any] | None:
+    """Recover the frozen handoff, excluding later continuations and their restart inputs."""
+    if provenance.get("mode") == "bounded":
+        return provenance
+    chain = provenance.get("lineage_chain") or []
+    for index in reversed(range(len(chain))):
+        hop = chain[index]
+        if isinstance(hop, Mapping) and hop.get("mode") == "bounded" and hop.get("workspace_id"):
+            return {
+                "schema_version": UPSTREAM_PROVENANCE_SCHEMA_VERSION,
+                "mode": "bounded",
+                "source_workspace_id": hop["workspace_id"],
+                "source_workspace_path": hop.get("workspace_path"),
+                "branch_step": hop.get("branch_step"),
+                "lineage_chain": chain[: index + 1],
+                "inherited_steps": provenance.get("inherited_steps", {}),
+            }
+    return None
+
+
 def _relative_text(workspace_dir: Path, path: Path | None) -> str | None:
     if path is None:
         return None

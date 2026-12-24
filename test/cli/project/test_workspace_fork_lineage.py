@@ -6,11 +6,14 @@ import shutil
 from dataclasses import replace
 from pathlib import Path
 
-from chipcompiler.data import load_workspace
+import pytest
+
+from chipcompiler.data import StateEnum, load_workspace
 from chipcompiler.data.flow.ledger import save_ledger
 from chipcompiler.data.handshake import load_response, write_response
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.engine import EngineFlow, rerun
+from chipcompiler.engine.signoff.lec_evidence import evaluate_post_route_lec
 from chipcompiler.engine.signoff.lineage import ResolvedLineageStep, resolve_signoff_lineage
 from chipcompiler.engine.snapshot.store import read_engineering_snapshot_from_directory
 from chipcompiler.engine.workspace.provenance import read_upstream_provenance
@@ -22,8 +25,10 @@ from test.cli.project.test_workspace_fork_plan import (
     _complete_and_resolve,
     _fork,
     _fork_with_goldens,
+    _invoke_fork,
     _step,
 )
+from test.engine.test_signoff_lineage import _check_consumers, _rate_physical_gates
 from test.flow_fixture import publish_response
 from test.test_signoff_package import _make_signoff_workspace
 
@@ -148,6 +153,85 @@ def test_bounded_to_continuation_verifies_inherited_filler_layout(completed_sour
     ]
     assert rebuild_home_checklist(cont, persist=False)["status"] == "blocked"
     assert EngineFlow(workspace=cont).collect_signoff_package().ok is False
+
+
+@pytest.mark.parametrize(
+    "state, expected",
+    [
+        (StateEnum.Success, "proven"),
+        (StateEnum.Incomplete, "unavailable"),
+        (StateEnum.Skipped, "not_required"),
+    ],
+)
+def test_bounded_continuation_honors_declared_lec_producer(
+    completed_source, capsys, state, expected
+):
+    project, source, _ = completed_source
+    fixture = _make_signoff_workspace(project.parent)
+    original = load_workspace(source)
+    # The older proof would match by content if resolution incorrectly fell back to it.
+    _copy_signoff_evidence(original, fixture, ["filler"])
+    write_lec_result(_step(original, "post_route_lec"), proven=True)
+    assert evaluate_post_route_lec(source, workspace=original).status == "proven"
+
+    plan = _fork(project, "source", "first", "--from", "placement", "--to", "harden", "--bounded")
+    first = load_workspace(project / "first")
+    _copy_signoff_evidence(first, fixture, plan["reset_steps"])
+    for row in first.flow.steps():
+        row["state"] = state.value if row["name"] == "post_route_lec" else StateEnum.Success.value
+    assert save_ledger(first.flow)
+    if state == StateEnum.Success:
+        write_lec_result(_step(first, "post_route_lec"), proven=True)
+        publish_response(first.directory, StepDirectories.of(first).name("post_route_lec"))
+    _rate_physical_gates(first.directory)
+
+    for parent, name, args in (
+        ("first", "rcx_b", ["--from", "rcx", "--to", "harden", "--bounded"]),
+        ("rcx_b", "cont", ["--from", "sta"]),
+    ):
+        plan = _fork(project, parent, name, *args)
+        child = load_workspace(project / name)
+        _copy_signoff_evidence(child, fixture, plan["reset_steps"])
+        if name == "rcx_b":
+            publish_response(child.directory, StepDirectories.of(child).name("rcx"))
+        lineage = _complete_and_resolve(child)
+        _rate_physical_gates(child.directory)
+        entry = lineage.inherited_steps["post_route_lec"]
+        assert (entry["source_workspace_id"], entry["state"]) == ("first", state.value)
+        if name == "cont":
+            assert lineage.inherited_steps["rcx"]["source_workspace_id"] == "rcx_b"
+        verdict = evaluate_post_route_lec(child.directory, workspace=child, lineage=lineage)
+        assert (verdict.status, verdict.required) == (expected, state != StateEnum.Skipped)
+        if verdict.required:
+            owner = lineage.resolved_steps["post_route_lec"]
+            assert (owner.workspace_id, owner.state, verdict.proof_root) == (
+                "first",
+                state.value,
+                first.directory,
+            )
+        gates = _check_consumers(child.directory, capsys, expected)
+        if state == StateEnum.Success:
+            assert gates["lec_proven"]["source"].startswith("first/")
+        elif state == StateEnum.Skipped:
+            assert gates["final_netlist_available"]["source"].startswith("first/")
+
+    if state == StateEnum.Success:
+        # Break hardlinks so the continuation alone changes. A different golden
+        # invalidates the proof; changing the physical input breaks the handoff.
+        cont = load_workspace(project / "cont", read_only=True)
+        golden = cont.design.golden_verilog
+        gate = cont.design.origin_verilog
+        assert golden is not None and gate is not None
+        original_golden = golden.read_bytes()
+        golden.unlink()
+        golden.write_bytes(b"different golden")
+        _check_consumers(cont.directory, capsys, "stale")
+        golden.write_bytes(original_golden)
+        gate.unlink()
+        gate.write_bytes(b"different gate")
+        broken_gates = _check_consumers(cont.directory, capsys, "unavailable", exit_code=6)
+        assert broken_gates["final_gds_available"]["reason"] == "final_gds_lineage_invalid"
+        _check_consumers(project / "rcx_b", capsys, "proven")
 
 
 def test_bounded_fork_uses_continuation_routing_with_new_filler(completed_source):
@@ -330,3 +414,73 @@ def test_successful_post_route_lec_fails_closed_when_independent_golden_disappea
     package = EngineFlow(workspace=late).collect_signoff_package()
     assert not package.ok
     assert any(issue.label == "lec.result" and "stale" in issue.reason for issue in package.issues)
+
+
+def test_legacy_bounded_workspace_with_retained_lec_dir_verifies_against_producer(
+    completed_source, capsys
+):
+    project, source, _ = completed_source
+    fixture = _make_signoff_workspace(project.parent)
+    original = load_workspace(source)
+    _copy_signoff_evidence(
+        original,
+        fixture,
+        [row["name"] for row in original.flow.steps() if row["name"] != "synthesis"],
+    )
+    write_lec_result(_step(original, "post_route_lec"), proven=True)
+    publish_response(source, StepDirectories.at(source).name("post_route_lec"))
+    _rate_physical_gates(source)
+
+    plan = _fork(project, "source", "rcx_b", "--from", "rcx", "--to", "harden", "--bounded")
+    rcx_b = load_workspace(project / "rcx_b")
+    _copy_signoff_evidence(rcx_b, fixture, plan["reset_steps"])
+    _complete_and_resolve(rcx_b)
+    _rate_physical_gates(rcx_b.directory)
+    # Simulate a legacy bounded workspace that kept an unpruned LEC directory on disk.
+    lec_dir_name = StepDirectories.at(source).name("post_route_lec")
+    shutil.copytree(source / lec_dir_name, rcx_b.directory / lec_dir_name)
+
+    lineage = resolve_signoff_lineage(rcx_b)
+    assert not lineage.has_blocking_issues, lineage.issues
+    owner = lineage.resolved_steps["post_route_lec"]
+    assert (owner.workspace_id, owner.workspace_dir) == ("source", source)
+    verdict = evaluate_post_route_lec(rcx_b.directory, workspace=rcx_b, lineage=lineage)
+    assert verdict.status == "proven"
+    _check_consumers(rcx_b.directory, capsys, "proven")
+
+
+def test_bounded_fork_refuses_to_drop_missing_declared_golden(completed_source):
+    project, _source, _ = completed_source
+    _fork(project, "source", "emir_b", "--from", "emir", "--to", "harden", "--bounded")
+    emir_b = load_workspace(project / "emir_b", read_only=True)
+    assert emir_b.design.golden_verilog is not None
+    emir_b.design.golden_verilog.unlink()
+
+    failed = _invoke_fork(
+        project, "emir_b", "harden_only", "--from", "harden", "--to", "harden", "--bounded"
+    )
+    assert failed.exit_code == 1
+    assert json.loads(failed.stdout)[0]["error"] == "step_input_missing"
+    assert not (project / "harden_only").exists()
+
+
+def test_bounded_fork_freezes_relative_declared_golden_from_pruned_step(completed_source):
+    project, source, _ = completed_source
+    workspace = load_workspace(source)
+    routing_verilog = _step(workspace, "routing").output.verilog
+    relative_golden = routing_verilog.relative_to(source).as_posix()
+    lec_row = next(row for row in workspace.flow.steps() if row["name"] == "post_route_lec")
+    lec_row.setdefault("info", {})["golden_verilog"] = relative_golden
+    assert save_ledger(workspace.flow)
+
+    _fork(project, "source", "rcx_b", "--from", "rcx", "--to", "harden", "--bounded")
+    rcx_b = load_workspace(project / "rcx_b", read_only=True)
+    assert rcx_b.design.golden_verilog is not None
+    assert rcx_b.design.golden_verilog.parent == rcx_b.directory / "origin"
+    assert rcx_b.design.golden_verilog.read_bytes() == routing_verilog.read_bytes()
+
+    _fork(project, "source", "lvs_b", "--from", "lvs", "--to", "harden", "--bounded")
+    lvs_b = load_workspace(project / "lvs_b", read_only=True)
+    lec_golden = Path(_step(lvs_b, "post_route_lec").input.golden_verilog)
+    assert lec_golden.parent == lvs_b.directory / "origin"
+    assert lec_golden.read_bytes() == routing_verilog.read_bytes()

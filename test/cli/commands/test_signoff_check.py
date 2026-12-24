@@ -13,6 +13,7 @@ from chipcompiler.cli.command_handlers.signoff_check import (
     _qor_gate,
     _sta_gate,
 )
+from chipcompiler.engine.signoff.lec_evidence import evaluate_post_route_lec
 
 
 def _write_step_flow(root, *steps):
@@ -234,7 +235,7 @@ def test_overall_preserves_unknown_when_no_gate_fails():
     )
 
 
-def test_lec_gate_requires_proven_result(tmp_path):
+def test_lec_gate_rejects_proven_result_without_identities(tmp_path):
     _write_step_flow(
         tmp_path,
         {
@@ -249,7 +250,12 @@ def test_lec_gate_requires_proven_result(tmp_path):
     output.mkdir(parents=True)
     (output / "run_result.json").write_text('{"status": "proven"}', encoding="utf-8")
 
-    assert _lec_gate(tmp_path)["status"] == "pass"
+    assert _lec_gate(evaluate_post_route_lec(tmp_path)) == {
+        "status": "fail",
+        "reason": "lec_stale",
+        "source": str((output / "run_result.json").relative_to(tmp_path)),
+        "stale": True,
+    }
 
 
 def test_artifact_gate_requires_one_nonempty_file(tmp_path):
@@ -363,7 +369,8 @@ def test_lec_gate_reports_non_proven(tmp_path):
     output.mkdir(parents=True)
     (output / "run_result.json").write_text('{"status": "failed"}', encoding="utf-8")
 
-    assert _lec_gate(tmp_path)["status"] == "fail"
+    gate = _lec_gate(evaluate_post_route_lec(tmp_path))
+    assert (gate["status"], gate["reason"]) == ("fail", "lec_not_proven")
 
 
 @pytest.mark.parametrize("flow_data", [{}, {"steps": []}])
@@ -374,7 +381,7 @@ def test_empty_flow_snapshot_never_certifies_stale_checker_or_lec_evidence(tmp_p
     (output / "run_result.json").write_text('{"status": "proven"}', encoding="utf-8")
 
     drc = _metric_checker_gate(tmp_path, "drc", flow_data=flow_data)
-    lec = _lec_gate(tmp_path, flow_data=flow_data)
+    lec = _lec_gate(evaluate_post_route_lec(tmp_path, flow_data=flow_data))
 
     assert drc["status"] == "unknown"
     assert drc["provisional"] is True
@@ -408,7 +415,8 @@ def test_lec_gate_uses_recorded_step_directory_not_fallback(tmp_path):
             },
         ],
     }
-    assert _lec_gate(tmp_path, flow_data=sibling_bad)["status"] == "unknown"
+    missing = evaluate_post_route_lec(tmp_path, flow_data=sibling_bad)
+    assert missing.stale and _lec_gate(missing)["status"] == "unknown"
 
     lec_bad = {
         "schema_version": 3,
@@ -422,7 +430,7 @@ def test_lec_gate_uses_recorded_step_directory_not_fallback(tmp_path):
             }
         ],
     }
-    assert _lec_gate(tmp_path, flow_data=lec_bad)["status"] == "unknown"
+    assert _lec_gate(evaluate_post_route_lec(tmp_path, flow_data=lec_bad))["status"] == "unknown"
 
 
 def test_duplicate_lec_and_checker_rows_never_certify_stale_pass(tmp_path):
@@ -465,7 +473,8 @@ def test_duplicate_lec_and_checker_rows_never_certify_stale_pass(tmp_path):
         ],
     }
 
-    assert _lec_gate(tmp_path, flow_data=duplicate_flow)["status"] == "unknown"
+    duplicate = evaluate_post_route_lec(tmp_path, flow_data=duplicate_flow)
+    assert _lec_gate(duplicate)["status"] == "unknown"
     assert _metric_checker_gate(tmp_path, "drc", flow_data=duplicate_flow)["status"] == "unknown"
 
 
@@ -476,7 +485,7 @@ def test_netlist_gate_rejects_external_path(tmp_path):
         json.dumps({"gate_verilog": "/tmp/external.v.gz"}), encoding="utf-8"
     )
 
-    result = _netlist_artifact_gate(tmp_path)
+    result = _netlist_artifact_gate(evaluate_post_route_lec(tmp_path))
     assert result["status"] == "unknown"
     assert result["reason"] == "artifact_outside_workspace"
 
