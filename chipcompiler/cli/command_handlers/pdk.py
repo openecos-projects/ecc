@@ -5,6 +5,7 @@ from pathlib import Path
 
 from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
+from chipcompiler.cli.project import effective_config
 from chipcompiler.cli.project.toml_edit import set_pdk_root
 from chipcompiler.project.manifest import CONFIG_FILENAME
 from chipcompiler.utility.file import write_text_atomic
@@ -75,17 +76,19 @@ def _resolve_root_source(cfg, project_dir: str) -> tuple[str, str]:
     return "", "unbound"
 
 
-def _contents_record(cfg, root: str, name: str) -> dict:
+def _contents_record(cfg, root: str, name: str, *, flow_config=None) -> dict:
     from chipcompiler.cli.project.config import resolve_pdk_overrides
     from chipcompiler.cli.project.run_preflight import pdk_problem_for_project
     from chipcompiler.data.pdk import get_pdk
 
     overrides = resolve_pdk_overrides(cfg) if cfg else {}
     views = None
+    missing = []
     try:
         views = get_pdk(name, root, overrides=overrides, validate=False)
+        missing = views.missing_files(overrides)
+        problem = pdk_problem_for_project(cfg, flow_config, missing_files=missing) if cfg else None
         views.validate(overrides)
-        problem = pdk_problem_for_project(cfg) if cfg else None
     except (OSError, ValueError) as exc:
         problem = str(exc)
 
@@ -97,9 +100,7 @@ def _contents_record(cfg, root: str, name: str) -> dict:
         "lef_paths": [str(path) for path in views.lefs] if views else [],
         "lib_paths": [str(path) for path in views.libs] if views else [],
         "gds_paths": [str(path) for path in views.gds] if views else [],
-        "missing_files": [os.path.relpath(path, root) for path in views.missing_files(overrides)]
-        if views
-        else [],
+        "missing_files": list(dict.fromkeys(os.path.relpath(path, root) for path in missing)),
     }
     if not os.path.isdir(root):
         record.update(
@@ -157,7 +158,12 @@ def set_root(command_input, ctx: CommandContext) -> CommandResult:
 
     cfg = load_project_config(config_path)
     if cfg is not None:
-        contents = _contents_record(cfg, path, cfg.pdk_name)
+        flow_config = None
+        if ctx.project_state == "manifest":
+            resolved = effective_config.resolve_effective_config(ctx, ctx.run_id, cfg)
+            if not isinstance(resolved, CommandResult):
+                cfg, flow_config, _ = resolved
+        contents = _contents_record(cfg, path, cfg.pdk_name, flow_config=flow_config)
         if contents["status"] != "pass":
             contents["hint"] = (
                 "populate the PDK root (e.g. `make unzip`), or override the missing "
@@ -182,11 +188,17 @@ def show(command_input, ctx: CommandContext) -> CommandResult:
                 )
             ]
         )
+    flow_config = None
     if command_input.root is not None:
         cfg = None
         root, source = str(Path(command_input.root).expanduser().resolve()), "--root"
     else:
         cfg = ctx.config if ctx.config is not None else load_run_config(ctx.project_dir)
+        if ctx.project_state == "manifest":
+            resolved = effective_config.resolve_effective_config(ctx, ctx.run_id, cfg)
+            if isinstance(resolved, CommandResult):
+                return resolved
+            cfg, flow_config, _ = resolved
         root, source = _resolve_root_source(cfg, ctx.project_dir)
     if not root:
         return CommandResult.err(
@@ -207,6 +219,7 @@ def show(command_input, ctx: CommandContext) -> CommandResult:
     pdk_name = command_input.pdk or (infer_pdk_name(root) if cfg is None else cfg.pdk_name)
     if cfg is not None and pdk_name != cfg.pdk_name:
         cfg = None
+        flow_config = None
     records: list[dict[str, object]] = [
         {
             "pdk": "show",
@@ -217,7 +230,7 @@ def show(command_input, ctx: CommandContext) -> CommandResult:
             "set_root": "ecc pdk set-root <path>",
         }
     ]
-    records.append(_contents_record(cfg, root, pdk_name))
+    records.append(_contents_record(cfg, root, pdk_name, flow_config=flow_config))
     return CommandResult.ok(records)
 
 
