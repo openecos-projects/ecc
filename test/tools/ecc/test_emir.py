@@ -528,6 +528,7 @@ def test_completed_emir_saves_measured_qor(emir_case):
     payload = json_read(step.analysis.qor_metrics)
     assert {metric["id"]: metric["value"] for metric in payload["metrics"]} == {
         "emir_ir_drop_ratio": 0.1,
+        "emir_vdd_worst_drop_ratio": 0.1,
         "emir_em_violation_count": 1,
         "emir_em_applicable": 2,
         "emir_em_evaluated": 2,

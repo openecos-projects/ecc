@@ -206,6 +206,8 @@ def _robustness(bundle: FeatureBundle, inputs: QorInputs) -> QorDimension:
         "F_STA_PVT_SETUP_SPREAD",
         "F_STA_PVT_HOLD_SPREAD",
         "F_EMIR_IR_DROP_PCT",
+        "F_EMIR_VDD_WORST_DROP_PCT",
+        "F_EMIR_VSS_WORST_BOUNCE_PCT",
         "F_EMIR_EM_VIOLATIONS",
         "F_RCX_CPL_FRAC",
     )

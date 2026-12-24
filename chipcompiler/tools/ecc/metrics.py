@@ -69,6 +69,20 @@ QOR_METRIC_MAP = {
         "dimension": "power_integrity",
         "polarity": "lower_is_better",
     },
+    "emir_vdd_worst_drop_ratio": {
+        "name": "emir_vdd_worst_drop_ratio",
+        "display_name": "VDD IR drop",
+        "unit": "ratio",
+        "dimension": "power_integrity",
+        "polarity": "lower_is_better",
+    },
+    "emir_vss_worst_bounce_ratio": {
+        "name": "emir_vss_worst_bounce_ratio",
+        "display_name": "VSS ground bounce",
+        "unit": "ratio",
+        "dimension": "power_integrity",
+        "polarity": "lower_is_better",
+    },
     "emir_em_violation_count": {
         "name": "emir_em_violation_count",
         "display_name": "Evaluated EM violations",

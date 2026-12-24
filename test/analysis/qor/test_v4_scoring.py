@@ -1,5 +1,6 @@
 from math import log1p
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,12 +12,16 @@ from chipcompiler.analysis.qor.feasibility import evaluate_feasibility
 from chipcompiler.analysis.qor.features import compute_features
 from chipcompiler.analysis.qor.loader import load_workspace_qor_inputs
 from chipcompiler.analysis.qor.models import Feasibility, QorDimension
+from chipcompiler.analysis.qor.renderer import _robustness_note
 from chipcompiler.analysis.qor.schema import validate_report
 from chipcompiler.analysis.qor.scoring import evaluate_interim_summary, evaluate_scalar_summary
+from chipcompiler.data import StepEnum, StepMetrics, Workspace
 from chipcompiler.engine.snapshot.qor import (
     build_qor_snapshot_extension,
     validate_qor_snapshot_extension,
 )
+from chipcompiler.tools.ecc.builder import build_step, build_step_space
+from chipcompiler.tools.ecc.metrics import build_qor_metrics_payload
 from test.analysis.qor.helpers import make_inputs, make_loader_workspace, make_metric, write_json
 
 
@@ -141,6 +146,66 @@ def test_emir_rail_specific_metrics_exposed_as_features():
     assert "F_EMIR_VDD_WORST_DROP_PCT" in feature_ids
     assert "F_EMIR_VSS_WORST_BOUNCE_PCT" in feature_ids
     assert "F_EMIR_IR_DROP_PCT" in feature_ids
+
+
+def test_emir_rail_split_reaches_metrics_and_rendering(tmp_path):
+    """The 3%/8% split survives to the published metrics and the rendered
+    note, while the robustness score keeps using the 8% aggregate."""
+    inputs = _inputs(clock_path_min_buffer=1, clock_path_max_buffer=2)
+    inputs.emir = EmirFacts(
+        max_ir_drop_pct=0.08,
+        vdd_worst_drop_pct=0.03,
+        vss_worst_bounce_pct=0.08,
+        em_violations=0,
+    )
+    bundle = compute_features(inputs)
+    robustness = evaluate_dimensions(bundle, inputs)["robustness"]
+
+    # The dimension must carry both rails, otherwise the renderer has nothing
+    # to show beyond the aggregate.
+    reported = {feature.feature_id: feature.value for feature in robustness.features}
+    assert reported["F_EMIR_IR_DROP_PCT"] == pytest.approx(0.08)
+    assert reported["F_EMIR_VDD_WORST_DROP_PCT"] == pytest.approx(0.03)
+    assert reported["F_EMIR_VSS_WORST_BOUNCE_PCT"] == pytest.approx(0.08)
+
+    note = _robustness_note(SimpleNamespace(qor_record={"robustness": robustness}), inputs)
+    assert "Worst voltage deviation: 8.00%" in note
+    assert "VDD IR drop: 3.00%" in note
+    assert "VSS ground bounce: 8.00%" in note
+
+    # The rails are reported, not scored: an extreme VDD value must leave the
+    # dimension alone while the aggregate stays at 8%.
+    moved = _inputs(clock_path_min_buffer=1, clock_path_max_buffer=2)
+    moved.emir = EmirFacts(
+        max_ir_drop_pct=0.08,
+        vdd_worst_drop_pct=0.50,
+        vss_worst_bounce_pct=0.08,
+        em_violations=0,
+    )
+    assert evaluate_dimensions(compute_features(moved), moved)["robustness"].value == (
+        robustness.value
+    )
+
+    # Published metrics keep both ratios, not just the aggregate.
+    workspace = Workspace(directory=tmp_path)
+    step = build_step(workspace, StepEnum.EMIR.value, None, None)
+    build_step_space(step)
+    payload = build_qor_metrics_payload(
+        workspace,
+        step,
+        StepMetrics(
+            data={
+                "emir_ir_drop_ratio": 0.08,
+                "emir_vdd_worst_drop_ratio": 0.03,
+                "emir_vss_worst_bounce_ratio": 0.08,
+                "emir_em_violation_count": 0,
+            }
+        ),
+    )
+    published = {record["id"]: record["value"] for record in payload["metrics"]}
+    assert published["emir_vdd_worst_drop_ratio"] == pytest.approx(0.03)
+    assert published["emir_vss_worst_bounce_ratio"] == pytest.approx(0.08)
+    assert published["emir_ir_drop_ratio"] == pytest.approx(0.08)
 
 
 @pytest.mark.parametrize(
