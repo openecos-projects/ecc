@@ -2,6 +2,7 @@ import errno
 import os
 import shutil
 import struct
+import subprocess
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
@@ -115,7 +116,7 @@ def test_snapshot_revalidates_staged_thumbnail(
         module = EccDbModule()
         assert module.load_data(source)
         save_data.side_effect = module.save_data
-        module.save_data = save_data
+        monkeypatch.setattr(module, "save_data", save_data)
 
     copyfile = shutil.copyfile
 
@@ -383,7 +384,8 @@ def test_snapshot_rechecks_source_identity_and_staged_toc(
     bind_design_producer(step, DesignFiles(db=source))
     module = EccDbModule()
     assert module.load_data(source)
-    module.save_data = Mock(wraps=module.save_data)
+    save_data = Mock(wraps=module.save_data)
+    monkeypatch.setattr(module, "save_data", save_data)
     render_thumbnail = thumbnail_renderer(b"fresh")
     if change == "during_copy":
         # Keep the TOC identical so only the second identity check catches the replacement.
@@ -417,14 +419,16 @@ def test_snapshot_rechecks_source_identity_and_staged_toc(
     if change is None:
         expected_sources.append(upstream_image)
     assert [call.args[0] for call in copy.call_args_list] == expected_sources
-    assert module.save_data.call_count == (0 if change is None else 1)
+    assert save_data.call_count == (0 if change is None else 1)
     assert render_thumbnail.call_count == (0 if change is None else 1)
     assert image.read_bytes() == (b"thumbnail" if change is None else b"fresh")
     assert [net["name"] for net in database_type().open_binary(output).netlist.nets()] == ["loaded"]
 
 
 @pytest.mark.parametrize("replace_source", [False, True])
-def test_snapshot_rewrites_bundle_when_codec_changes(tmp_path, replace_source, thumbnail_renderer):
+def test_snapshot_rewrites_bundle_when_codec_changes(
+    tmp_path, monkeypatch, replace_source, thumbnail_renderer
+):
     source = tmp_path / "routing_ecc" / "output" / "design.edb"
     source.parent.mkdir(parents=True)
     workspace = Workspace(directory=tmp_path)
@@ -448,7 +452,7 @@ def test_snapshot_rewrites_bundle_when_codec_changes(tmp_path, replace_source, t
             replacement.replace(source)
             return save_data(path, codec=codec)
 
-        module.save_data = Mock(side_effect=replace_source_then_save)
+        monkeypatch.setattr(module, "save_data", replace_source_then_save)
 
     assert save_eccdb_snapshot(workspace, step, module, reuse_inputs=True)
     assert {entry.codec for entry in inspect_binary_v3(output).chunks.values()} == {0}
@@ -523,20 +527,69 @@ def test_reuse_empty_layout_tables(tmp_path, codec):
     assert require_path(step.output.db, "bundle").read_bytes() == source.read_bytes()
 
 
-def test_standalone_snapshot_removes_stale_preview(published_snapshot, monkeypatch):
+@pytest.fixture
+def path_viewer(tmp_path, monkeypatch):
+    viewer = tmp_path / "binaries" / "chip-viewer-native"
+    viewer.parent.mkdir()
+    monkeypatch.delenv("ECOS_CHIP_VIEWER_BIN", raising=False)
+    monkeypatch.delenv("ECOS_ELECTRON_RESOURCES_PATH", raising=False)
+    monkeypatch.setenv("PATH", str(viewer.parent))
+
+    def install(options, render):
+        viewer.write_text(
+            f'#!/bin/sh\nif [ "$1" = "--help" ]; then echo "{options}"; exit 0; fi\n{render}\n'
+        )
+        viewer.chmod(0o755)
+        return viewer
+
+    return install
+
+
+@pytest.mark.parametrize("options", [None, "--manifest", "--eccdb", "--write-thumbnail"])
+def test_standalone_snapshot_removes_stale_preview(published_snapshot, path_viewer, options):
     workspace, step, source = published_snapshot
     output = require_path(step.output.db, "bundle")
     image = require_path(step.output.image, "thumbnail")
     output.parent.mkdir(parents=True)
     image.write_bytes(b"stale")
-    monkeypatch.delenv("ECOS_CHIP_VIEWER_BIN", raising=False)
-    monkeypatch.delenv("ECOS_ELECTRON_RESOURCES_PATH", raising=False)
-    monkeypatch.setenv("PATH", "")
+    if options:
+        path_viewer(options, "exit 2")
     module = EccDbModule()
     assert module.load_data(source)
     assert save_eccdb_snapshot(workspace, step, module)
     assert database_type().open_binary(output).info()
     assert not image.exists()
+
+
+def test_eccdb_thumbnail_uses_compatible_path_viewer(tmp_path, path_viewer):
+    path_viewer("--eccdb --write-thumbnail", 'printf preview > "$4"')
+    image = tmp_path / "thumbnail.png"
+    assert snapshot.render_thumbnail(tmp_path / "design.edb", image)
+    assert image.read_bytes() == b"preview"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        FileNotFoundError("viewer removed"),
+        subprocess.CalledProcessError(2, ["viewer", "--help"]),
+        subprocess.TimeoutExpired(["viewer", "--help"], 5),
+    ],
+)
+def test_unavailable_path_viewer_help_skips_thumbnail(tmp_path, path_viewer, monkeypatch, error):
+    path_viewer("--eccdb --write-thumbnail", "exit 2")
+    monkeypatch.setattr(subprocess, "check_output", Mock(side_effect=error))
+    assert not snapshot.render_thumbnail(tmp_path / "design.edb", tmp_path / "thumbnail.png")
+
+
+@pytest.mark.parametrize("source", ["ECOS_CHIP_VIEWER_BIN", "ECOS_ELECTRON_RESOURCES_PATH", "PATH"])
+def test_eccdb_thumbnail_propagates_render_errors(tmp_path, path_viewer, monkeypatch, source):
+    options = "--eccdb --write-thumbnail" if source == "PATH" else "--manifest"
+    viewer = path_viewer(options, "exit 2")
+    if source != "PATH":
+        monkeypatch.setenv(source, str(viewer if source == "ECOS_CHIP_VIEWER_BIN" else tmp_path))
+    with pytest.raises(subprocess.CalledProcessError):
+        snapshot.render_thumbnail(tmp_path / "design.edb", tmp_path / "thumbnail.png")
 
 
 @pytest.mark.parametrize("fail", [False, True])
@@ -550,7 +603,9 @@ def test_native_thumbnail_from_copied_bundle(published_snapshot, monkeypatch, fa
     source.with_name("thumbnail.png").unlink()
     module = EccDbModule()
     assert module.load_data(source)
-    module.save_data = Mock(side_effect=AssertionError("should copy the upstream layout"))
+    monkeypatch.setattr(
+        module, "save_data", Mock(side_effect=AssertionError("should copy the upstream layout"))
+    )
     monkeypatch.setenv("ECOS_CHIP_VIEWER_BIN", "viewer path")
     monkeypatch.setenv("LD_LIBRARY_PATH", "cli-libraries")
 

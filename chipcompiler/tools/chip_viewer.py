@@ -1,10 +1,13 @@
 """Locate Studio's native viewer and render previews from staged design bundles."""
 
+import logging
 import os
 import shutil
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 
 def viewer_candidates(env: Mapping[str, str]) -> list[tuple[Path, str]]:
@@ -21,6 +24,20 @@ def viewer_candidates(env: Mapping[str, str]) -> list[tuple[Path, str]]:
     if path_viewer:
         candidates.append((Path(path_viewer), "PATH"))
     return candidates
+
+
+def _supports_eccdb_thumbnail(viewer: Path, env: Mapping[str, str]) -> bool:
+    try:
+        options = subprocess.check_output([viewer, "--help"], env=env, timeout=5).split()
+    except (OSError, subprocess.SubprocessError) as error:
+        logger.warning("Skipping ECCDB thumbnail, could not inspect %s on PATH: %s", viewer, error)
+        return False
+    if b"--eccdb" not in options or b"--write-thumbnail" not in options:
+        logger.warning(
+            "Skipping ECCDB thumbnail because %s on PATH lacks --eccdb or --write-thumbnail", viewer
+        )
+        return False
+    return True
 
 
 def render_thumbnail(bundle: Path, output: Path) -> bool:
@@ -41,6 +58,8 @@ def render_thumbnail(bundle: Path, output: Path) -> bool:
     ):
         env.pop(key, None)
     env["ECOS_CHIP_VIEWER_CACHE_DIR"] = ""
+    if source == "PATH" and not _supports_eccdb_thumbnail(viewer, env):
+        return False
     subprocess.run([viewer, "--eccdb", bundle, "--write-thumbnail", output], env=env, check=True)
     if not output.is_file() or not output.stat().st_size:
         raise RuntimeError("ChipViewer did not produce a thumbnail")
