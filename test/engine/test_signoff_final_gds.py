@@ -15,7 +15,11 @@ from chipcompiler.data.checklist import CHECKLIST_FILENAME
 from chipcompiler.data.handshake import RSP_FILE, ResponseStatus, load_response, write_response
 from chipcompiler.data.step import StepDirectories, new_step_directory
 from chipcompiler.engine.signoff import SignoffPackageOptions
-from chipcompiler.engine.signoff.export import SignoffExportError, export_signoff_package_archive
+from chipcompiler.engine.signoff.export import (
+    SignoffExportError,
+    export_signoff_package_archive,
+    inspect_signoff_package,
+)
 from chipcompiler.engine.signoff.final_gds import evaluate_final_gds
 from chipcompiler.engine.signoff.lineage import resolve_signoff_lineage
 from chipcompiler.engine.workspace.paths import replace_path_prefix, rewrite_workspace_json_paths
@@ -241,6 +245,44 @@ def test_declared_post_harden_output_is_packaged(tmp_path, monkeypatch):
         gate["sha256"],
         gate["bytes"],
     )
+
+
+def test_post_harden_metadata_cannot_claim_another_steps_gds(tmp_path, monkeypatch):
+    root = _make_signoff_workspace(tmp_path)
+    filler_gds = _filler(root)
+    filler_gds.write_bytes(b"data")
+    dummy_gds = _add_dummy_fill(root, StateEnum.Success)
+    dummy_gds.write_bytes(b"filled")
+    dummy_dir = dummy_gds.parent.parent
+    cross_step_rel = f"../{filler_gds.relative_to(root).as_posix()}"
+    _write_json(dummy_dir / "feature/dummy_fill.step.json", {"output_gds": cross_step_rel})
+
+    flow = _make_engine_flow(root)
+    code, gate = _physical_check(monkeypatch, flow.workspace)
+    assert (code, gate["status"], gate["reason"], gate["source_step"]) == (
+        6,
+        "fail",
+        "final_gds_metadata_invalid",
+        "dummy_fill",
+    )
+    assert gate["source"] != filler_gds.relative_to(root).as_posix()
+
+    review = inspect_signoff_package(flow.workspace)
+    assert review["status"] == "blocked"
+    assert any(
+        detail.get("label") == "Final GDS"
+        and detail.get("state") == "failed"
+        and "output directory" in detail.get("reason", "")
+        for risk in review["risks"]
+        for detail in risk["details"]
+    )
+
+    result = flow.collect_signoff_package(SignoffPackageOptions(archive=False))
+    assert not result.ok
+    assert "artifact.final.gds" in result.missing_required
+    assert not (Path(result.package_dir) / "final/design/gcd.gds").exists()
+    with pytest.raises(SignoffExportError, match="artifact.final.gds"):
+        export_signoff_package_archive(flow.workspace, str(tmp_path / "release.tar.gz"))
 
 
 def test_bounded_child_inherits_only_verified_filler(tmp_path, monkeypatch):

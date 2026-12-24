@@ -150,17 +150,29 @@ def evaluate_final_gds(
         except (OSError, ValueError):
             design = ""
     try:
-        path = _gds_path(step_dir, source, design)
+        candidate = _gds_path(step_dir, source, design)
     except (JsonReadError, OSError):
         return verdict("invalid", "final_gds_metadata_invalid", f"Invalid {source} GDS summary.")
-    if path is None:
+    if candidate is None:
         return verdict("missing", "artifact_unavailable", f"No unique GDS for {source}.")
-    if path.is_symlink() or not path_is_within(path, owner):
+    if candidate.is_symlink() or not path_is_within(candidate, owner):
         return verdict(
             "invalid",
             "artifact_outside_workspace",
             "Final GDS is outside its workspace or a symlink.",
         )
+    output_dir = step_dir / "output"
+    if (
+        step_dir.is_symlink()
+        or output_dir.is_symlink()
+        or not path_is_within(candidate, output_dir)
+    ):
+        return verdict(
+            "invalid",
+            "final_gds_metadata_invalid",
+            f"Final GDS for {source} must reside in {source}'s output directory.",
+        )
+    path = candidate
     display_path = prefix + path.resolve().relative_to(owner.resolve()).as_posix()
     if path.is_file():
         digest = lineage.verified_digests.get(path) if lineage else None
