@@ -152,14 +152,39 @@ def phase_actions(step: WorkspaceStep, workspace: Path) -> dict:
                 ):
                     result.update(terminal_legal=True, summary=summary_rel)
                     if commit.get("status") == "accepted":
-                        requested = count(commit.get("requested_action_count"))
-                        accepted = count(commit.get("accepted_action_count"))
-                        if requested is not None and accepted is not None and accepted <= requested:
+                        requested = count(
+                            commit.get("requested_action_count", commit.get("action_count"))
+                        )
+                        accepted = count(
+                            commit.get("accepted_action_count", commit.get("accepted_count"))
+                        )
+                        rejected = count(
+                            commit.get("rejected_action_count", commit.get("rejected_count", 0))
+                        )
+                        failed = count(
+                            commit.get("failed_action_count", commit.get("failed_count", 0))
+                        )
+                        if (
+                            commit.get("ok") is not False
+                            and requested is not None
+                            and accepted is not None
+                            and requested > 0
+                            and accepted == requested
+                            and rejected == 0
+                            and failed == 0
+                        ):
                             result.update(
                                 buffer_actions_requested=requested, buffer_actions_accepted=accepted
                             )
                     elif commit.get("status") == "skipped":
-                        result["buffer_commit_skipped"] = True
+                        requested = count(
+                            commit.get("requested_action_count", commit.get("action_count", 0))
+                        )
+                        accepted = count(
+                            commit.get("accepted_action_count", commit.get("accepted_count", 0))
+                        )
+                        if requested == 0 and accepted == 0:
+                            result["buffer_commit_skipped"] = True
                 return result
             if (
                 isinstance(data, dict)

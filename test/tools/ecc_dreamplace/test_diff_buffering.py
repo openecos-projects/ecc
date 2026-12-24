@@ -3,10 +3,16 @@
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from chipcompiler.data import SkippableStepEnum, StepEnum
 from chipcompiler.rtl2gds.builder import build_flow_range
+from chipcompiler.tools.ecc import phase_actions
 from chipcompiler.tools.ecc_dreamplace import builder
-from chipcompiler.tools.ecc_dreamplace.diff_buffering import finalize_diff_buffering
+from chipcompiler.tools.ecc_dreamplace.diff_buffering import (
+    finalize_diff_buffering,
+    prepare_drive_table,
+)
 
 
 def test_placement_candidate_mode_expands_internal_lane_settings():
@@ -48,7 +54,14 @@ def test_terminal_refresh_discards_virtual_model_before_legalization(monkeypatch
     import dreamplace.NonLinearPlace as nonlinear
 
     calls = []
-    commit = {"status": "accepted", "accepted_action_count": 4}
+    commit = {
+        "status": "accepted",
+        "ok": True,
+        "requested_action_count": 4,
+        "accepted_action_count": 4,
+        "rejected_action_count": 0,
+        "failed_action_count": 0,
+    }
     old = SimpleNamespace(
         last_buffering_lane_summary={
             "status": "completed",
@@ -129,3 +142,119 @@ def test_terminal_refresh_discards_virtual_model_before_legalization(monkeypatch
         "final_timing": timing,
     }
     assert json.loads((tmp_path / "diff_buffering_summary.json").read_text()) == result
+
+
+def test_prepare_drive_table_rejects_missing_strengths(tmp_path):
+    workspace = SimpleNamespace(
+        directory=tmp_path,
+        pdk=SimpleNamespace(
+            name="test_pdk",
+            buffers=["BUFX1", "BUFX2"],
+            buffer_drive_strengths={"BUFX1": 1.0},
+        ),
+    )
+    step = SimpleNamespace(
+        name="diff_opt",
+        data=SimpleNamespace(workdir_for=lambda _name: tmp_path / "work"),
+    )
+    with pytest.raises(ValueError, match="missing buffer_drive_strengths for: BUFX2"):
+        prepare_drive_table(workspace, step, {})
+
+
+@pytest.mark.parametrize(
+    "bad_commit",
+    [
+        {"status": "accepted", "ok": True, "requested_action_count": 4, "accepted_action_count": 3},
+        {"status": "accepted", "ok": True, "accepted_action_count": 4},
+        {
+            "status": "accepted",
+            "ok": True,
+            "requested_action_count": 4,
+            "accepted_action_count": 4,
+            "rejected_action_count": 1,
+        },
+        {
+            "status": "skipped",
+            "requested_action_count": 0,
+            "accepted_action_count": 0,
+            "topology_mutated": True,
+        },
+        {"status": "failed", "ok": False, "rejected_action_count": 1},
+    ],
+)
+def test_finalize_diff_buffering_rejects_incomplete_or_failed_commits(tmp_path, bad_commit):
+    refresh_called = False
+
+    def refresh(**_kwargs):
+        nonlocal refresh_called
+        refresh_called = True
+        return {"status": "ok"}
+
+    engine = SimpleNamespace(
+        params=SimpleNamespace(result_dir=str(tmp_path)),
+        placedb=SimpleNamespace(cooptimization_geometry=object()),
+        placer=SimpleNamespace(
+            last_buffering_lane_summary={
+                "status": "completed",
+                "commit": bad_commit,
+                "inner_loop": {},
+            }
+        ),
+        _physical_mutation_backend=lambda: SimpleNamespace(refresh=refresh),
+    )
+    with pytest.raises(RuntimeError):
+        finalize_diff_buffering(engine)
+    assert not refresh_called
+
+
+def test_phase_actions_requires_complete_diff_opt_buffer_commit(tmp_path):
+    step_dir = tmp_path / "diff_opt"
+    summary_path = step_dir / "data" / "diff_opt" / "diff_opt_summary.json"
+    summary_path.parent.mkdir(parents=True)
+
+    summary_path.write_text(
+        json.dumps(
+            {
+                "status": "ok",
+                "flow_kind": "diff_opt",
+                "legal": True,
+                "commit": {
+                    "status": "accepted",
+                    "ok": True,
+                    "requested_action_count": 4,
+                    "accepted_action_count": 3,
+                    "rejected_action_count": 1,
+                    "failed_action_count": 0,
+                },
+            }
+        )
+    )
+    step = SimpleNamespace(
+        name="diff_opt",
+        directory=step_dir,
+        input=SimpleNamespace(def_=None),
+        output=SimpleNamespace(def_=None),
+    )
+    partial = phase_actions.phase_actions(step, tmp_path)
+    assert "buffer_actions_accepted" not in partial
+
+    summary_path.write_text(
+        json.dumps(
+            {
+                "status": "ok",
+                "flow_kind": "diff_opt",
+                "legal": True,
+                "commit": {
+                    "status": "accepted",
+                    "ok": True,
+                    "requested_action_count": 4,
+                    "accepted_action_count": 4,
+                    "rejected_action_count": 0,
+                    "failed_action_count": 0,
+                },
+            }
+        )
+    )
+    complete = phase_actions.phase_actions(step, tmp_path)
+    assert complete["buffer_actions_requested"] == 4
+    assert complete["buffer_actions_accepted"] == 4
