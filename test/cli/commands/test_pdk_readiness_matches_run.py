@@ -12,6 +12,8 @@ from chipcompiler.cli.project.run_preflight import pdk_issues as real_pdk_issues
 from chipcompiler.cli.project.run_preflight import (
     pdk_issues_for_config as real_pdk_issues_for_config,
 )
+from chipcompiler.data.pdk import PDK_ICS55
+from chipcompiler.data.workspace.rcx_config import rcx_required_files
 
 NO_LAYER_MAP = (
     "pdk-layermap: Set pdk.overrides.mapping_file to the PDK GDS layer map "
@@ -24,7 +26,13 @@ def pdk_root(tmp_path, monkeypatch, minimal_ics55_pdk_factory):
     """A PDK with every file a flow reads except the GDS layer map of filler and harden."""
     monkeypatch.setattr(run_preflight, "pdk_issues_for_config", real_pdk_issues_for_config)
     monkeypatch.setattr(run_preflight, "pdk_issues", real_pdk_issues)
-    return minimal_ics55_pdk_factory(tmp_path / "pdk")
+    root = minimal_ics55_pdk_factory(tmp_path / "pdk")
+    required, errors = rcx_required_files(PDK_ICS55(root))
+    assert not errors
+    for _, path in required:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    return root
 
 
 @pytest.fixture
@@ -85,7 +93,7 @@ def test_doctor_refuses_the_pdk_that_run_refuses(project_dir):
 
 def test_the_layer_map_makes_the_pdk_ready(project_dir, pdk_root, capsys, plain_records):
     layer_map = pdk_root / "techfile" / "icsprout55.layermap"
-    layer_map.parent.mkdir()
+    layer_map.parent.mkdir(parents=True, exist_ok=True)
     layer_map.write_text("")
 
     assert _records(["check", "--project", project_dir], capsys, plain_records)[0] == 0
@@ -103,8 +111,6 @@ def test_a_flow_that_writes_no_gds_needs_no_layer_map(project_dir, capsys, plain
 
 def test_macro_layout_warning_precedes_streamout(project_dir, pdk_root, capsys, plain_records):
     import klayout.db as db
-
-    from chipcompiler.data.pdk import PDK_ICS55
 
     views = PDK_ICS55(pdk_root)
     layer_map = pdk_root / "techfile" / "icsprout55.layermap"

@@ -57,7 +57,11 @@ def readiness(
         if ws:
             _issues(checks, "config", run.config_issues(ws, [step]), step.name)
 
-    issues = run.pdk_issues(ws.pdk, names) if ws else run.pdk_issues_for_config(cfg, names)
+    issues = (
+        run.pdk_issues(ws.pdk, names, rcx_config_path=ws.config.get("rcx"))
+        if ws
+        else run.pdk_issues_for_config(cfg, names)
+    )
     if not issues:
         checks.add("pdk", "pdk", "pass", "Selected PDK resources are available.", first)
     for issue in issues:
