@@ -126,6 +126,20 @@ FEATURE_REGISTRY = {
         [],
         "ratio",
     ),
+    "F_EMIR_VDD_WORST_DROP_PCT": _feature(
+        "VDD IR drop / nominal voltage",
+        "DERIVED_ENGINEERING_FEATURE",
+        "emir_vdd_worst_drop_pct",
+        [],
+        "ratio",
+    ),
+    "F_EMIR_VSS_WORST_BOUNCE_PCT": _feature(
+        "VSS ground bounce / nominal voltage",
+        "DERIVED_ENGINEERING_FEATURE",
+        "emir_vss_worst_bounce_pct",
+        [],
+        "ratio",
+    ),
     "F_EMIR_EM_VIOLATIONS": _feature(
         "em_summary.violations", "DERIVED_ENGINEERING_FEATURE", "emir_em_violations", [], "count"
     ),

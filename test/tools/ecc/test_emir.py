@@ -528,6 +528,7 @@ def test_completed_emir_saves_measured_qor(emir_case):
     payload = json_read(step.analysis.qor_metrics)
     assert {metric["id"]: metric["value"] for metric in payload["metrics"]} == {
         "emir_ir_drop_ratio": 0.1,
+        "emir_vdd_worst_drop_ratio": 0.1,
         "emir_em_violation_count": 1,
         "emir_em_applicable": 2,
         "emir_em_evaluated": 2,
@@ -570,7 +571,12 @@ def test_emir_publishes_hotspots_and_coverage_separately_from_metrics(emir_case,
     save = Mock(wraps=metrics_module.save_step_metrics)
     monkeypatch.setattr(metrics_module, "save_step_metrics", save)
     assert runner.run_step(workspace, step, module)
-    measurements = {"emir_ir_drop_ratio": 0.25, "emir_em_violation_count": 1}
+    measurements = {
+        "emir_ir_drop_ratio": 0.25,
+        "emir_vdd_worst_drop_ratio": 0.25,
+        "emir_vss_worst_bounce_ratio": 0.125,
+        "emir_em_violation_count": 1,
+    }
     assert save.call_args.args[2].data == measurements
     feature = json_read(step.feature.step)["emir"]
     assert feature == {

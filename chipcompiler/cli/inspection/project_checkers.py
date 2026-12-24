@@ -137,6 +137,9 @@ def checker_evidence(
         record["violation_count"] = violations
         violated = bool(violations)
     else:
+        # emir_ir_drop_ratio is the worst-case aggregate of VDD IR drop and VSS
+        # ground bounce (max of the two). Rail-specific values are available in
+        # EmirFacts (vdd_worst_drop_pct, vss_worst_bounce_pct).
         violated = (
             any(count > 0 for count in counts.values())
             or values.get("emir_ir_drop_ratio", 0) > 0.05

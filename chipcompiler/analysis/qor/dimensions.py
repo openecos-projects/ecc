@@ -183,6 +183,13 @@ def _robustness(bundle: FeatureBundle, inputs: QorInputs) -> QorDimension:
     hold = _cost(bundle.pvt_hold_spread_ns, cfg.tau_pvt_hold_pref_ns, cfg.tau_pvt_hold_fail_ns)
     pvt = _weighted((1.0, setup), (1.0, hold))
     ir = _cost(bundle.emir_ir_drop_pct, cfg.tau_ir_drop_pref, cfg.tau_ir_drop_fail)
+    # POLICY: QOR robustness uses the worst-case voltage deviation (max of VDD IR drop
+    # and VSS ground bounce) as the IR-related input. This is a deliberate choice:
+    # ground bounce is treated as equally detrimental to robustness as IR drop because
+    # both reduce effective supply margin. Rail-specific values
+    # (emir_vdd_worst_drop_pct, emir_vss_worst_bounce_pct) are exposed as separate
+    # features (F_EMIR_VDD_WORST_DROP_PCT, F_EMIR_VSS_WORST_BOUNCE_PCT) for consumers
+    # that need to distinguish them.
     if ir is not None and bundle.emir_em_violations:
         ir *= 1 - min(0.50, 0.15 * log1p(bundle.emir_em_violations))
     si = _cost(bundle.features["F_RCX_CPL_FRAC"].value, cfg.tau_si_cpl_pref, cfg.tau_si_cpl_fail)
@@ -199,6 +206,8 @@ def _robustness(bundle: FeatureBundle, inputs: QorInputs) -> QorDimension:
         "F_STA_PVT_SETUP_SPREAD",
         "F_STA_PVT_HOLD_SPREAD",
         "F_EMIR_IR_DROP_PCT",
+        "F_EMIR_VDD_WORST_DROP_PCT",
+        "F_EMIR_VSS_WORST_BOUNCE_PCT",
         "F_EMIR_EM_VIOLATIONS",
         "F_RCX_CPL_FRAC",
     )

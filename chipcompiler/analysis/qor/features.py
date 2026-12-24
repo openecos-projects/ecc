@@ -48,6 +48,8 @@ class FeatureBundle:
     pvt_hold_spread_ns: float | None = None
     drv_penalty: float | None = None
     emir_ir_drop_pct: float | None = None
+    emir_vdd_worst_drop_pct: float | None = None
+    emir_vss_worst_bounce_pct: float | None = None
     emir_em_violations: float | None = None
     pad_limited: bool = False
     post_route: bool = False
@@ -380,6 +382,8 @@ def _physical_features(bundle: FeatureBundle, inputs: QorInputs) -> None:
         )
     if inputs.emir:
         bundle.emir_ir_drop_pct = inputs.emir.max_ir_drop_pct
+        bundle.emir_vdd_worst_drop_pct = inputs.emir.vdd_worst_drop_pct
+        bundle.emir_vss_worst_bounce_pct = inputs.emir.vss_worst_bounce_pct
         bundle.emir_em_violations = inputs.emir.em_violations
     core_source = inputs.core_egr.source_path if inputs.core_egr else inputs.egr_grid_source_path
     skew_source = inputs.clock_skew.source_path if inputs.clock_skew else None
@@ -403,6 +407,16 @@ def _physical_features(bundle: FeatureBundle, inputs: QorInputs) -> None:
         (
             "F_EMIR_IR_DROP_PCT",
             bundle.emir_ir_drop_pct,
+            (inputs.emir.ir_source_path if inputs.emir else None,),
+        ),
+        (
+            "F_EMIR_VDD_WORST_DROP_PCT",
+            bundle.emir_vdd_worst_drop_pct,
+            (inputs.emir.ir_source_path if inputs.emir else None,),
+        ),
+        (
+            "F_EMIR_VSS_WORST_BOUNCE_PCT",
+            bundle.emir_vss_worst_bounce_pct,
             (inputs.emir.ir_source_path if inputs.emir else None,),
         ),
         (

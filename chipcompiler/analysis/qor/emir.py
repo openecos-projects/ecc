@@ -13,6 +13,9 @@ from chipcompiler.utility.path import path_is_within
 
 @dataclass(frozen=True)
 class EmirFacts:
+    # NOTE: fields named *_pct store fractions in [0, 1], not percentages in [0, 100].
+    # The _pct suffix is retained for backward compatibility with Schema v3 and
+    # existing consumers. Consider renaming in a future major version.
     max_ir_drop_pct: float | None = None
     vdd_worst_drop_pct: float | None = None
     vss_worst_bounce_pct: float | None = None
