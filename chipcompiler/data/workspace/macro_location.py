@@ -132,13 +132,21 @@ def validate_placements(placements: list[dict]) -> list[str]:
     return errors
 
 
+def _format_coord(value: int | float) -> str:
+    text = f"{float(value):.6f}".rstrip("0").rstrip(".")
+    return "0" if text == "-0" else text
+
+
 def render_macro_location_tcl(placements: list[dict]) -> str:
     """Render the placeInstance handoff consumed by post_floorplan (iFP)."""
     lines = [MACRO_LOCATION_MARKER, ""]
     for entry in placements:
         lines.append(
-            "placeInstance {} {:g} {:g} {}".format(
-                entry["instance"], entry["x"], entry["y"], entry["orientation"]
+            "placeInstance {} {} {} {}".format(
+                entry["instance"],
+                _format_coord(entry["x"]),
+                _format_coord(entry["y"]),
+                entry["orientation"],
             )
         )
         lines.append(f"setInstancePlacementStatus -status fixed -name {entry['instance']}")
