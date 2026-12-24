@@ -47,6 +47,7 @@ from chipcompiler.tools.ecc.metrics import (
     build_step_metrics,
     save_cts_timing_feature_facts,
     save_rcx_spef_feature_facts,
+    save_step_feature_facts,
 )
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.power_multicorner import (
@@ -1432,6 +1433,7 @@ def run_prepared_sta(workspace, step, ecc_module, execute_corner=None) -> bool:
         from .sta_parallel import serial_timing_runner
 
         execute_corner = serial_timing_runner(ecc_module, len(signoff_items))
+    scenarios: dict[str, str] = {}
     for signoff_item in signoff_items:
         corner_name = signoff_item["corner"]
         temperature = signoff_item["temperature"]
@@ -1516,6 +1518,10 @@ def run_prepared_sta(workspace, step, ecc_module, execute_corner=None) -> bool:
             max_paths=workspace.parameters.data.get("sta_max_paths", 1000),
             corner=corner,
         )
+        try:
+            scenarios[corner] = Path(sdc_path).relative_to(workspace.directory).as_posix()
+        except ValueError:
+            scenarios[corner] = str(sdc_path)
 
         workspace.logger.info(
             "STA artifacts for %s/%s at %sC saved to report=%s feature=%s",
@@ -1534,6 +1540,8 @@ def run_prepared_sta(workspace, step, ecc_module, execute_corner=None) -> bool:
         ecc_module=ecc_module,
         feature_step=False,
     )
+    if result and getattr(step.feature, "step", None):
+        result = save_step_feature_facts(step, "constraints", {"scenarios": scenarios})
     return finalize_save_stage(
         sub_flow,
         saved=result,

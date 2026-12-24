@@ -500,7 +500,7 @@ class FlowWorkspace:
                 "runtime_seconds": round(runtime_seconds, 3),
                 "peak_memory_mb": round(peak_memory_mb, 3),
             }
-        payload["constraints"] = {"sdc": timing_constraints}
+        payload.setdefault("constraints", {})["sdc"] = timing_constraints
         from chipcompiler.tools.ecc.phase_actions import ACTION_STEPS, phase_actions
 
         if workspace_step.name in ACTION_STEPS:

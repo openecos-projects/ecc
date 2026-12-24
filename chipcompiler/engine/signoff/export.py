@@ -5,6 +5,8 @@ from pathlib import Path
 
 from chipcompiler.engine import EngineFlow, SignoffPackageOptions
 from chipcompiler.engine.signoff.assessment import build_signoff_assessment
+from chipcompiler.engine.signoff.collector import SignoffPackageCollector
+from chipcompiler.project.import_journal import read_without_recovery
 
 
 class SignoffExportError(RuntimeError):
@@ -15,20 +17,21 @@ class SignoffAdditionalFileError(SignoffExportError):
     """An additional file cannot be placed in the collected signoff package."""
 
 
+@read_without_recovery()
 def inspect_signoff_package(workspace, *, resolve_lineage: bool = True) -> dict:
-    """Return the current Signoff Assessment without mutating the Workspace."""
-    from chipcompiler.engine.signoff.lineage import resolve_signoff_lineage
-
-    checklist = None
-    if getattr(workspace, "directory", None):
-        lineage = resolve_signoff_lineage(workspace, resolve_lineage=resolve_lineage)
-        if lineage.resolved_steps or lineage.issues or not resolve_lineage:
-            from chipcompiler.tools.ecc.signoff_checklist import rebuild_home_checklist
-
-            checklist = rebuild_home_checklist(
-                workspace, persist=False, resolve_lineage=resolve_lineage
-            )
-    return build_signoff_assessment(workspace, checklist=checklist, resolve_lineage=resolve_lineage)
+    """Assess the same live resources as export, entirely in memory."""
+    result = SignoffPackageCollector(workspace).collect(
+        SignoffPackageOptions(
+            output_dir="",
+            archive=False,
+            materialize=False,
+            refresh_analysis=False,
+            resolve_lineage=resolve_lineage,
+        )
+    )
+    return build_signoff_assessment(
+        workspace, checklist=result.checklist, resolve_lineage=resolve_lineage
+    )
 
 
 def export_signoff_package_archive(

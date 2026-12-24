@@ -41,6 +41,17 @@ def resolve_within(root: Path, path: Path, *, message: str = "Path escapes its r
     return resolved
 
 
+def resolve_relative_child(base: Path, directory: Path, raw: object) -> Path | None:
+    if not isinstance(raw, str) or not raw.strip() or Path(raw).is_absolute():
+        return None
+    candidate = (base / raw).resolve()
+    return (
+        candidate
+        if candidate != directory.resolve() and path_is_within(candidate, directory)
+        else None
+    )
+
+
 def path_is_within(path: Path, directory: Path) -> bool:
     try:
         return Path(path).resolve().is_relative_to(Path(directory).resolve())

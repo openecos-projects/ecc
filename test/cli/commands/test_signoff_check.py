@@ -132,6 +132,18 @@ def test_flow_gate_handles_real_step_states_skipped_and_advisory_steps(tmp_path,
     assert _flow_gate(tmp_path)["status"] == expected
 
 
+def test_flow_gate_checks_only_successful_harden_using_ledger_design(tmp_path):
+    harden = {"name": "harden", "state": "Skipped", "directory": "harden_ecc"}
+    flow = {"design": "chip", "steps": [{"name": "sta", "state": "Success"}, harden]}
+    assert _flow_gate(tmp_path, flow_data=flow)["status"] == "pass"
+    harden["state"] = "Success"
+    assert _flow_gate(tmp_path, flow_data=flow)["reason"] == "timing_models_incomplete"
+    output = tmp_path / "harden_ecc/output"
+    output.mkdir(parents=True)
+    (output / "chip_harden.lib").write_text("library(chip) {}")
+    assert _flow_gate(tmp_path, flow_data=flow)["status"] == "pass"
+
+
 def test_qor_gate_does_not_treat_missing_score_as_pass(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
@@ -609,3 +621,31 @@ def test_skipped_checker_never_passes_signoff(tmp_path, checker, metric_id):
         "status": "unknown",
         "reason": f"{checker}_evidence_unavailable",
     }
+
+
+def test_malformed_complete_ledger_without_harden_directory_returns_invalid_workspace(
+    tmp_path, capsys
+):
+    from chipcompiler.cli import main as cli_main
+
+    ws = tmp_path / "ws"
+    (ws / "home").mkdir(parents=True)
+    (ws / "home/flow.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 3,
+                "steps": [
+                    {"name": "harden", "tool": "ecc", "category": "BACKEND", "state": "Success"}
+                ],
+            }
+        )
+    )
+    (ws / "harden_ecc/output").mkdir(parents=True)
+    (ws / "harden_ecc/output/gcd_harden.lib").write_text("library(gcd){}\n")
+
+    rc = cli_main.run(
+        ["signoff", "check", "--workspace", str(ws), "--profile", "physical_signoff", "--json"]
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 1
+    assert payload[0]["error"] == "invalid_workspace"
