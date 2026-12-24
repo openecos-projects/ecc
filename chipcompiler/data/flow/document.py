@@ -101,12 +101,9 @@ def load_flow_document(path: Path | None, *, validate_records: bool = True) -> F
             _validate_step_records(raw)
     workspace_directory = ledger_workspace_directory(path)
     if workspace_directory is not None:
-        from chipcompiler.data.step.projection import read_step_projections, replace_step_results
+        from chipcompiler.data.step.projection import apply_step_results
 
-        for record, stored in read_step_projections(
-            raw, workspace_directory, digest_field=STEP_RESULTS_DIGEST_FIELD
-        ):
-            replace_step_results(record, stored)
+        apply_step_results(raw, workspace_directory, digest_field=STEP_RESULTS_DIGEST_FIELD)
     if path.exists() and validate_records:
         # The states the steps' results hold, which replace the ledger's own.
         _validate_step_states(raw)

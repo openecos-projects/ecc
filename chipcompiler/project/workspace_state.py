@@ -12,16 +12,12 @@ from chipcompiler.project.ledger import (
 from chipcompiler.project.ledger import (
     FlowLedgerReadResult,
     LedgerAvailability,
-    effective_step_state,
     read_workspace_flow_ledger,
 )
 from chipcompiler.project.ledger import (
     compute_flow_run_status as compute_flow_run_status,
 )
-from chipcompiler.project.ledger import (
-    is_advisory_step as is_advisory_step,
-)
-from chipcompiler.project.manifest import ManifestWorkspace, ProjectManifest
+from chipcompiler.project.records.manifest import ManifestWorkspace, ProjectManifest
 
 RunState = Literal["idle", "running", "running_remote", "orphaned", "invalid_runtime"]
 FlowState = Literal[
@@ -97,6 +93,8 @@ _FLOW_STATES: dict[str, FlowState] = {
 
 
 def _flow_state(ledger: FlowLedgerReadResult) -> FlowLedgerState:
+    from chipcompiler.data.flow.status import effective_step_state
+
     state: FlowState = "missing" if ledger.availability == "missing" else "corrupt"
     if ledger.strict_valid and ledger.raw_flow_status is not None:
         state = _FLOW_STATES[ledger.raw_flow_status]

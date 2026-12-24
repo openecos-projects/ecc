@@ -1,19 +1,16 @@
 from pathlib import Path
 
+from chipcompiler.analysis.diagnostics import qor as qor_evidence
 from chipcompiler.analysis.diagnostics.evidence import step_checklist_projection
-from chipcompiler.analysis.diagnostics.qor import read_workspace_flow, read_workspace_qor
 from chipcompiler.cli.core.output import flow_step_status
 from chipcompiler.cli.inspection.project_checkers import checker_evidence
-from chipcompiler.cli.inspection.qor_evidence import (
-    read_workspace_flow_with_ledger,
-    read_workspace_qor,
-)
 from chipcompiler.cli.inspection.runtime import runtime_summary
 from chipcompiler.data.flow.document import _validate_step_states
 from chipcompiler.data.flow.policy import ledger_category
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import FlowStepCategory, flow_step_policy
-from chipcompiler.project.manifest import ProjectManifest
+from chipcompiler.project.ledger import read_workspace_flow_ledger
+from chipcompiler.project.records.manifest import ProjectManifest
 from chipcompiler.project.workspace_state import project_workspace_state
 
 
@@ -23,7 +20,14 @@ def build_project_matrix(manifest: ProjectManifest) -> dict:
     warnings = []
     for workspace in manifest.workspaces:
         root = Path(workspace.workspace_path)
-        steps, flow_status, ledger = read_workspace_flow_with_ledger(root)
+        ledger = read_workspace_flow_ledger(
+            root,
+            max_bytes=qor_evidence.ENGINEERING_SNAPSHOT_MAX_BYTES,
+            validate_records=False,
+            reject_duplicate_identities=True,
+        )
+        steps = list(ledger.steps)
+        flow_status = ledger.raw_flow_status or ledger.availability
         ws_state = project_workspace_state(manifest, workspace, ledger=ledger)
         # Unknown policies are errors even if a different step has a bad category.
         for step in steps:
@@ -34,7 +38,7 @@ def build_project_matrix(manifest: ProjectManifest) -> dict:
             categories = [ledger_category(step).value for step in steps]
         except ValueError:
             steps, categories, flow_status = [], [], "invalid"
-        qor = read_workspace_qor(root, flow=(steps, flow_status))
+        qor = qor_evidence.read_workspace_qor(root, flow=(steps, flow_status))
         if ws_state.run_state in {"running", "running_remote"}:
             qor["provisional"] = True
         if ws_state.runtime.needs_attention:

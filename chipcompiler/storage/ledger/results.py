@@ -23,8 +23,8 @@ from chipcompiler.data.step.projection import (
     SCHEMA_VERSION,
     STATE_FILE,
     _directory,
+    apply_step_results,
     is_valid_sha256_hex,
-    read_step_projections,
     replace_step_results,
     results_digest,
     step_results,
@@ -60,20 +60,6 @@ __all__ = [
 ]
 
 HeadSnapshot = tuple[str, str, int]
-
-
-def apply_step_results(
-    document: MutableMapping[str, object], workspace_directory: Path, *, digest_field: str
-) -> None:
-    """Take each step's results from its step directory, for a ledger generated here.
-
-    A document whose results no longer match the digest it was generated with
-    was written by someone else and is left unchanged.
-    """
-    for record, stored in read_step_projections(
-        document, workspace_directory, digest_field=digest_field
-    ):
-        replace_step_results(record, stored)
 
 
 def existing_step_generation_roots(

@@ -659,4 +659,3 @@ def test_r20_04c_rename_dir_noreplace_nfsv3_einval_fallback(tmp_path: Path, monk
     assert exc.value.code == "artifact.generation_exists"
     assert foreign_empty.is_dir() and foreign_empty.lstat().st_ino == foreign_ino
     assert store_col.read_head() is None
-

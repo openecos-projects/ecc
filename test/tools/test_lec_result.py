@@ -192,4 +192,3 @@ def test_generation_backed_netlist_matches_materialized_step_output(tmp_path):
     # Updating the materialized output must immediately invalidate the proof.
     mat_gate.write_text("module gcd_gate_v2; endmodule\n")
     assert lec_result_status(result, golden_verilog=golden, gate_verilog=mat_gate) == "stale"
-

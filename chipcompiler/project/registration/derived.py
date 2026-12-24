@@ -38,7 +38,7 @@ def manifest_status_of(flow_data: object) -> str:
     completed run: ``not_started``.
     """
     if isinstance(flow_data, dict):
-        from chipcompiler.project.workspace_state import compute_flow_run_status
+        from chipcompiler.project.ledger import compute_flow_run_status
 
         return _LEDGER_TO_MANIFEST_STATUS.get(compute_flow_run_status(flow_data), "not_started")
     return "not_started"
@@ -50,7 +50,7 @@ def derive_workspace_fields(workspace_dir: str | Path) -> dict:
     Unreadable sources degrade instead of failing: a missing ledger derives
     the default range and ``not_started``.
     """
-    from chipcompiler.data.flow.status import read_flow_json
+    from chipcompiler.project.ledger import read_flow_json
 
     flow_data = read_flow_json(str(workspace_dir))
     start_step, end_step = flow_range_from_ledger(flow_data) or PRESET_MANIFEST_RANGE["rtl2gds"]

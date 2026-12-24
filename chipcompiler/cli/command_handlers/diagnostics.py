@@ -39,7 +39,11 @@ def preview_request(
 ) -> CreateRequest | ForkRequest:
     if isinstance(request, WorkspaceForkInput):
         return ForkRequest(
-            request.workspace, request.target_workspace, request.from_step, request.to_step
+            request.workspace,
+            request.target_workspace,
+            request.from_step,
+            request.to_step,
+            request.bounded,
         )
     return CreateRequest(
         workspace=request.workspace,

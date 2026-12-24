@@ -1,7 +1,7 @@
 """Worker-side native step and reporting methods for the ECC database handle."""
 
-from collections.abc import Sequence
 import os
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 

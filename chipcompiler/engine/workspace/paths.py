@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from chipcompiler.data.signoff.evidence import UPSTREAM_PROVENANCE_FILENAME
+from chipcompiler.data.workspace.provenance import UPSTREAM_PROVENANCE_FILENAME
 
 if TYPE_CHECKING:
     from chipcompiler.data.workspace.models import Workspace

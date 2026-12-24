@@ -3,10 +3,13 @@
 import os
 from pathlib import Path
 
+from chipcompiler.data.flow.plan import PlannedStep
 from chipcompiler.data.flow.policy import is_skipped_record
+from chipcompiler.data.workspace.derive import plan_derive
 from chipcompiler.data.workspace.errors import WorkspaceLifecycleError
 from chipcompiler.data.workspace.names import invalid_workspace_name
-from chipcompiler.data.workspace.range import bounded_indices, validate_entry_outputs
+from chipcompiler.data.workspace.provenance import read_upstream_provenance
+from chipcompiler.data.workspace.range import validate_entry_outputs
 from chipcompiler.diagnostics.core.findings import Checks, finding
 from chipcompiler.params import parse_cli_overrides
 from chipcompiler.project.config.checks import ProjectValidator, validate_effective
@@ -111,35 +114,29 @@ def _fork(
     if not ws or not ws.flow.steps():
         raise ValueError("Source workspace parameters or flow ledger are missing.")
     records = ws.flow.steps()
-    names = [r["name"] for r in records]
-    if request.to_step:
-        start, end = bounded_indices(names, request.from_step or "", request.to_step)
-        if start:
-            entry = next(
-                step for record, step in inspection.steps(ws) if record["name"] == names[start]
-            )
-            if entry is None:
-                raise ValueError(f"Cannot resolve inputs for {names[start]}.")
-            try:
-                validate_entry_outputs(entry.input.verilog, entry.input.def_, entry.name)
-            except WorkspaceLifecycleError as exc:
-                checks.report("inputs", finding(exc.code, str(exc), step=entry.name))
-        selected = records[start : end + 1]
-        kept = []
-    else:
-        if request.from_step and request.from_step not in names:
-            raise WorkspaceLifecycleError(
-                "flow_step_not_found", f"Unknown step: {request.from_step}"
-            )
-        start = names.index(request.from_step) if request.from_step else 0
-        selected = records
-        kept = names[:start]
-    from chipcompiler.data.flow.plan import PlannedStep
-
+    plan = plan_derive(
+        ws.directory,
+        records,
+        reset_from_step=request.from_step or "",
+        through_step=request.to_step or "",
+        bounded=request.bounded,
+        prior_provenance=read_upstream_provenance(ws.directory),
+    )
+    if plan.mode == "bounded" and plan.reset_steps[0] != records[0]["name"]:
+        first = plan.reset_steps[0]
+        entry = next(step for record, step in inspection.steps(ws) if record["name"] == first)
+        if entry is None:
+            raise ValueError(f"Cannot resolve inputs for {first}.")
+        try:
+            validate_entry_outputs(entry.input.verilog, entry.input.def_, entry.name)
+        except WorkspaceLifecycleError as exc:
+            checks.report("inputs", finding(exc.code, str(exc), step=entry.name))
+    # Only preserved skips survive the fork. Every reset step runs again.
     steps = [
         PlannedStep(r["name"], r["tool"], enabled=True, optional=False)
-        for r in selected
-        if not is_skipped_record(r)
+        for r in records
+        if r["name"] in plan.reset_steps
+        or (r["name"] in plan.preserved_steps and not is_skipped_record(r))
     ]
     cfg, flow = project_config(ctx)
     if cfg is not None:
@@ -156,7 +153,7 @@ def _fork(
                 "config", finding("config.invalid", problem, step=steps[0].name if steps else "")
             )
     readiness(checks, steps, path, run=inspection.resources, ws=ws)
-    return [s.name for s in steps], [s.name for s in steps if s.name in kept]
+    return [*plan.preserved_steps, *plan.reset_steps], list(plan.preserved_steps)
 
 
 def preview(

@@ -27,6 +27,10 @@ def read_workspace_flow(root: Path) -> tuple[list[dict], str]:
     identities = [(step["name"], step["tool"]) for step in steps]
     if len(identities) != len(set(identities)):
         return [], "invalid"
+    from chipcompiler.data.flow.document import STEP_RESULTS_DIGEST_FIELD
+    from chipcompiler.data.step.projection import apply_step_results
+
+    apply_step_results(result.data, root, digest_field=STEP_RESULTS_DIGEST_FIELD)
     return steps, get_run_status(result.data)
 
 

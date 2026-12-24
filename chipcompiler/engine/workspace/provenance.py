@@ -4,7 +4,11 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.data.handshake import HandshakeError, ResponseStatus, load_response
+from chipcompiler.data.signoff.evidence import accepted_attempt_id, inherited_layout_mismatches
+from chipcompiler.data.signoff.lineage import inherited_directory
+from chipcompiler.data.step import StepDirectories
+from chipcompiler.data.types import StateEnum, StepEnum
+from chipcompiler.data.workspace.errors import WorkspaceLifecycleError
 from chipcompiler.data.workspace.provenance import (
     UPSTREAM_PROVENANCE_FILENAME as UPSTREAM_PROVENANCE_FILENAME,
 )
@@ -20,12 +24,8 @@ from chipcompiler.data.workspace.provenance import (
 from chipcompiler.data.workspace.provenance import (
     write_upstream_provenance as write_upstream_provenance,
 )
-from chipcompiler.utility import file_digest
-from chipcompiler.data.signoff.lineage import inherited_directory
-from chipcompiler.data.step import StepDirectories
-from chipcompiler.data.types import StateEnum, StepEnum
-from chipcompiler.data.workspace.errors import WorkspaceLifecycleError
 from chipcompiler.storage.artifacts.handshake import load_verified_response
+from chipcompiler.utility import file_digest
 
 _LAYOUT_INTEGRITY_ROLES = (
     ("verilog", "_filler.v.gz"),
@@ -132,16 +132,6 @@ def _step_output_digests(workspace: Any, step_name: str, step_dir_name: str) -> 
     return outputs
 
 
-def _accepted_attempt_id(step_dir: Path) -> str | None:
-    try:
-        response = load_response(step_dir)
-    except (HandshakeError, OSError):
-        return None
-    if response is not None and response.status is ResponseStatus.SUCCESS and response.attempt_id:
-        return response.attempt_id
-    return None
-
-
 def _inherited_step_map(
     workspace: Any,
     *,
@@ -169,7 +159,7 @@ def _inherited_step_map(
         state = str(record.get("state", ""))
         step_dir_name = directories.name(step_name)
         prior_entry = prior_steps.get(step_name)
-        attempt_id = _accepted_attempt_id(
+        attempt_id = accepted_attempt_id(
             (attempt_workspace_dir or Path(workspace.directory)) / step_dir_name
         )
         prior_attempt_id = (
@@ -323,62 +313,4 @@ def drop_inherited_steps(workspace_dir: Path | str, step_names: Iterable[str]) -
 def verify_inherited_layout_integrity(
     workspace: Any, provenance: Mapping[str, Any] | None
 ) -> list[dict[str, str]]:
-    """Verify inherited filler layout outputs still match their recorded SHA-256 digests.
-
-    When a workspace forks after ``filler`` (for example from ``rcx``, ``sta``, or
-    ``harden``), inherited ``drc``/``lvs``/``post_route_lec`` results are only
-    valid while the filler DEF/Verilog/GDS remain byte-identical to what was
-    inherited from the source workspace.
-    """
-    if not isinstance(provenance, Mapping) or provenance.get("mode") not in {
-        "continuation",
-        "bounded",
-    }:
-        return []
-    inherited_steps = provenance.get("inherited_steps")
-    if not isinstance(inherited_steps, Mapping):
-        return []
-    filler_entry = inherited_steps.get(StepEnum.FILLER.value)
-    if not isinstance(filler_entry, Mapping):
-        return []
-    recorded_outputs = filler_entry.get("outputs")
-    if not isinstance(recorded_outputs, Mapping) or not recorded_outputs:
-        return []
-    workspace_dir = Path(workspace.directory)
-    # Pure bounded ranges can record an upstream filler without retaining it locally.
-    if (
-        provenance["mode"] == "bounded"
-        and StepEnum.FILLER.value not in StepDirectories.at(workspace_dir).by_step
-    ):
-        return []
-    mismatches: list[dict[str, str]] = []
-    for role, expected in recorded_outputs.items():
-        if not isinstance(expected, Mapping):
-            continue
-        rel_path = expected.get("path")
-        expected_sha = expected.get("sha256")
-        if not isinstance(rel_path, str) or not isinstance(expected_sha, str) or not expected_sha:
-            continue
-        candidate = workspace_dir / rel_path
-        if not candidate.is_file():
-            mismatches.append(
-                {
-                    "role": str(role),
-                    "path": rel_path,
-                    "reason": f"Inherited filler {role} output is missing.",
-                }
-            )
-            continue
-        actual = file_digest(candidate)
-        if actual is None or actual[0] != expected_sha:
-            mismatches.append(
-                {
-                    "role": str(role),
-                    "path": rel_path,
-                    "reason": (
-                        f"Inherited filler {role} output changed after fork; "
-                        "inherited DRC/LVS/LEC evidence is stale."
-                    ),
-                }
-            )
-    return mismatches
+    return inherited_layout_mismatches(Path(workspace.directory), provenance)

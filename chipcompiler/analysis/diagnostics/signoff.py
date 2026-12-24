@@ -26,7 +26,7 @@ _INPUTS = {
         ),
         Pattern(
             "rcx.spef_or_tech_missing",
-            _SPEF + r"|(?:RC tech|layer.?map).*?(?:missing|not found)"
+            _SPEF + r"|(?:RC tech|process file|ITF|captab|layer.?map).*?(?:missing|not found)"
             r"|RCX extraction (?:artifact is missing|produced no SPEF)",
         ),
     ),

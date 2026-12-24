@@ -5,7 +5,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from chipcompiler.data.step import StepMetrics
-from chipcompiler.data.types import SkippableStepEnum, StepEnum, ToolName, inserted_step_kind
+from chipcompiler.data.types import SkippableStepEnum, ToolName, inserted_step_kind
 from chipcompiler.data.workspace.layout import EccOutput
 from chipcompiler.data.workspace.logging import log_workspace_step as log_workspace_step
 from chipcompiler.data.workspace.models import Workspace, WorkspaceStep

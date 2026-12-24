@@ -10,8 +10,11 @@ from pathlib import Path
 from types import MappingProxyType
 
 from chipcompiler.data.handshake.messages import DesignFiles, StepResponse
-from chipcompiler.data.signoff.evidence import read_upstream_provenance, upstream_provenance_path
 from chipcompiler.data.signoff.lineage import inherited_directory, original_outputs, response_paths
+from chipcompiler.data.workspace.provenance import (
+    read_upstream_provenance,
+    upstream_provenance_path,
+)
 from chipcompiler.storage.generation.metadata import GenerationHead
 from chipcompiler.utility import json_read
 

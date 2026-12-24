@@ -23,7 +23,7 @@ from chipcompiler.cli.core.types import CommandContext, CommandResult, OutputMod
 if TYPE_CHECKING:
     from chipcompiler.cli.interactive.workspace_fork import SourceRow, StepRow
     from chipcompiler.project.ledger import FlowLedgerReadResult
-    from chipcompiler.project.manifest import ProjectManifest
+    from chipcompiler.project.records.manifest import ProjectManifest
 
 
 def fork_workspace(command_input: WorkspaceForkInput, ctx: CommandContext) -> CommandResult:

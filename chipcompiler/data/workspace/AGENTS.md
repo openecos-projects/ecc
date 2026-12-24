@@ -1,7 +1,8 @@
 # chipcompiler.data.workspace
 
 This package owns workspace models, step layout, configuration, parameters, file
-transactions, design inputs, timing constraints and read-only loading.
+transactions, design inputs, timing constraints, read-only loading and fork planning.
+The shared fork plan describes retained inputs and reset steps for preview and execution.
 
 - Keep models, paths and configuration derivation in their own modules. Keep __init__.py
   limited to public exports. Importing chipcompiler.data loads this package.

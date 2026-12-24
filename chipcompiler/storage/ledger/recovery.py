@@ -4,10 +4,11 @@ from copy import deepcopy
 from pathlib import Path
 
 from chipcompiler.data.flow.document import STEP_RESULTS_DIGEST_FIELD
-from .results import apply_step_results, persist_step_results, restore_step_results, results_digest
 from chipcompiler.data.step.failure_types import FailureKind, basic_failure
 from chipcompiler.data.types import StateEnum
 from chipcompiler.utility import json_read
+
+from .results import apply_step_results, persist_step_results, restore_step_results, results_digest
 
 # Retain the interrupted_run.json_write fault-injection point for callers.
 from .writer import write_recovered_ledger as json_write

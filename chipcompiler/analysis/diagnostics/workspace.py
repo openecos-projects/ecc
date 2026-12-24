@@ -5,10 +5,9 @@ from pathlib import Path
 from typing import Any
 
 from chipcompiler.data.checklist import CHECKLIST_FILENAME
-from chipcompiler.data.types import ADVISORY_FLOW_STEPS
-
 from chipcompiler.data.flow.document import STEP_RESULTS_DIGEST_FIELD
-from chipcompiler.data.step.results import apply_step_results
+from chipcompiler.data.step.projection import apply_step_results
+from chipcompiler.data.types import ADVISORY_FLOW_STEPS
 
 from .evidence import checklist_items, checklist_status, flow_status, item_blocked, step_status
 from .fields import MISSING_TOOL, RESUMABLE_FAILURES, failure_fields

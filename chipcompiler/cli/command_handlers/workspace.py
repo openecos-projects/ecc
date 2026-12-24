@@ -150,7 +150,7 @@ def refresh_workspace(command_input, ctx: CommandContext) -> CommandResult:
             # is checked, but it is not part of the command's identity.
             update_kwargs["revision_pinned"] = False
         if spec.get("inputMode") == "rtl" and len(cfg.design_rtl) > 1:
-            from chipcompiler.cli.project.rtl_materialization import materialize_rtl_filelist
+            from chipcompiler.project.inputs.filelist import materialize_rtl_filelist
 
             # Keep the stable project bindings in the command fingerprint, not
             # the temporary path used to freeze these sources and include dirs.

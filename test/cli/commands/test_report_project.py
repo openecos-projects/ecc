@@ -18,14 +18,11 @@ def matrix_project(tmp_path, manifest_stubs, write_workspace_qor):
     ):
         root = (tmp_path if external else project) / workspace_id
         (root / "home").mkdir(parents=True)
-        steps = (
-            steps
-            if steps is not None
-            else [
+        if steps is None:
+            steps = [
                 {"name": "placement", "tool": "dreamplace", "state": "Success"},
                 {"name": "drc", "tool": "ecc", "state": "Success"},
             ]
-        )
         flow = current_flow_document(steps)
         (root / "home" / "flow.json").write_text(json.dumps(flow))
         report = write_workspace_qor(root, flow, score, profile=profile)

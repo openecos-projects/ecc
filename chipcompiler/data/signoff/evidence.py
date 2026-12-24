@@ -11,11 +11,22 @@ from chipcompiler.data.flow.definition import (
     rtl2gds_step_names,
 )
 from chipcompiler.data.flow.document import load_flow_document
+from chipcompiler.data.handshake.codec import HandshakeError, load_response
+from chipcompiler.data.handshake.messages import ResponseStatus
 from chipcompiler.data.step import StepDirectories
-from chipcompiler.utility import file_digest, json_read
-
-UPSTREAM_PROVENANCE_FILENAME = "upstream_provenance.json"
-UPSTREAM_PROVENANCE_SCHEMA_VERSION = 1
+from chipcompiler.data.workspace.provenance import (
+    UPSTREAM_PROVENANCE_FILENAME as UPSTREAM_PROVENANCE_FILENAME,
+)
+from chipcompiler.data.workspace.provenance import (
+    UPSTREAM_PROVENANCE_SCHEMA_VERSION as UPSTREAM_PROVENANCE_SCHEMA_VERSION,
+)
+from chipcompiler.data.workspace.provenance import (
+    read_upstream_provenance as read_upstream_provenance,
+)
+from chipcompiler.data.workspace.provenance import (
+    upstream_provenance_path as upstream_provenance_path,
+)
+from chipcompiler.utility import file_digest
 
 _DESIGN_PRODUCING_STEPS = (
     StepEnum.SYNTHESIS.value,
@@ -39,21 +50,14 @@ _DESIGN_PRODUCING_SET = frozenset(_DESIGN_PRODUCING_STEPS)
 _NETLIST_ONLY_ENTRY_STEPS = frozenset({StepEnum.PRE_FLOORPLAN.value, StepEnum.FLOORPLAN.value})
 
 
-def upstream_provenance_path(workspace_dir: Path | str) -> Path:
-    return Path(workspace_dir) / "home" / UPSTREAM_PROVENANCE_FILENAME
-
-
-def read_upstream_provenance(workspace_dir: Path | str) -> dict[str, Any] | None:
-    path = upstream_provenance_path(workspace_dir)
-    if not path.is_file():
+def accepted_attempt_id(step_dir: Path) -> str | None:
+    try:
+        response = load_response(step_dir)
+    except (HandshakeError, OSError):
         return None
-    data = json_read(path)
-    if (
-        not isinstance(data, dict)
-        or data.get("schema_version") != UPSTREAM_PROVENANCE_SCHEMA_VERSION
-    ):
-        return None
-    return data
+    if response is not None and response.status is ResponseStatus.SUCCESS and response.attempt_id:
+        return response.attempt_id
+    return None
 
 
 def flow_steps(workspace_dir: Path, workspace: Any = None) -> list[dict[str, Any]]:
@@ -282,7 +286,10 @@ def inherited_layout_mismatches(
     valid while the filler DEF/Verilog/GDS remain byte-identical to what was
     inherited from the source workspace.
     """
-    if not isinstance(provenance, Mapping) or provenance.get("mode") != "continuation":
+    if not isinstance(provenance, Mapping) or provenance.get("mode") not in {
+        "continuation",
+        "bounded",
+    }:
         return []
     inherited_steps = provenance.get("inherited_steps")
     if not isinstance(inherited_steps, Mapping):
@@ -292,6 +299,12 @@ def inherited_layout_mismatches(
         return []
     recorded_outputs = filler_entry.get("outputs")
     if not isinstance(recorded_outputs, Mapping) or not recorded_outputs:
+        return []
+    # Pure bounded ranges can record an upstream filler without retaining it locally.
+    if (
+        provenance["mode"] == "bounded"
+        and StepEnum.FILLER.value not in StepDirectories.at(workspace_dir).by_step
+    ):
         return []
     mismatches: list[dict[str, str]] = []
     for role, expected in recorded_outputs.items():

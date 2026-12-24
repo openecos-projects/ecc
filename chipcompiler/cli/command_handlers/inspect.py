@@ -51,11 +51,15 @@ def status(command_input: StatusInput, ctx: CommandContext) -> CommandResult:
     if ctx.manifest_error:
         return _manifest_error_result(ctx)
 
-    from chipcompiler.cli.inspection.evidence_summary import step_checklist_projection
+    from chipcompiler.analysis.diagnostics.evidence import step_checklist_projection
     from chipcompiler.cli.inspection.failure import failure_fields
     from chipcompiler.cli.inspection.notices import status_notice_fields
     from chipcompiler.cli.inspection.runtime import runtime_fields
-    from chipcompiler.project.manifest import ManifestError, ManifestWorkspace, load_manifest
+    from chipcompiler.project.records.manifest import (
+        ManifestError,
+        ManifestWorkspace,
+        load_manifest,
+    )
     from chipcompiler.project.workspace_state import (
         project_workspace_state,
         read_workspace_flow_ledger,
@@ -86,6 +90,11 @@ def status(command_input: StatusInput, ctx: CommandContext) -> CommandResult:
 
     ledger = read_workspace_flow_ledger(run_dir, validate_records=True)
     state = project_workspace_state(manifest, entry, ledger=ledger)
+    if not state.archived and ledger.availability != "available":
+        from chipcompiler.cli.core.invocation import workspace_schema_failure
+
+        if failure := workspace_schema_failure(ctx):
+            return failure
     # Unlike list/report, status describes execution even for archived workspaces.
     running = state.run_state in {"running", "running_remote"}
     run_status = ledger.raw_flow_status or state.flow_state

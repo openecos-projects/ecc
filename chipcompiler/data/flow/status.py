@@ -32,37 +32,32 @@ def _safe_steps(flow_data: dict) -> list[dict]:
 
 
 def is_advisory_step(step: dict) -> bool:
-    """Whether *step* names an advisory flow step (guarded against non-string names)."""
     from chipcompiler.data.types import ADVISORY_FLOW_STEPS
 
     name = step.get("name")
     return isinstance(name, str) and name in ADVISORY_FLOW_STEPS
 
 
+def effective_step_state(step: dict) -> str:
+    raw = step.get("state")
+    state = raw.lower() if isinstance(raw, str) else "unknown"
+    if state == "skipped" or (state == "incomplete" and is_advisory_step(step)):
+        return "success"
+    return state
+
+
 def get_run_status(flow_data: dict) -> str:
-    steps = _safe_steps(flow_data)
-    if not steps:
+    """Aggregate even partial CLI evidence, ignoring non-record entries as discovery does."""
+    steps = flow_data.get("steps")
+    if not isinstance(steps, list):
         return "unstart"
-    states = set()
-    for step in steps:
-        raw_state = step.get("state", "")
-        state = flow_step_status(raw_state) if isinstance(raw_state, str) else "unknown"
-        if state == "skipped":
-            state = "success"
-        if is_advisory_step(step) and state == "incomplete":
-            state = "success"
-        states.add(state)
+    states = {effective_step_state(step) for step in steps if isinstance(step, dict)}
     if states & {"ongoing", "pending"}:
         return "ongoing"
-    if states & {"incomplete", "invalid"}:
-        return "failed"
     if states == {"success"}:
         return "success"
-    if states == {"unstart"}:
+    if not states or states == {"unstart"}:
         return "unstart"
-    if states <= {"success", "unstart"}:
-        # A bounded rerun (--only / --from / --to) leaves the executed
-        # prefix success and the stale suffix unstart until the user
-        # re-runs it: that is partial progress, not a failure.
+    if states == {"success", "unstart"}:
         return "partial"
     return "failed"

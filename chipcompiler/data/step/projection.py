@@ -89,6 +89,20 @@ def results_digest(records: Iterable[object]) -> str:
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def apply_step_results(
+    document: Mapping[str, object], workspace_directory: Path, *, digest_field: str
+) -> None:
+    """Take each step's results from its step directory, for a ledger generated here.
+
+    A document whose results no longer match the digest it was generated with
+    was written by someone else and is left unchanged.
+    """
+    for record, stored in read_step_projections(
+        document, workspace_directory, digest_field=digest_field
+    ):
+        replace_step_results(record, stored)
+
+
 def read_step_projections(
     document: Mapping[str, object], workspace_directory: Path, *, digest_field: str
 ) -> Iterator[tuple[dict[str, object], Mapping[str, object]]]:
@@ -107,21 +121,36 @@ def read_step_projections(
         if directory is None:
             continue
         stored = _load(workspace_directory / directory / STATE_FILE)
-        if (
-            stored is None
-            or stored.get("step") != record.get("name")
-            or stored.get("tool") != record.get("tool")
-        ):
-            continue
-        # R14-F05: Never allow an uncommitted per-step projection to resurrect Success over a
-        # committed non-Ongoing, non-Success ledger state (e.g. Unstart after an interrupted
-        # save or failed ENOSPC/EROFS rollback).
-        if stored.get("state") == StateEnum.Success.value and record.get("state") not in {
-            StateEnum.Ongoing.value,
-            StateEnum.Success.value,
-        }:
+        if stored is None or not matches_step_projection(record, stored):
             continue
         yield cast("dict[str, object]", record), stored
+
+
+def matches_step_projection(
+    record: Mapping[str, object],
+    stored: Mapping[str, object],
+    *,
+    recover_unknown_state: bool = False,
+) -> bool:
+    """Check identity and generation before accepting a per-step result."""
+    if (
+        stored.get("schema_version") != SCHEMA_VERSION
+        or stored.get("step") != record.get("name")
+        or stored.get("tool") != record.get("tool")
+    ):
+        return False
+    try:
+        validate_generation_pointer(stored, step_name=str(record.get("name")))
+    except WorkspaceError:
+        return False
+    # A stale state.json must never restore Success after a reset or failed save.
+    # Project queries may recover an unknown state before validating the merged ledger.
+    if stored.get("state") != StateEnum.Success.value:
+        return True
+    state = record.get("state")
+    return state in (StateEnum.Ongoing, StateEnum.Success) or (
+        recover_unknown_state and state not in tuple(StateEnum)
+    )
 
 
 def replace_step_results(record: dict[str, object], stored: Mapping[str, object]) -> None:
@@ -183,12 +212,4 @@ def _load(path: Path) -> Mapping[str, object] | None:
         return None
     if not isinstance(parsed, dict):
         return None
-    stored = cast("dict[str, object]", parsed)
-    if stored.get("schema_version") != SCHEMA_VERSION:
-        return None
-    # R10-05: Reject state.json carrying an incomplete or malformed generation pointer pair.
-    try:
-        validate_generation_pointer(stored, step_name=str(stored.get("step") or path.parent.name))
-    except WorkspaceError:
-        return None
-    return stored
+    return cast("dict[str, object]", parsed)

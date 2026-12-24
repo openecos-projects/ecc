@@ -20,12 +20,12 @@ from chipcompiler.data.step import recorded_step_directory
 from chipcompiler.data.types import StateEnum, is_finished_step_state
 from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.diagnostics.core.model import WorkspaceError
+from chipcompiler.engine.workspace.provenance import drop_inherited_steps
 from chipcompiler.storage.artifacts.handshake import clear_response, load_verified_response
 from chipcompiler.storage.generation.store import (
     GenerationStore,
     evaluate_resume_eligibility,
 )
-from chipcompiler.engine.workspace.provenance import drop_inherited_steps
 from chipcompiler.storage.generation.verify import (
     read_generation_head,
     verify_generation_head_and_manifest,

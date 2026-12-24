@@ -18,12 +18,12 @@ from chipcompiler.engine.snapshot.store import (
     STALE_SNAPSHOT_FILENAME,
     create_engineering_snapshot,
 )
-from chipcompiler.engine.workspace.derive_plan import DerivePlan, plan_derive
 from chipcompiler.engine.workspace.clone import (
     STEP_GENERATION_ENTRIES,
     copy_workspace_tree,
     remove_workspace_copy,
 )
+from chipcompiler.engine.workspace.derive_plan import DerivePlan, plan_derive
 from chipcompiler.engine.workspace.lifecycle import (
     WorkspaceLifecycleError,
     command_retry_matches,
@@ -386,8 +386,8 @@ def _derive_provenance(
     prior: dict[str, Any] | None,
 ) -> dict[str, Any] | None:
     """Capture the physical handoff before resetting steps or pruning outputs."""
-    from chipcompiler.data import StepEnum
     from chipcompiler.data.signoff.evidence import _predecessor_design_step
+    from chipcompiler.data.types import StepEnum
 
     records = workspace.flow.steps()
     names = [row["name"] for row in records]
@@ -453,12 +453,12 @@ def _prepare_derived_flow(
 ) -> None:
     from chipcompiler.analysis.qor import report_path
     from chipcompiler.data.types import StepEnum
-    from chipcompiler.storage.workspace import prepare_workspace_for_rerun
-    from chipcompiler.data import update_step_config
+    from chipcompiler.data.workspace.refresh import update_step_config
     from chipcompiler.engine.workspace.reset import (
         build_flow_for_workspace,
         prepare_steps_for_rerun,
     )
+    from chipcompiler.storage.workspace import prepare_workspace_for_rerun
 
     # The source score summarizes outputs that are about to be invalidated.
     report_path(workspace).unlink(missing_ok=True)

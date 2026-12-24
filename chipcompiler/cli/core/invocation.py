@@ -363,28 +363,36 @@ def _should_colorize():
     return supports_color(file=sys.stdout)
 
 
-def _legacy_workspace_result(command: str, ctx) -> CommandResult | None:
-    """Fail run/check/status before touching an incompatible/legacy workspace (FI-15, exit 23)."""
+def workspace_schema_failure(ctx: CommandContext) -> CommandResult | None:
+    """Reject incompatible workspace schemas before opening a workspace."""
     from pathlib import Path
 
     from chipcompiler.cli.core.exit_codes import EXIT_CONTRACT_INCOMPATIBLE
+    from chipcompiler.cli.core.records import legacy_workspace_error_record
     from chipcompiler.storage.schema import probe_workspace_schema_readonly
 
-    if command in ("run", "check", "status", "edit", "param", "macro", "flow"):
-        probe = probe_workspace_schema_readonly(
-            Path(ctx.project_dir),
-            Path(ctx.run_dir) if ctx.run_dir else None,
-        )
-        if not probe.compatible:
-            from chipcompiler.cli.core.records import legacy_workspace_error_record
+    probe = probe_workspace_schema_readonly(
+        Path(ctx.project_dir), Path(ctx.run_dir) if ctx.run_dir else None
+    )
+    if probe.compatible:
+        return None
+    record = legacy_workspace_error_record()
+    if probe.reason:
+        record["message"] = probe.reason
+    record["code"] = "contract.workspace_schema_incompatible"
+    return CommandResult.err([record], exit_code=EXIT_CONTRACT_INCOMPATIBLE)
 
-            rec = legacy_workspace_error_record()
-            if probe.reason:
-                rec["message"] = probe.reason
-            rec["code"] = "contract.workspace_schema_incompatible"
-            return CommandResult.err([rec], exit_code=EXIT_CONTRACT_INCOMPATIBLE)
+
+def _legacy_workspace_result(command: str, ctx: CommandContext) -> CommandResult | None:
+    # Status checks the schema after resolving its manifest entry. An archived
+    # workspace can still report runtime state when its ledger is unreadable.
+    if command in ("run", "check", "edit", "param", "macro", "flow") and (
+        failure := workspace_schema_failure(ctx)
+    ):
+        return failure
     if command not in ("run", "check", "status") or ctx.project_state != "legacy":
         return None
+    from chipcompiler.cli.core.exit_codes import EXIT_CONTRACT_INCOMPATIBLE
     from chipcompiler.cli.core.records import legacy_workspace_error_record
 
     return CommandResult.err(
@@ -410,7 +418,7 @@ def execute_command(
 ) -> None:
     from chipcompiler.cli.core.records import error_record
     from chipcompiler.cli.rendering.renderers import render_command_result
-    from chipcompiler.project.import_journal import read_without_recovery
+    from chipcompiler.project.records.import_journal import read_without_recovery
 
     color = _should_colorize()
     selected_render_key = render_key or command
