@@ -119,16 +119,46 @@ def insert_buffer(ecc_module: ECCToolsModule, edit: InsertBuffer) -> list[str]:
     created_nets: list[str] = []
     created_inst = False
 
+    def undo() -> None:
+        """Return the design to its pre-edit state."""
+        for inst_name, pin_name in reversed(moved):
+            ecc_module.connect_pin_to_net(inst_name, pin_name, edit.net)
+        if created_inst:
+            ecc_module.delete_inst(edit.name)
+        for net_name in reversed(created_nets):
+            ecc_module.delete_net(net_name)
+
+    def undo_or_report(label: str, failure: BaseException) -> None:
+        """Run the cleanup shared by every failed call.
+
+        Returns only once the design is back where it started, so the caller
+        raises the failure it already holds. A cleanup that fails itself is
+        reported instead of leaving a half-reverted design unmentioned.
+        """
+        try:
+            undo()
+        except BaseException as cleanup_error:
+            raise EcoApplyError(
+                f"ECO stopped at {label}; cleanup failed: {cleanup_error}; "
+                f"applied: {', '.join(applied) or 'none'}"
+            ) from failure
+
     def run(method: str, *args: object, **kwargs: object) -> None:
         label = f"{method}({' '.join(str(arg) for arg in args)})"
-        if not getattr(ecc_module, method)(*args, **kwargs):
-            for inst_name, pin_name in reversed(moved):
-                ecc_module.connect_pin_to_net(inst_name, pin_name, edit.net)
-            if created_inst:
-                ecc_module.delete_inst(edit.name)
-            for net_name in reversed(created_nets):
-                ecc_module.delete_net(net_name)
-            raise EcoApplyError(f"ECO stopped at {label}; applied: {', '.join(applied) or 'none'}")
+        try:
+            accepted = getattr(ecc_module, method)(*args, **kwargs)
+        except BaseException as failure:
+            # A binding that raises strands the same partial edit as one that
+            # returns False, so both go through the same cleanup, and the
+            # original failure stays what the caller sees.
+            undo_or_report(label, failure)
+            raise
+        if not accepted:
+            failure = EcoApplyError(
+                f"ECO stopped at {label}; applied: {', '.join(applied) or 'none'}"
+            )
+            undo_or_report(label, failure)
+            raise failure
         applied.append(label)
 
     run("create_net", input_net)

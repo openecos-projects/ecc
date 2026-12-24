@@ -317,3 +317,45 @@ def test_insert_buffer_rejects_identical_pins_before_touching_the_design(ecc):
         "n1__eco_buf0_in": ["eco_buf0/A", "u0/Y"],
         "n1__eco_buf0_out": ["eco_buf0/Y", "u1/A"],
     }
+
+
+def test_insert_buffer_undoes_an_exception_from_the_binding(ecc):
+    """A binding that raises strands the same partial edit as one returning
+    False, so it has to take the same cleanup path."""
+    module, tmp_path = ecc
+    before = _netlist(module, tmp_path, "before.v")
+    edit = InsertBuffer(
+        name="eco_buf0",
+        cell_master="BUF2",
+        net="n1",
+        driver_pin="u0/Y",
+        x=3000,
+        y=0,
+    )
+
+    real_connect = module.connect_pin_to_net
+
+    def exploding_connect(inst_name, pin_name, net_name):
+        if inst_name == "eco_buf0" and pin_name == "Y":
+            raise RuntimeError("injected connect failure")
+        return real_connect(inst_name, pin_name, net_name)
+
+    module.connect_pin_to_net = exploding_connect
+    try:
+        with pytest.raises(RuntimeError, match="injected connect failure"):
+            insert_buffer(module, edit)
+    finally:
+        module.connect_pin_to_net = real_connect
+
+    # The original failure is what surfaces, and the design is byte-identical:
+    # the driver is back on n1 and neither cut net survived.
+    assert _netlist(module, tmp_path, "after.v") == before
+    assert _pins(module, "n1") == {"n1": ["u0/Y", "u1/A"]}
+
+    # The same IDB still accepts the edit once the injection is gone.
+    insert_buffer(module, edit)
+    assert _pins(module, "n1", "n1__eco_buf0_in", "n1__eco_buf0_out") == {
+        "n1": [],
+        "n1__eco_buf0_in": ["eco_buf0/A", "u0/Y"],
+        "n1__eco_buf0_out": ["eco_buf0/Y", "u1/A"],
+    }
