@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -29,3 +30,18 @@ def test_signoff_package_includes_per_scenario_macro_models(tmp_path, materializ
         } == models
     else:
         assert not target.exists()
+
+
+def test_pad_ring_delivery_metadata(tmp_path):
+    workspace = _make_signoff_workspace(tmp_path)
+    floorplan = workspace / "config/floorplan_ecc.json"
+    _write(floorplan, json.dumps({"io_placer": {"mode": "io_cell"}}))
+    flow = _make_engine_flow(workspace)
+    flow.workspace.config["floorplan"] = floorplan
+    result = flow.collect_signoff_package(SignoffPackageOptions(materialize=True))
+    assert result.ok
+    root = Path(result.package_dir)
+    summary = json.loads((root / "summary.json").read_text())
+    manifest = json.loads((root / "manifest.json").read_text())
+    assert summary["harden"]["delivery_kind"] == manifest["delivery_kind"] == "chip_top_padring"
+    assert any("reference only" in warning for warning in summary["warnings"])

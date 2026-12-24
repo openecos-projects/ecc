@@ -144,6 +144,14 @@ def tdrc_total(inputs) -> int:
     return total
 
 
+def effective_hold_margin(inputs) -> int | float | None:
+    """Use the resolved knob when available. An invalid value stays unknown."""
+    legacy = getattr(inputs, "current_hold_margin", DEFAULT_HOLD_MARGIN)
+    return finite_number(
+        getattr(inputs, "current_params", {}).get("timing_opt.hold_margin", legacy)
+    )
+
+
 def classify_setup_root_cause(
     inputs,
     bundle,
@@ -154,7 +162,7 @@ def classify_setup_root_cause(
     drc = inputs.value("drc_count")
     setup_wns = inputs.value("sta_setup_wns")
     hold_wns = inputs.value("sta_hold_wns")
-    hold_margin = getattr(inputs, "current_hold_margin", DEFAULT_HOLD_MARGIN)
+    hold_margin = effective_hold_margin(inputs)
     tdrc = tdrc_total(inputs)
     drv_penalty = bundle.drv_penalty or 0.0
     path_anatomy = (
@@ -173,6 +181,7 @@ def classify_setup_root_cause(
         and hold_wns is not None
         and hold_wns >= 0.08
         and inputs.value("sta_hold_violation_count") == 0
+        and hold_margin is not None
         and hold_margin >= 0.08
         and inputs.step_state("timing_optimization") == StateEnum.Success
         and "timing_optimization" not in inputs.skipped_steps

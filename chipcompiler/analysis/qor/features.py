@@ -441,7 +441,7 @@ def _physical_features(bundle: FeatureBundle, inputs: QorInputs) -> None:
             )
             or feature_id == "F_EMIR_IR_DROP_PCT"
             and value is not None
-            and value > 0.05
+            and (value > 0.05 or (inputs.emir and inputs.emir.advisory_only))
         ):
             state = "WATCH"
         _record(
@@ -450,6 +450,9 @@ def _physical_features(bundle: FeatureBundle, inputs: QorInputs) -> None:
             feature_id,
             value,
             state,
+            interpretation="Advisory EMIR only. IR excluded from robustness scoring."
+            if feature_id == "F_EMIR_IR_DROP_PCT" and inputs.emir and inputs.emir.advisory_only
+            else "",
             source_paths=paths if value is not None else (),
         )
 

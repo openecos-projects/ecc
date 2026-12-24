@@ -357,8 +357,8 @@ class TestSevenLevelTriageAndPrescriptions:
             cell_delay_ns=9.5,
             net_delay_ns=0.5,
             total_data_delay_ns=10.0,
-            cell_delay_pct=0.95,
-            net_delay_pct=0.05,
+            cell_delay_pct=95.0,
+            net_delay_pct=5.0,
             is_io_path=False,
             bottleneck_class="logic_dominated",
         )
@@ -523,6 +523,33 @@ class TestQorDeltaAndCliCompare:
         assert records[0]["delta"]["verdict"] == "improved"
         written = Path(records[0]["path"]).read_text()
         assert "QoR DELTA COMPARISON" in written
+        assert "TIMING_FAIL -> PASS" in written
+        assert "Closure Gap" in written and "Setup -0.200 ns" in written
+        assert records[0]["delta"]["feasibility_before"] == "TIMING_FAIL"
+        assert records[0]["baseline_gate_status"] == "TIMING_FAIL"
+        assert "Setup -0.200 ns" in records[0]["baseline_closure_gap"]
+        assert "FEASIBILITY STATUS : TIMING_FAIL" in render_qor_analysis(a_base, in_base)
+        markdown = tmp_path / "comparison.md"
+        assert (
+            cli_main.run(
+                [
+                    "report",
+                    "qor",
+                    "--project",
+                    str(project_dir),
+                    "--workspace",
+                    "default",
+                    "--compare",
+                    "ws_base",
+                    "-o",
+                    str(markdown),
+                ]
+            )
+            == 0
+        )
+        header = markdown.read_text().split("```")[0]
+        assert "| Baseline | TIMING_FAIL | Setup -0.200 ns" in header
+        assert "| Current | PASS |" in header
 
     def test_snapshot_extension_and_schema_reject_invalid_v5_fields(self):
         inputs = make_inputs(gcd_metrics(), FULL_FLOW, corners=gcd_corners(), tclk_ns=10.0)

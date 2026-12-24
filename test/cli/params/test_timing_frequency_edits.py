@@ -405,3 +405,71 @@ def test_fresh_workspace_create_rejects_conflicting_frequency_override_against_t
     )
     assert rc == 0
     assert [record.get("warning") for record in plain_records(capsys.readouterr().out)] == [None]
+
+
+def test_fork_and_refresh_preserve_frozen_filelist(fresh_timing_project):
+    from chipcompiler.data.workspace.layout import YosysStep
+    from chipcompiler.tools.yosys.builder import synthesis_rtl
+
+    project = fresh_timing_project
+    rtl = project / "rtl"
+    rtl.mkdir()
+    (project / "gcd.v").rename(rtl / "gcd.v")
+    (rtl / "include").mkdir()
+    (rtl / "include" / "defs.vh").write_text("`define WIDTH 8\n")
+    (project / "filelist.f").write_text("+incdir+rtl/include\nrtl/gcd.v\n")
+    args = ["--project", str(project)]
+    assert cli_main.run(["project", "set", "design.rtl", "filelist.f", *args]) == 0
+    assert cli_main.run(["workspace", "create", "base", *args]) == 0
+    clock = project / SDC_INPUT_FILENAME
+    clock.write_text(clock.read_text().replace("-period 10", "-period 5"))
+    assert cli_main.run(["workspace", "fork", "base", "forked", "--from", "synthesis", *args]) == 0
+
+    target = project / "forked"
+    for refresh in (False, True):
+        if refresh:
+            assert cli_main.run(["workspace", "refresh", "forked", *args]) == 0
+        workspace = load_workspace(target)
+        assert workspace.parameters.data["file_list"] == "origin/filelist.f"
+        assert workspace.parameters.data["frequency_max"] == (200 if refresh else 100)
+        assert synthesis_rtl(workspace, YosysStep()) == target / "origin/filelist.f"
+        assert _files(target / "origin/rtl") == _files(rtl)
+
+    before = _files(target)
+    (rtl / "gcd.v").unlink()
+    assert cli_main.run(["workspace", "refresh", "forked", *args]) != 0
+    assert _files(target) == before
+    (target / "origin/rtl/gcd.v").unlink()
+    assert (
+        cli_main.run(["workspace", "fork", "forked", "broken", "--from", "synthesis", *args]) != 0
+    )
+    assert not (project / "broken").exists()
+
+
+def test_refresh_combines_rtl_and_relative_filelist(fresh_timing_project):
+    from chipcompiler.utility.filelist import parse_filelist_content, parse_incdir_content
+
+    project = fresh_timing_project
+    args = ["--project", str(project)]
+    assert cli_main.run(["workspace", "create", "base", *args]) == 0
+    rtl = project / "sub"
+    (rtl / "include").mkdir(parents=True)
+    (rtl / "include/defs.vh").write_text("`define WIDTH 8\n")
+    (rtl / "mem.v").write_text("module mem(); endmodule\n")
+    (rtl / "files.f").write_text("+incdir+include\nmem.v\n")
+    assert cli_main.run(["project", "add", "design.rtl", "sub/files.f", *args]) == 0
+    assert cli_main.run(["workspace", "refresh", "base", *args]) == 0
+    target = project / "base"
+    workspace = load_workspace(target)
+    frozen = target / workspace.parameters.data["file_list"]
+    text = frozen.read_text()
+    assert [(frozen.parent / item).read_text() for item in parse_filelist_content(text)] == [
+        (project / "gcd.v").read_text(),
+        (rtl / "mem.v").read_text(),
+    ]
+    (incdir,) = parse_incdir_content(text)
+    assert _files(frozen.parent / incdir) == _files(rtl / "include")
+    before = _files(target)
+    (rtl / "include").rename(rtl / "missing")
+    assert cli_main.run(["workspace", "refresh", "base", *args]) != 0
+    assert _files(target) == before

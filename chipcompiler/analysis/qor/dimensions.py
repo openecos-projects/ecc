@@ -203,10 +203,9 @@ def _robustness(bundle: FeatureBundle, inputs: QorInputs) -> QorDimension:
         setup = 100 * (1 - clamp01(bundle.pvt_setup_disp))
     hold = _cost(bundle.pvt_hold_spread_ns, cfg.tau_pvt_hold_pref_ns, cfg.tau_pvt_hold_fail_ns)
     pvt = _weighted((1.0, setup), (1.0, hold))
-    emir_synthetic = bool(inputs.emir and getattr(inputs.emir, "is_synthetic", False))
     ir = (
         None
-        if emir_synthetic
+        if inputs.emir and inputs.emir.advisory_only
         else _cost(bundle.emir_ir_drop_pct, cfg.tau_ir_drop_pref, cfg.tau_ir_drop_fail)
     )
     if ir is not None and bundle.emir_em_violations:

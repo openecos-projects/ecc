@@ -328,6 +328,8 @@ def _build_closure_gap(
         return (", ".join(parts) or "Physical violation") + suffix
 
     if failure_domain == "artifacts_only":
+        if inputs.missing_macro_gds:
+            return inputs.missing_macro_gds
         if harden is not None:
             n = int(harden)
             return f"{n} missing harden artifact{'s' if n != 1 else ''}"
@@ -343,6 +345,8 @@ def _build_closure_gap(
         parts.append(f"Antenna {int(ant)}")
     if "GATE_LEC" in failed_ids:
         parts.append("LEC failed")
+    if inputs.missing_macro_gds:
+        parts.append(inputs.missing_macro_gds)
     if "GATE_HARDEN_ARTIFACTS" in failed_ids and harden is not None:
         parts.append(f"Harden missing {int(harden)}")
     if setup_ws is not None and setup_ws < 0:
@@ -365,6 +369,18 @@ def evaluate_feasibility(inputs) -> Feasibility:
         if _should_include_gate(spec, inputs)
     ]
 
+    if inputs.missing_macro_gds:
+        gates.append(
+            FeasibilityGate(
+                id="GATE_GDS_COMPLETENESS",
+                stage="HARDEN",
+                state="failed",
+                predicate="All cell masters have physical layouts",
+                blocks_tapeout=True,
+                metrics=[],
+                reason=inputs.missing_macro_gds,
+            )
+        )
     blocking_gates = [gate for gate in gates if gate.blocks_tapeout]
     failed_blocking = [gate for gate in blocking_gates if gate.state == "failed"]
     if failed_blocking:
@@ -393,7 +409,7 @@ def evaluate_feasibility(inputs) -> Feasibility:
             verdict = _PHYSICAL_FAIL
             failure_domain = "physical_only"
     else:
-        verdict = status
+        verdict = _PASS if status == _PASS else "INCOMPLETE"
         failure_domain = "none"
 
     closure_gap = _build_closure_gap(failure_domain, blocking_gates, inputs)

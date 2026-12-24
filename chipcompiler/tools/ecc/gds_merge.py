@@ -20,6 +20,7 @@ from chipcompiler.data.artifacts.gds import (
     _ABSTRACT_GDS_ADVISORY,
     gds_merge_metadata_path,
     harden_gds_merge_advisory,
+    missing_master_summary,
 )
 from chipcompiler.data.artifacts.identity import file_fingerprint as _file_sha256
 from chipcompiler.data.checklist import ChecklistItem, CheckOwner, CheckPolicy, CheckState
@@ -47,6 +48,7 @@ _PRESERVED_MASTER_LAYERS: frozenset[tuple[int, int]] = frozenset({(351, 12)})
 class GdsMergeResult:
     merged: list[str] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
+    instance_counts: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -175,6 +177,10 @@ def merge_pdk_gds(
             result.merged.append(name)
 
     result.missing = sorted(pending)
+    result.instance_counts = {
+        name: sum(parent.inst().size() for parent in master.each_parent_inst())
+        for name, master in pending.items()
+    }
     if result.missing:
         log.warning(
             "GDS merge: no PDK layout for %d cell(s), left abstract: %s",
@@ -239,6 +245,24 @@ def harden_gds_merge_item(gds_path: Path, display_path: str) -> dict | None:
     ).to_record()
 
 
+def gds_completeness_item(step: str, gds: Path, display_path: str) -> dict | None:
+    summary = missing_master_summary(gds_merge_metadata_path(gds))
+    if not summary:
+        return None
+    harden = step == StepEnum.HARDEN.value
+    return ChecklistItem(
+        id="quality.gds.macro_complete",
+        step=step,
+        category="quality",
+        owner=CheckOwner.CHECKLIST,
+        policy=CheckPolicy.BLOCK if harden else CheckPolicy.WARN,
+        state=CheckState.FAILED if harden else CheckState.WARNING,
+        title="GDS master layouts",
+        summary=summary,
+        evidence=[{"kind": "output", "path": display_path}],
+    ).to_record()
+
+
 def _harden_gds_evidence_path(items: Iterable[Mapping[str, object]]) -> str | None:
     for item in items:
         if item.get("id") != HARDEN_GDS_ARTIFACT_ITEM_ID:
@@ -261,7 +285,12 @@ def reconcile_harden_gds_merge_items(
 ) -> list[dict]:
     """Re-evaluate the Harden GDS artifact and merge warning against live files."""
     records = [dict(item) for item in items if isinstance(item, Mapping)]
-    filtered = [item for item in records if item.get("id") != HARDEN_GDS_MERGE_ITEM_ID]
+    filtered = [
+        item
+        for item in records
+        if item.get("id") != HARDEN_GDS_MERGE_ITEM_ID
+        and not (item.get("id") == "quality.gds.macro_complete" and item.get("step") == "harden")
+    ]
     display_path = _harden_gds_evidence_path(filtered)
     if display_path is None:
         return filtered
@@ -277,6 +306,9 @@ def reconcile_harden_gds_merge_items(
                 item["blocked"] = True
                 item["summary"] = summary
         return filtered
+    complete = gds_completeness_item("harden", gds_path, display_path)
+    if complete:
+        filtered.append(complete)
     live_item = harden_gds_merge_item(gds_path, display_path)
     if live_item is not None:
         filtered.append(live_item)
@@ -335,7 +367,13 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
         outcome = _merge_outcome(libraries, result, _file_sha256(gds_path))
         if outcome.advisory:
             workspace.logger.warning("%s: %s", gds_path, outcome.advisory)
-        if not json_write(metadata, outcome.to_dict()):
+        document = outcome.to_dict()
+        if result and result.missing:
+            document["unmerged_abstract_masters"] = [
+                {"master": name, "instance_count": result.instance_counts.get(name)}
+                for name in result.missing
+            ]
+        if not json_write(metadata, document):
             workspace.logger.error("Failed to record GDS merge outcome in %s", metadata)
             return False
     return True

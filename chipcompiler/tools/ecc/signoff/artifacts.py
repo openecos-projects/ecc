@@ -14,6 +14,7 @@ from chipcompiler.analysis.signoff.gates import (
     path_text,
     step_directory,
 )
+from chipcompiler.data.artifacts.lef import delivery_kind, unroutable_signal_pins
 from chipcompiler.data.artifacts.names import (
     STA_QOR_SUMMARY_FILENAME,
     STA_REPORT_FILENAMES,
@@ -36,6 +37,7 @@ from chipcompiler.tools.ecc.execution.antenna import (
     read_antenna_check,
 )
 from chipcompiler.tools.ecc.gds_merge import (
+    gds_completeness_item,
     harden_gds_merge_item,
 )
 from chipcompiler.tools.ecc.lec_gates import (
@@ -43,6 +45,7 @@ from chipcompiler.tools.ecc.lec_gates import (
 )
 from chipcompiler.tools.ecc.lec_gates import lec_artifact_items as _lec_artifact_items
 from chipcompiler.utility import json_read
+from chipcompiler.utility.json import JsonObject
 
 
 def _step_report_path(step: WorkspaceStep) -> Path:
@@ -334,6 +337,40 @@ def _antenna_repair_item(workspace: Workspace, step: WorkspaceStep) -> dict:
     )
 
 
+def _modeling_items(workspace: Workspace, step: WorkspaceStep, feature: Path | None) -> list[dict]:
+    if not feature or not feature.is_file():
+        return []
+    data = JsonObject(json_read(feature))
+    messages = {}
+    if step.name == StepEnum.STA.value:
+        warnings = data.get_obj("sta").get_obj("modeling_warnings")
+        if count := warnings.get_number("incomplete_spef_net_count"):
+            messages["incomplete_spef"] = f"Incomplete SPEF connectivity on {count} distinct nets."
+        if count := warnings.get_number("zero_delay_fallback_count"):
+            messages["zero_delay_fallback"] = (
+                f"{count} zero-delay RC fallbacks across corners. Check output pads."
+            )
+    else:
+        warnings = data.get_obj("modeling_warnings")
+        if count := warnings.get_number("count"):
+            examples = " | ".join(map(str, warnings.get_list("examples")))
+            messages["power_model"] = f"{count} power modeling warnings. {examples}"
+    return [
+        checklist_item(
+            item_id=f"quality.{step.name}.{code}",
+            step=step.name,
+            category="quality",
+            owner="checklist",
+            policy="warn",
+            state="warning",
+            title="Modeling limitations",
+            summary=summary,
+            source={"kind": "feature", "path": path_text(workspace, feature)},
+        )
+        for code, summary in messages.items()
+    ]
+
+
 def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict]:
     if step.name == StepEnum.MACRO_PLACEMENT.value:
         return [
@@ -343,13 +380,41 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
     if step.name == StepEnum.HARDEN.value:
         output = step.output if isinstance(step.output, EccOutput) else EccOutput()
         gds = output.gds
+        kind = delivery_kind(workspace.config.get("floorplan"))
+        lef_title = (
+            "Harden LEF (pad ring reference only)" if kind == "chip_top_padring" else "Harden LEF"
+        )
         artifacts = (
             ("gds", "Harden GDS", gds),
-            ("lef", "Harden LEF", output.lef),
+            ("lef", lef_title, output.lef),
             ("lib", "Harden LIB", output.lib),
         )
         items = _artifact_items(workspace, step, artifacts)
+        missing = []
+        if kind == "chip_top_padring":
+            detail = "Route IO through pads. Reference LEF may omit signal PORT geometry."
+        else:
+            detail = "Hierarchical routing requires signal PIN PORT geometry."
+            if output.lef and Path(output.lef).is_file():
+                missing = unroutable_signal_pins(Path(output.lef))
+                if missing:
+                    detail = "Missing valid signal PORT rectangles for " + ", ".join(missing)
+        items.append(
+            checklist_item(
+                item_id="quality.harden.delivery_kind",
+                step=step.name,
+                category="quality",
+                owner="checklist",
+                policy="block" if kind == "hierarchical_macro" else "warn",
+                state="failed" if missing else "pass",
+                title="Harden delivery kind",
+                summary=f"delivery_kind={kind}. {detail}",
+            )
+        )
         if gds and Path(gds).is_file():
+            complete = gds_completeness_item(step.name, Path(gds), path_text(workspace, gds))
+            if complete:
+                items.append(complete)
             merge_item = harden_gds_merge_item(Path(gds), path_text(workspace, gds))
             if merge_item is not None:
                 items.append(merge_item)
@@ -403,6 +468,7 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
         report = _step_report_path(step)
         report_state, report_summary = file_state(report)
         return [
+            *_modeling_items(workspace, step, artifact),
             checklist_item(
                 item_id=f"artifact.{StepEnum.POWER_ANALYSIS.value}.step",
                 step=step.name,
@@ -504,6 +570,7 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
         summary_missing = missing_paths(summaries, read_sta_qor_summary)
         timing_paths_missing = missing_paths(timing_paths, read_sta_timing_paths)
         return [
+            *_modeling_items(workspace, step, step.feature.step),
             checklist_item(
                 item_id="report.sta.timing_reports",
                 step=step.name,
@@ -583,7 +650,13 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
     elif step.name == SkippableStepEnum.TIMING_OPT.value:
         return [*_design_output_items(workspace, step), *_timing_repair_items(workspace)]
     elif step.name == StepEnum.FILLER.value:
-        return [*_design_output_items(workspace, step), _antenna_repair_item(workspace, step)]
+        items = [*_design_output_items(workspace, step), _antenna_repair_item(workspace, step)]
+        gds = getattr(step.output, "gds", None)
+        if gds:
+            complete = gds_completeness_item(step.name, Path(gds), path_text(workspace, gds))
+            if complete:
+                items.append(complete)
+        return items
     elif step.name == StepEnum.SYNTHESIS.value:
         artifacts = (("netlist", "Mapped synthesis netlist", step.output.verilog),)
     elif step.name == SkippableStepEnum.POST_ROUTE_LEC.value or inserted_step_kind(step.name):

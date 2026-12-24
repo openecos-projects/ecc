@@ -4,6 +4,7 @@ from pathlib import Path
 
 from chipcompiler.data.artifacts.identity import file_fingerprint
 from chipcompiler.utility import JsonReadError, json_read_strict
+from chipcompiler.utility.json import JsonObject, json_read_object
 
 _ABSTRACT_GDS_ADVISORY = (
     "Abstract/routing-only GDS (standard-cell and IO GDS not merged) - not foundry tapeout GDS"
@@ -30,6 +31,31 @@ def _nonnegative_int(value: object) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return None
     return value
+
+
+def missing_master_summary(metadata: Path) -> str | None:
+    """Describe incomplete stream-out, including legacy count-only merge records."""
+    if not metadata.is_file():
+        return None
+    data = json_read_object(metadata)
+    masters = data.get_list("unmerged_abstract_masters") or data.get_list("missing_macro_gds")
+    missing = data.get_number("missing_count") or data.get_number("missing") or len(masters)
+    if data.get("status") != "partial" and not masters and missing <= 0:
+        return None
+    labels = []
+    for master in masters:
+        if isinstance(master, str):
+            labels.append(master)
+            continue
+        entry = JsonObject(master)
+        name = entry.get_str("master") or entry.get_str("name")
+        count = entry.get_number("instance_count")
+        if count is None:
+            count = entry.get_number("instances")
+        if name:
+            labels.append(f"{name} ({count} instances)" if count is not None else name)
+    detail = ", ".join(labels) or f"{missing or 'unknown'} master(s), names unavailable"
+    return f"Non-manufacturing GDS with unmerged abstract masters: {detail}"
 
 
 def harden_gds_merge_advisory(gds_path: Path) -> str | None:

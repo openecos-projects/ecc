@@ -262,6 +262,15 @@ def _gate_diagnosis(
             "adjustments for design-rule cleanup."
         )
         validation = f"Rerun {gate.stage} after optimization to confirm violations are resolved."
+    rerun_from = remedy.rerun_from_step if remedy else None
+    diagnosis_id = f"diag.signoff.{gate.id.lower()}"
+    if gate.id == "GATE_GDS_COMPLETENESS":
+        diagnosis_id = "diag.signoff.missing_macro_gds"
+        root_cause_code = "missing_macro_gds"
+        interpretation = gate.reason
+        hypothesis = "Provide GDS libraries matching the unmerged master names."
+        validation = "Rerun stream-out and verify a complete GDS merge before tapeout."
+        rerun_from = "filler"
     if root_cause_code == "physical.congestion_cliff" and remedy:
         hypothesis = remedy.summary
         validation = remedy.expected_impact
@@ -273,7 +282,7 @@ def _gate_diagnosis(
             "Confirm the I/O assumptions against the interface specification and recheck STA."
         )
     return Diagnosis(
-        diagnosis_id=f"diag.signoff.{gate.id.lower()}",
+        diagnosis_id=diagnosis_id,
         state="FAIL" if blocking else "WATCH",
         severity=severity,
         diagnosis_confidence="HIGH",
@@ -287,7 +296,7 @@ def _gate_diagnosis(
                 iv.TIER_1 if blocking else iv.TIER_2,
                 confidence="MEDIUM",
                 validation_procedure=validation,
-                rerun_from_step=remedy.rerun_from_step if remedy else None,
+                rerun_from_step=rerun_from,
                 param_patch=remedy.param_patch if remedy else None,
             )
         ],

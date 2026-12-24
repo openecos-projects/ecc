@@ -95,9 +95,7 @@ class QorInputs:
     profile: str = "balanced"
     power_budget_uw: float | None = None
     config_warnings: list = dataclasses.field(default_factory=list)
-    # Global-route union overflow grid read from the persisted placement
-    # ``place_map_metrics`` detail record: total GCell count, GCells with
-    # positive overflow, and source path.
+    # Global-route union overflow totals and source from placement place_map_metrics.
     egr_gcell_count: int | None = None
     egr_overflowed_gcell_count: int | None = None
     egr_grid_source_path: str | None = None
@@ -114,7 +112,9 @@ class QorInputs:
     skipped_steps: frozenset[str] = frozenset()
     lec_status: str | None = None
     lec_reason: str | None = None
+    missing_macro_gds: str | None = None
     is_mpc66: bool = False
+    current_params: dict[str, object] = dataclasses.field(default_factory=dict)
     current_hold_margin: float = context.DEFAULT_HOLD_MARGIN
     current_core_util_param: float | None = None
     fixed_outline: bool | None = None
@@ -629,9 +629,9 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
     )
     egr_gcells, egr_overflowed, egr_source = _egr_overflow_grid(placement_payload)
     lec_status, lec_reason = _read_lec_status(workspace_root, directories, flow_states, design)
-    hold_margin, core_util_param, cts_max_fanout, lvt_active = context.extract_knobs_and_vt(
-        workspace_root, parameters
-    )
+    knobs, lvt_active = context.extract_knobs_and_vt(workspace_root, parameters)
+    hold = finite_number(knobs["timing_opt.hold_margin"])
+    fanout = finite_number(knobs["cts.max_fanout"])
     anatomy = extract_critical_path_anatomy(workspace, directories, flow_states, tclk_ns=tclk_ns)
     trajectory = extract_stage_trajectory(workspace_root, directories, flow_states)
 
@@ -678,14 +678,16 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
         skipped_steps=skipped_steps,
         lec_status=lec_status,
         lec_reason=lec_reason,
+        missing_macro_gds=artifacts.read_missing_master_summary(directories, flow_states, design),
         is_mpc66=context.detect_mpc66(workspace_root, design),
-        current_hold_margin=hold_margin,
-        current_core_util_param=core_util_param,
+        current_params=knobs,
+        current_hold_margin=hold if hold is not None else context.DEFAULT_HOLD_MARGIN,
+        current_core_util_param=finite_number(knobs["floorplan.core_util"]),
+        current_cts_max_fanout=int(fanout) if fanout is not None else None,
         fixed_outline=context.fixed_outline(workspace_root, parameters),
         verified_congestion_counts=artifacts.verified_congestion_counts(
             workspace_root, directories, metrics, physical_payloads
         ),
-        current_cts_max_fanout=cts_max_fanout,
         lvt_active=lvt_active,
         critical_path_anatomy=anatomy,
         stage_trajectory=trajectory,

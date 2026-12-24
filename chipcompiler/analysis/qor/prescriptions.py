@@ -16,17 +16,21 @@ from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
-from chipcompiler.analysis.qor.context import DEFAULT_HOLD_MARGIN
 from chipcompiler.analysis.qor.models import ActionablePrescription, CriticalPathAnatomy
 from chipcompiler.analysis.qor.triage import (
     classify_setup_root_cause,
     congestion_core_util,
     current_std_ut,
     detect_p0_area_failure,
+    effective_hold_margin,
     routed_congestion,
     tdrc_total,
 )
-from chipcompiler.data.config_params.capabilities import recommendation_allowed
+from chipcompiler.data.config_params.capabilities import (
+    DIE_MODE,
+    is_fixed_outline,
+    recommendation_allowed,
+)
 from chipcompiler.data.config_params.scope import split_step_key
 from chipcompiler.data.parameter_schema import lookup_schema, validate_schema_type, validate_value
 from chipcompiler.data.types import StateEnum
@@ -73,6 +77,16 @@ def build_prescriptions(
     tdrc = tdrc_total(inputs)
     tclk = inputs.tclk_ns
 
+    hold_margin = effective_hold_margin(inputs)
+    current = {
+        "floorplan.core_util": inputs.current_core_util_param,
+        "timing_opt.hold_margin": hold_margin,
+        "cts.max_fanout": inputs.current_cts_max_fanout,
+        **inputs.current_params,
+    }
+    fixed_outline = inputs.fixed_outline
+    if fixed_outline is False and DIE_MODE in current:
+        fixed_outline = is_fixed_outline(current[DIE_MODE])
     raw: list[tuple[int, int, ActionablePrescription]] = []
     completed = {
         step
@@ -81,7 +95,7 @@ def build_prescriptions(
     }
 
     def _applicable(key: str, value: object) -> bool:
-        if not recommendation_allowed(key, fixed_outline=inputs.fixed_outline):
+        if not recommendation_allowed(key, fixed_outline=fixed_outline):
             return False
         step, name = split_step_key(key)
         schema = lookup_schema(name)
@@ -112,6 +126,15 @@ def build_prescriptions(
             or not all(_applicable(key, value) for key, value in patch.items())
         ):
             return
+        # Keep inspection guidance. Suppress an edit when nothing would change.
+        if patch:
+            patch = {key: value for key, value in patch.items() if current.get(key) != value}
+            if not patch:
+                return
+            if recipe == "low_power_reclaim" and "synthesis.strategy" not in patch:
+                rerun_from = "cts"
+            if recipe == "hold_closure_9t" and "cts.skew_bound" not in patch:
+                rerun_from = "timing_optimization"
         raw.append(
             (
                 tier,
@@ -187,10 +210,10 @@ def build_prescriptions(
         target = None
         if confirmed and "GATE_LEC" not in failed_gate_ids and "pre_floorplan" in completed:
             target = congestion_core_util(
-                inputs.current_core_util_param,
+                current["floorplan.core_util"],
                 route_la_total_overflow=route_la,
                 drc_count=drc,
-                fixed_outline=inputs.fixed_outline,
+                fixed_outline=fixed_outline,
             )
         facts = [
             f"{name}={value:g}"
@@ -222,7 +245,7 @@ def build_prescriptions(
             patch={"floorplan.core_util": target} if change else {},
             impact="Recheck overflow, final DRC, LVS, antenna and timing on the same inputs.",
             guardrails=[
-                "Keep fixed outlines unchanged.",
+                "Keep fixed outlines unchanged. Check macro.placements and the IO ring together.",
                 "Require LA overflow and multiple independent DRC violations for area changes.",
             ],
             confidence="MEDIUM",
@@ -257,7 +280,11 @@ def build_prescriptions(
         rerun_step = "cts" if (skew_high or severe_hold) else "timing_optimization"
         target_margin = 0.14
         patch: dict[str, Any] = {}
-        if inputs.current_hold_margin < target_margin and "timing_optimization" in completed:
+        if (
+            hold_margin is not None
+            and hold_margin < target_margin
+            and "timing_optimization" in completed
+        ):
             patch["timing_opt.hold_margin"] = target_margin
             if rerun_step == "cts":
                 patch["cts.skew_bound"] = "0.05"
@@ -323,23 +350,8 @@ def build_prescriptions(
     if setup_failed:
         setup_cause = classify_setup_root_cause(inputs, bundle, path_anatomy)
         wns_str = f"{setup_wns:.3f} ns" if setup_wns is not None else "negative"
-        if setup_cause == "setup.io_constraints":
-            _add(
-                4,
-                0,
-                code=setup_cause,
-                title="Check I/O timing constraints",
-                summary=(
-                    f"The worst setup path ({wns_str}) is I/O constrained. "
-                    "Check its clock and external delay budget."
-                ),
-                rerun_from=None,
-                recipe="inspect_io_constraints",
-                patch={},
-                impact="Separates external timing budget from internal data-path delay.",
-                guardrails=["Keep the agreed I/O constraints fixed during physical tuning."],
-            )
-        elif setup_cause == "setup.caused_by_hold_bloat":
+        # Diagnose I/O budgets without emitting an edit to constraints.
+        if setup_cause == "setup.caused_by_hold_bloat" and hold_margin is not None:
             patch = {"timing_opt.hold_margin": 0.05}
             _add(
                 4,
@@ -349,7 +361,7 @@ def build_prescriptions(
                 summary=(
                     f"Setup shortfall is mild ({wns_str}) while hold slack is abundant "
                     f"(+{hold_wns:.3f} ns) under "
-                    f"hold_margin={getattr(inputs, 'current_hold_margin', DEFAULT_HOLD_MARGIN):g}; "
+                    f"hold_margin={hold_margin:g}. "
                     "test a smaller margin and recheck hold."
                 ),
                 rerun_from="timing_optimization",
@@ -378,7 +390,7 @@ def build_prescriptions(
                 title="Logic-depth bound setup path (RTL pipelining recommended)",
                 summary=(
                     f"Worst setup path ({wns_str}) has {path_anatomy.logic_levels} logic levels "
-                    f"with {path_anatomy.cell_delay_pct:.0%} cell delay on a clean layout "
+                    f"with {path_anatomy.cell_delay_pct:.2f}% cell delay on a clean layout "
                     f"(0 DRC, low density){achievable_note}. Backend knob tuning has limited "
                     "leverage. Check the RTL critical path while keeping the target frequency."
                 ),
@@ -426,22 +438,24 @@ def build_prescriptions(
         and tclk > 0
         and setup_wns >= 0.10 * tclk
     )
-    cts_fanout = getattr(inputs, "current_cts_max_fanout", None)
-    low_power_over_cts = bool(
-        inputs.profile == "low_power" and cts_fanout is not None and cts_fanout < 12
+    cts_fanout = current["cts.max_fanout"]
+    reclaim_strategy = inputs.profile == "low_power" and lvt_slack_rich
+    reclaim_cts = (
+        (inputs.profile == "low_power" or lvt_slack_rich)
+        and type(cts_fanout) is int
+        and 0 < cts_fanout < 16
     )
     power_trial = (
         feasibility.status == "PASS"
-        and inputs.profile == "low_power"
         and setup_wns is not None
         and setup_wns > 0
-        and (lvt_slack_rich or low_power_over_cts)
+        and (reclaim_strategy or reclaim_cts)
     )
     if power_trial:
         patch = {}
-        if low_power_over_cts:
+        if reclaim_cts:
             patch["cts.max_fanout"] = 16
-        if lvt_slack_rich:
+        if reclaim_strategy:
             patch["synthesis.strategy"] = "AREA 2"
         rerun = "synthesis" if "synthesis.strategy" in patch else "cts"
         _add(
@@ -496,4 +510,12 @@ def build_prescriptions(
         )
 
     raw.sort(key=lambda item: (item[0], item[1], item[2].root_cause_code))
-    return [replace(item, priority_rank=rank) for rank, (_, _, item) in enumerate(raw, start=1)]
+    ranked: list[ActionablePrescription] = []
+    for _, _, item in raw:
+        if item.param_patch and any(
+            prior.rerun_from_step == item.rerun_from_step and prior.param_patch == item.param_patch
+            for prior in ranked
+        ):
+            continue
+        ranked.append(replace(item, priority_rank=len(ranked) + 1))
+    return ranked

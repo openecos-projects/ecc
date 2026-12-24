@@ -14,6 +14,7 @@ from chipcompiler.analysis.qor.emir import read_emir_facts as read_emir_facts
 from chipcompiler.analysis.qor.metrics_contract import step_metric_ids_unavailable
 from chipcompiler.analysis.qor.physical import count
 from chipcompiler.analysis.qor.triage import verified_route_overflow
+from chipcompiler.data.artifacts.gds import missing_master_summary
 from chipcompiler.data.artifacts.names import QOR_METRICS_PATH
 from chipcompiler.data.artifacts.read import read_workspace_artifact
 from chipcompiler.data.step import StepDirectories
@@ -330,3 +331,16 @@ def read_clock_skew_facts(
                         abs(a - b), "sta_paths", path.relative_to(workspace_root).as_posix()
                     )
     return worst
+
+
+def read_missing_master_summary(
+    directories: StepDirectories, flow_states: Mapping[str, str], design: str
+) -> str | None:
+    """Prefer the final stream-out over intermediate Filler evidence."""
+    for step in ("harden", "filler"):
+        if flow_states.get(step) != StateEnum.Success.value:
+            continue
+        metadata = directories.path(step) / "output" / f"{design}_{step}.merge.json"
+        if path_is_within(metadata, directories.root) and metadata.is_file():
+            return missing_master_summary(metadata)
+    return None

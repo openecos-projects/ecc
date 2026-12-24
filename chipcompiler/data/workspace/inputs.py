@@ -15,7 +15,13 @@ from contextlib import suppress
 from pathlib import Path
 
 from chipcompiler.utility.file import publish_staged_files
-from chipcompiler.utility.filelist import MaterializedFilelist
+from chipcompiler.utility.filelist import (
+    MaterializedFilelist,
+    parse_filelist_content,
+    parse_incdir_content,
+    resolve_real_path,
+)
+from chipcompiler.utility.path import path_is_within
 
 from .filelist_copy import (
     FrozenFilelistPlan,
@@ -24,6 +30,7 @@ from .filelist_copy import (
     source_identity,
     stage_filelist_freeze,
 )
+from .models import Workspace
 from .origin_validation import (
     destination_slot,
     validate_file_destination,
@@ -251,3 +258,30 @@ def persist_origin_inputs(
     workspace.pdk.sdc = None
     if spef_target is not None:
         workspace.pdk.spef = spef_target
+
+
+def bind_frozen_filelist(workspace: Workspace) -> None:
+    """Validate the staged RTL closure before publishing a fork or refresh."""
+    origin = workspace.directory / "origin"
+    declared = workspace.parameters.data.get("file_list")
+    path = workspace.design.input_filelist
+    if not path and not declared:
+        path = origin / "filelist.f"
+        if not path.is_file() or workspace.parameters.data.get("_input_mode") == "postSynthesis":
+            return
+    if declared:
+        path = workspace.directory / declared
+    if not path or not path_is_within(path, origin) or not path.is_file():
+        raise FileNotFoundError(f"Missing frozen RTL filelist in origin: {path}")
+
+    content = path.read_text(encoding="utf-8")
+    sources = parse_filelist_content(content)
+    if not sources:
+        raise ValueError(f"Empty RTL filelist: {path}")
+    for entries, check in ((sources, Path.is_file), (parse_incdir_content(content), Path.is_dir)):
+        for entry in entries:
+            target = Path(resolve_real_path(entry, str(path.parent)))
+            if not path_is_within(target, origin) or not check(target):
+                raise FileNotFoundError(f"Missing RTL source or include in {path}: {entry}")
+    workspace.design.input_filelist = path
+    workspace.parameters.data["file_list"] = str(path.relative_to(workspace.directory))

@@ -16,6 +16,7 @@ from chipcompiler.data.parameter_schema import (
     validate_value,
 )
 from chipcompiler.data.parameter_targets import MISSING, stored_value
+from chipcompiler.data.step_parameters import split_step_key, step_value
 from chipcompiler.data.workspace.config_overrides import CONFIG_OVERRIDES_KEY
 from chipcompiler.data.workspace.paths import workspace_config_key_path
 from chipcompiler.data.workspace.sdc import NO_CLOCK_FREQUENCY_MHZ
@@ -181,19 +182,23 @@ def _setting(config: JsonObject, path: tuple[str, ...]) -> object:
     return config.get(path[-1], MISSING)
 
 
-def _number(
+def _resolved_value(
     root: Path,
-    schema: ParamSchema,
+    key: str,
     parameters: JsonObject,
     creation: JsonObject,
-) -> int | float | None:
+) -> object:
     """Current settings and generated config precede creation-time provenance.
 
     An explicit but malformed current value is unknown. Only absence permits
     falling back to a previous layer. Preserve zero and decode numeric strings
     using the registered type (notably the CTS template's fanout).
     """
-    raw = stored_value(parameters, schema.maps_to) if schema.maps_to is not None else MISSING
+    step, name = split_step_key(key)
+    schema = _schema(name)
+    raw = step_value(parameters, step, name, MISSING) if step else MISSING
+    if raw is MISSING and schema.maps_to is not None:
+        raw = stored_value(parameters, schema.maps_to)
     if raw is MISSING and schema.param == "floorplan.core_util":
         raw = parameters.get_obj("core").get("utilization", MISSING)
     target = schema.config_target
@@ -205,14 +210,14 @@ def _number(
         if raw is not MISSING:
             raw = target.parse(raw)
     if raw is MISSING:
-        raw = creation.get(schema.param)
+        raw = creation.get(key)
     if isinstance(raw, str):
         try:
             raw = parse_value(raw, schema)
         except ValueError:
             return None
     value, error = validate_schema_type(raw, schema)
-    return None if error or validate_value(value, schema) else finite_number(value)
+    return None if error or validate_value(value, schema) else value
 
 
 def fixed_outline(workspace_root: Path, parameters: Mapping) -> bool | None:
@@ -225,7 +230,7 @@ def fixed_outline(workspace_root: Path, parameters: Mapping) -> bool | None:
 
 def extract_knobs_and_vt(
     workspace_root: Path, parameters: Mapping
-) -> tuple[float, float | None, int | None, bool]:
+) -> tuple[dict[str, object], bool]:
     current = JsonObject(parameters)
     cli_path = workspace_root / "home" / "cli-param-overrides.json"
     creation = (
@@ -233,18 +238,27 @@ def extract_knobs_and_vt(
         if path_is_within(cli_path, workspace_root) and cli_path.is_file()
         else JsonObject()
     )
-    hold = _number(workspace_root, _HOLD, current, creation)
-    core = _number(workspace_root, _schema("floorplan.core_util"), current, creation)
-    fanout = _number(workspace_root, _schema("cts.max_fanout"), current, creation)
+    keys = (
+        "timing_opt.hold_margin",
+        "floorplan.core_util",
+        "cts.max_fanout",
+        "cts.skew_bound",
+        "synthesis.strategy",
+        "route.RT.-enable_timing",
+        "placement:place.cell_padding_sites",
+        "placement:place.target_density",
+        "placement:place.routability_opt_flag",
+        "placement:place.timing_objective_lane",
+        "placement:place.timing_sizing_action",
+        "floorplan.die_builder.mode",
+        "floorplan.die_builder.die_size.width_micron",
+        "floorplan.die_builder.die_size.height_micron",
+    )
+    knobs = {key: _resolved_value(workspace_root, key, current, creation) for key in keys}
     liberty = _config(workspace_root, "sta").get_list("liberty")
     lvt_active = parameters.get("lvt_active") is True or any(
         "LVT" in str(entry.get("file") or entry.get("path") or "").upper()
         for entry in liberty
         if isinstance(entry, Mapping)
     )
-    return (
-        float(hold) if hold is not None else DEFAULT_HOLD_MARGIN,
-        float(core) if core is not None else None,
-        int(fanout) if fanout is not None else None,
-        lvt_active,
-    )
+    return knobs, lvt_active

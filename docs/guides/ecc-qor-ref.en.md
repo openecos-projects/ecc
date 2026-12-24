@@ -47,7 +47,7 @@ ecc report qor -o /tmp/qor.txt        # custom output path
 
 ### 1.2 Reading a report
 
-Start with `feasibility.status` to see whether the final score is available. Inspect the lowest evaluated dimension and its source features (§3), then follow its diagnoses and suggested trials (§7). Section 4.4 shows a balanced-profile calculation.
+Start with `feasibility.verdict` and `closure_gap`. The CLI reports `PASS`, `TIMING_FAIL`, `PHYSICAL_FAIL` or `INCOMPLETE` in `gate_status`. The legacy `feasibility.status` remains for scoring compatibility. Inspect the lowest evaluated dimension and its source features (§3), then follow its diagnoses and suggested trials (§7). Section 4.4 shows a balanced-profile calculation.
 
 ## 2. Three Semantic Layers: Quality, Feasibility, Evidence
 
@@ -428,9 +428,9 @@ Workspace reports retain `schema_version: 3` and `scoring_engine: "qor-v4"`. Rea
 ### 11.1 Triage and evidence
 
 - A blocking failure keeps `feasibility.status` at `PHYSICAL_FAIL` and the final score at zero. `feasibility.verdict` distinguishes `TIMING_FAIL` for timing alone. `failure_domain` is `none`, `timing_only`, `physical_only`, `physical_and_timing` or `artifacts_only`. `closure_gap` summarizes remaining violations. When dimensions are available, `quality_potential_summary` shows progress under a veto. See §4 for `interim_summary` and band caps.
-- `default` and `ics55_9t` use the ICS55 9T thresholds in §3. Synthetic EMIR (`ics55_synthetic.tech`) is excluded from robustness. Relative `qor_agent_priors_path` or `ECC_AGENT_PRIORS_PATH` paths resolve against the workspace. Only `exact` or `compatible` fingerprints activate external priors. Check `priors_source` for provenance.
+- `default` and `ics55_9t` use the ICS55 9T thresholds in §3. For synthetic or exploratory EMIR or supply power coverage below 95%, robustness excludes IR and renormalizes the remaining weights. Relative `qor_agent_priors_path` or `ECC_AGENT_PRIORS_PATH` paths resolve against the workspace. Only `exact` or `compatible` fingerprints activate external priors. Check `priors_source` for provenance.
 - Without a budget or baseline, power stays UNKNOWN. With sufficient data, `power.normalized_uw_per_mhz_kgate` divides total µW by target MHz and synthesis cell count in thousands. `power.advisory_band` gives context independently of scoring.
-- `critical_path_anatomy` describes the limiting path. `stage_trajectory` tracks changes across stages. Before routing, `WATCH` indicates risk and `pre_route_early_warning.automatic_stop` is `false`. A legacy `PRUNE` label does not authorize automatic termination. Once routing succeeds or post-route evidence exists, `pre_route_early_warning` returns `triggered=false`, severity `NONE` and no reasons. Check actual routing violations, layer-assignment overflow, wirelength inflation and DRC/LVS before attributing a setup miss to congestion.
+- `critical_path_anatomy` reports the worst setup path, switching to hold when only hold fails. Both delay shares are percentages on a 0–100 scale. `stage_trajectory` tracks changes across stages. Before routing, `WATCH` indicates risk and `pre_route_early_warning.automatic_stop` is `false`. A legacy `PRUNE` label does not authorize automatic termination. Once routing succeeds or post-route evidence exists, `pre_route_early_warning` returns `triggered=false`, severity `NONE` and no reasons. Check actual routing violations, layer-assignment overflow, wirelength inflation and DRC/LVS before attributing a setup miss to congestion.
 
 ### 11.2 Priorities, prescriptions and comparison
 
@@ -440,7 +440,7 @@ Setup hypotheses cover I/O constraints, congestion, hold repair overhead, slew, 
 
 Review `prescriptions` and their guardrails before trying a change. When both a patch and a rerun step exist, set `PROJECT`, `WORKSPACE` and a new `CANDIDATE`. The generated command forks from the indicated step, applies `ecc param apply --set` to the candidate, then runs `ecc run --resume`. Creation-time `ecc run --set` overrides cannot be used on a resumed workspace.
 
-`ecc report qor --compare BASELINE --json` accepts a workspace name or path. The text report appends a comparison. The first JSON record contains `qor`, `compare_verdict` and `delta` with feasibility, final and potential scores, dimension and metric changes (current minus baseline), improvements and regressions. Missing operands leave the difference null.
+`ecc report qor --compare BASELINE --json` accepts a workspace name or path. The text report appends a comparison. Use `-o comparison.md` for a Markdown verdict and closure gap table. The first JSON record contains `qor`, `compare_verdict` and `delta` with feasibility, final and potential scores, dimension and metric changes (current minus baseline), improvements and regressions. Missing operands leave the difference null.
 
 ## 12. Troubleshooting
 

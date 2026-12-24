@@ -544,7 +544,12 @@ class ECCToolsModule(NativeSteps):
             kwargs["clock_tree_stage"] = clock_tree_stage
         if clock_tree_graph is not None:
             kwargs["clock_tree_graph"] = clock_tree_graph
-        return self.ecc.geometry_snapshot_save(**kwargs)
+        saved = self.ecc.geometry_snapshot_save(**kwargs)
+        if saved and thumbnail_path:
+            from .thumbnail import save_placement_preview
+
+            save_placement_preview(Path(output_dir), Path(thumbnail_path))
+        return saved
 
     def initialize_geometry_session(self):
         """Begin a geometry edit session for incremental GUI updates."""

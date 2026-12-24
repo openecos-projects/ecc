@@ -14,6 +14,7 @@ import tarfile
 import time
 from pathlib import Path
 
+from chipcompiler.data.artifacts.lef import delivery_kind
 from chipcompiler.data.checklist import workspace_checklist_path
 from chipcompiler.data.flow.policy import FlowInputStepError, is_skipped_record
 from chipcompiler.data.step import StepDirectories
@@ -532,6 +533,9 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
         ok = len(blocked_items) == 0
         flow_success = all(state == StateEnum.Success.value for state in required_steps.values())
         provenance_summary = lineage.to_summary_dict()
+        kind = delivery_kind(self.workspace.config.get("floorplan"))
+        if kind == "chip_top_padring":
+            warnings.append("Chip top pad ring LEF is reference only. Route IO through the pads.")
         summary = {
             "schema_version": 1,
             "status": "ok" if ok else "incomplete",
@@ -552,6 +556,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             },
             "config": "config/",
             "harden": {
+                "delivery_kind": kind,
                 "gds": f"harden/{design}.gds",
                 "lef": f"harden/{design}.lef",
                 "lib": f"harden/{design}.lib",
@@ -591,6 +596,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             "top_module": top_module,
             "pdk": pdk_name,
             "provenance": provenance_summary,
+            "delivery_kind": kind,
             "gds_source_step": gds_source_step,
             "flow": {
                 "source": "home/flow.json",

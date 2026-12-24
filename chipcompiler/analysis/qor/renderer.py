@@ -24,6 +24,16 @@ def _pct(value):
     return None if value is None else value * 100.0
 
 
+def render_markdown(analysis, text: str, delta=None) -> str:
+    """Lead Markdown exports with signoff verdicts, preserving the full text report."""
+    lines = ["# ECC QoR", "", "| Workspace | Verdict | Closure gap |", "|---|---|---|"]
+    if delta:
+        lines.append(f"| Baseline | {delta.verdict_before} | {delta.closure_gap_before or '-'} |")
+    feasibility = analysis.feasibility
+    lines.append(f"| Current | {feasibility.verdict} | {feasibility.closure_gap or '-'} |")
+    return "\n".join([*lines, "", "```text", text.rstrip(), "```", ""])
+
+
 def render(analysis, inputs=None) -> str:
     feasibility = analysis.feasibility
     evidence = analysis.evidence
@@ -112,15 +122,16 @@ def render(analysis, inputs=None) -> str:
         lines.append("  [CRITICAL PATH ANATOMY]")
         io_tag = " [IO]" if anatomy.is_io_path else ""
         lines.append(
-            f"    Worst Setup : {_fmt_signed(anatomy.slack_ns)} ({anatomy.worst_corner or '-'}, "
+            f"    Worst {anatomy.analysis_type.title()} : {_fmt_signed(anatomy.slack_ns)} "
+            f"({anatomy.worst_corner or '-'}, "
             f"Class: {anatomy.bottleneck_class}){io_tag}"
         )
         lines.append(f"    Endpoints   : {anatomy.start_point} -> {anatomy.end_point}")
         lines.append(
             f"    Structure   : {anatomy.logic_levels} logic levels "
             f"({anatomy.buffer_count} buf/inv), "
-            f"Cell {anatomy.cell_delay_ns:.3f}ns ({anatomy.cell_delay_pct:.0%}) / "
-            f"Net {anatomy.net_delay_ns:.3f}ns ({anatomy.net_delay_pct:.0%})"
+            f"Cell {anatomy.cell_delay_ns:.3f}ns ({anatomy.cell_delay_pct:.2f}%) / "
+            f"Net {anatomy.net_delay_ns:.3f}ns ({anatomy.net_delay_pct:.2f}%)"
         )
         lines.append("-" * WIDTH)
 
@@ -216,7 +227,8 @@ def render(analysis, inputs=None) -> str:
 
 def _feasibility_line(feasibility) -> str:
     blocking = [gate for gate in feasibility.gates if gate.blocks_tapeout]
-    if feasibility.status == "PASS":
+    verdict = feasibility.verdict or feasibility.status
+    if verdict == "PASS":
         advisory_failed = [
             gate.id
             for gate in feasibility.gates
@@ -232,22 +244,15 @@ def _feasibility_line(feasibility) -> str:
         return f"PASS [All {len(feasibility.gates)} Physical Signoff Gates Clean]"
     failed = [gate.id for gate in blocking if gate.state == "failed"]
     if failed:
-        verdict = getattr(feasibility, "verdict", "") or feasibility.status
-        domain = getattr(feasibility, "failure_domain", "none")
-        if verdict == "TIMING_FAIL":
-            return (
-                f"PHYSICAL_FAIL (Verdict: TIMING_FAIL / {domain}) "
-                f"[Failed gates: {', '.join(failed)}]"
-            )
-        if domain and domain != "none":
-            return f"PHYSICAL_FAIL ({domain}) [Failed gates: {', '.join(failed)}]"
-        return f"PHYSICAL_FAIL [Failed gates: {', '.join(failed)}]"
+        domain = feasibility.failure_domain
+        detail = f" ({domain})" if domain != "none" else ""
+        return f"{verdict}{detail} [Failed gates: {', '.join(failed)}]"
     unverified = [
         f"{gate.id}({gate.availability}{': ' + gate.reason if gate.reason else ''})"
         for gate in blocking
         if gate.state == "unavailable"
     ]
-    return f"{feasibility.status} [Gates awaiting evidence: {', '.join(unverified) or 'none'}]"
+    return f"{verdict} [Gates awaiting evidence: {', '.join(unverified) or 'none'}]"
 
 
 def _timing_note(analysis):
@@ -353,6 +358,13 @@ def _robustness_note(analysis, inputs):
     ):
         value = _feature_value(analysis, "robustness", feature)
         if value is not None:
+            if (
+                feature == "F_EMIR_IR_DROP_PCT"
+                and inputs
+                and inputs.emir
+                and inputs.emir.advisory_only
+            ):
+                label += " (advisory only)"
             parts.append(f"{label}: {value:.2%}")
     imbalance = None
     for feature in analysis.qor_record["robustness"].features:

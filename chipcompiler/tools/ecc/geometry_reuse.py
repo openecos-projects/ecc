@@ -150,7 +150,7 @@ def publish_reused_design_files(workspace: Workspace, step: EccStep) -> bool:
         return False
 
 
-def _base_files(geometry: Path) -> tuple[dict[str, str], dict[str, Path]]:
+def base_files(geometry: Path) -> tuple[dict[str, str], dict[str, Path]]:
     manifest = geometry / GEOMETRY_MANIFEST_FILENAME
     if geometry.is_symlink() or manifest.is_symlink():
         raise ValueError("Unexpected geometry symlink")
@@ -215,7 +215,7 @@ def publish_reused_geometry(
             or (geometry / "epochs").is_symlink()
         ):
             return False
-        fields, sources = _base_files(output / "geometry")
+        fields, sources = base_files(output / "geometry")
         generation = str(time.time_ns())
         destination = geometry / "epochs" / generation
         destination.mkdir(parents=True)

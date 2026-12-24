@@ -15,6 +15,7 @@ from chipcompiler.tools.ecc.measurements.timing import (
     _save_sta_timing_issues,
     _sta_path_group_metrics,
 )
+from chipcompiler.tools.ecc.measurements.warnings import sta_warnings
 from chipcompiler.tools.ecc.qor_gates import (
     STA_DRV_METRIC_IDS,
 )
@@ -164,6 +165,7 @@ def sta_measurements(workspace: Workspace, step: EccStep) -> dict | None:
                 corner for corner in expected_corners if corner not in loaded_corners
             ],
             "signoff_metrics": signoff_metrics,
+            "modeling_warnings": sta_warnings(step),
         },
     ):
         return None
