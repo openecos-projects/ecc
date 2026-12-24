@@ -5,7 +5,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from chipcompiler.data import SkippableStepEnum, StepEnum
+from chipcompiler.data import (
+    PDK,
+    EccData,
+    EccStep,
+    OriginDesign,
+    SkippableStepEnum,
+    StepEnum,
+    Workspace,
+)
 from chipcompiler.rtl2gds.builder import build_flow_range
 from chipcompiler.tools.ecc import phase_actions
 from chipcompiler.tools.ecc_dreamplace import builder
@@ -145,17 +153,21 @@ def test_terminal_refresh_discards_virtual_model_before_legalization(monkeypatch
 
 
 def test_prepare_drive_table_rejects_missing_strengths(tmp_path):
-    workspace = SimpleNamespace(
+    workspace = Workspace(
         directory=tmp_path,
-        pdk=SimpleNamespace(
+        design=OriginDesign(name="gcd"),
+        pdk=PDK(
             name="test_pdk",
             buffers=["BUFX1", "BUFX2"],
             buffer_drive_strengths={"BUFX1": 1.0},
         ),
     )
-    step = SimpleNamespace(
-        name="diff_opt",
-        data=SimpleNamespace(workdir_for=lambda _name: tmp_path / "work"),
+    step = EccStep(
+        name=SkippableStepEnum.DIFF_OPT.value,
+        data=EccData(
+            dir=tmp_path / "data", steps={SkippableStepEnum.DIFF_OPT.value: tmp_path / "work"}
+        ),
+        directory=tmp_path / "diff_opt",
     )
     with pytest.raises(ValueError, match="missing buffer_drive_strengths for: BUFX2"):
         prepare_drive_table(workspace, step, {})
@@ -229,11 +241,9 @@ def test_phase_actions_requires_complete_diff_opt_buffer_commit(tmp_path):
             }
         )
     )
-    step = SimpleNamespace(
-        name="diff_opt",
+    step = EccStep(
+        name=SkippableStepEnum.DIFF_OPT.value,
         directory=step_dir,
-        input=SimpleNamespace(def_=None),
-        output=SimpleNamespace(def_=None),
     )
     partial = phase_actions.phase_actions(step, tmp_path)
     assert "buffer_actions_accepted" not in partial
