@@ -301,27 +301,29 @@ def test_full_corner_barrier_isolates_jobs_and_publishes_only_after_success(
 
 
 def test_failed_validation_clears_stale_corner_and_aggregate(tmp_path, monkeypatch):
-    workspace = _workspace(tmp_path)
-    step: Any = SimpleNamespace(
-        report=SimpleNamespace(dir=tmp_path / "report"),
-        feature=SimpleNamespace(dir=tmp_path / "feature"),
-        analysis=SimpleNamespace(dir=tmp_path / "analysis"),
-        data=SimpleNamespace(dir=tmp_path),
-    )
+    workspace = Workspace(directory=tmp_path)
+    step = build_step(workspace, "sta", None, None)
+    build_step_space(step)
     item = dict(corner="MAX", temperature=125, rcx_corner="rcworst")
-    for root in (step.report.dir, step.feature.dir):
+    corners = []
+    for root, filename in (
+        (step.report.dir, "qor_summary.rpt"),
+        (step.feature.dir, "qor_summary.json"),
+    ):
         directory = sta_artifact_directory(root, "MAX", 125, "rcworst")
         assert directory is not None
         directory.mkdir(parents=True)
-        (directory / "qor_summary.json").write_text("old")
-    step.analysis.dir.mkdir()
-    (step.analysis.dir / "qor_metrics.json").write_text("old")
+        (directory / filename).write_text("old")
+        corners.append(directory)
+    aggregate = step.analysis.qor_metrics
+    assert aggregate is not None
+    aggregate.write_text("old")
     monkeypatch.setattr(sta.runner, "collect_sta_signoff_items", lambda *_: [item])
     monkeypatch.setattr(sta.runner, "get_eda_instance", lambda *_: object())
     monkeypatch.setattr(sta.runner, "run_prepared_sta", lambda *_: False)
     assert sta.run_parallel_sta(workspace, step, None, 2) is False
-    assert not list(tmp_path.rglob("*.json"))
-    assert not list(tmp_path.glob("ecc-sta-*"))
+    assert not any(path.exists() for path in [*corners, aggregate])
+    assert step.data.dir is not None and not list(step.data.dir.glob("ecc-sta-*"))
 
 
 @pytest.mark.parametrize("workers", [1, 2])
@@ -336,6 +338,10 @@ def test_sta_isolates_results_from_startup_through_publication(
     assert root is not None
     stale = root / "report/REMOVED_125/RCworst"
     stale.mkdir(parents=True)
+    (stale / "qor_summary.rpt").write_text("old")
+    notes = root / "report/notes/review/README.md"
+    notes.parent.mkdir(parents=True)
+    notes.write_text("review")
     log = root / "log/sta-corner-0.log"
     results = [
         root / "feature/sta.db.json",
@@ -374,6 +380,7 @@ def test_sta_isolates_results_from_startup_through_publication(
             run()
     else:
         assert run() is (outcome == "success")
+    assert notes.read_text() == "review"
     assert log.read_text() == "current diagnostics"
     published = [corner, *results]
     assert [p for p in published if p.exists()] == (published if outcome == "success" else [])

@@ -20,7 +20,6 @@ from chipcompiler.data import (
     WorkspaceStep,
     is_finished_step_state,
 )
-from chipcompiler.data.checklist import CHECKLIST_FILENAME
 from chipcompiler.data.flow.ledger import reset_step_record
 from chipcompiler.data.flow.policy import is_skipped_record
 from chipcompiler.data.handshake import (
@@ -30,6 +29,7 @@ from chipcompiler.data.handshake import (
     load_response,
 )
 from chipcompiler.data.step import recorded_step_directory
+from chipcompiler.data.step.cleanup import discard_step_analysis_and_checklist
 from chipcompiler.engine.workspace.provenance import drop_inherited_steps
 from chipcompiler.utility.path import optional_path, path_is_within
 
@@ -430,19 +430,12 @@ def _reset_step_artifacts(step: WorkspaceStep, output_dir: Path) -> None:
     ):
         _reset_step_subflow(step)
 
-    analysis = directory / "analysis"
-    if not analysis.is_symlink():
-        for path in analysis.glob("*"):
-            if not path.is_symlink() and path.is_file():
-                path.unlink()
-    checklist = directory / CHECKLIST_FILENAME
-    if not checklist.is_symlink() and checklist.is_file():
-        checklist.unlink()
-
     if step.name == StepEnum.STA.value:
         from chipcompiler.tools.ecc.sta_artifacts import discard_sta_step_artifacts
 
         discard_sta_step_artifacts(step, clear_corner_logs=True)
+    else:
+        discard_step_analysis_and_checklist(step)
 
 
 def _reset_output_dir(output_dir: Path) -> None:

@@ -208,10 +208,12 @@ class TestRunFrom:
         step.subflow.steps = [{"name": "load data", "state": "Success", "runtime": "1s"}]
         subflow.write_text(json.dumps({"steps": step.subflow.steps}))
         stale = [root / "analysis/qor_metrics.json", root / "checklist.json"]
+        keep = [root / "analysis/notes.txt"]
         if name == "sta":
+            keep.append(root / "report/notes/review/README.md")
             stale.extend([root / "feature/sta.step.json", root / "log/sta-corner-1.log"])
             stale.append(root / "report/OLD_125/RCworst/qor_summary.rpt")
-        for path in stale:
+        for path in [*stale, *keep]:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
         stale.append(_write_output(flow, name))
@@ -219,6 +221,7 @@ class TestRunFrom:
 
         def run_step(current, **kwargs):
             assert not any(path.exists() for path in stale)
+            assert all(path.is_file() for path in keep)
             expected = {
                 "name": "load data",
                 "state": "Unstart",
