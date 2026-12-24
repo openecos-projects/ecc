@@ -1176,7 +1176,7 @@ def rebuild_home_checklist(
         workspace_dir,
         signoff_flow_steps(workspace_dir, workspace),
         lineage=lineage,
-        declared_spef=workspace.pdk.spef,
+        declared_spef=getattr(getattr(workspace, "pdk", None), "spef", None),
     )
     items.extend(freshness_checklist_items(freshness))
     items = reconcile_harden_gds_merge_items(workspace_dir, items)
