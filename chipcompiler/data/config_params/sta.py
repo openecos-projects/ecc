@@ -2,6 +2,18 @@ from .common import config_param
 
 SCHEMAS = (
     config_param(
+        "sta.input_pins",
+        "sta",
+        ("-input_pins",),
+        1,
+        applies="sta",
+        description=(
+            "Show intermediate input pins in text timing reports to separate net and cell "
+            "delays (1). Set to 0 to combine both delays on the output pin."
+        ),
+        range=(0, 1),
+    ),
+    config_param(
         "sta.max_parallel_corners",
         "sta",
         ("max_parallel_corners",),

@@ -3,6 +3,8 @@ from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from chipcompiler.cli import main as cli_main
 from chipcompiler.data.config_params.floorplan import pdn_defaults
 from chipcompiler.data.parameter import Parameters
@@ -180,8 +182,18 @@ def test_replay_cli_parameter_persists_without_invalidating_or_reordering_flow(
     }
 
 
-def test_workspace_sta_parallel_limit_replays_into_config(create_cli_project, monkeypatch):
+@pytest.mark.parametrize(
+    "parameter,key,setting,invalid",
+    [
+        ("sta.max_parallel_corners", "max_parallel_corners", 13, ("0", "-1", "2.5", "true")),
+        ("sta.input_pins", "-input_pins", 0, ("2", "-1", "0.5", "true")),
+    ],
+)
+def test_workspace_sta_setting_replays_into_config(
+    create_cli_project, monkeypatch, parameter, key, setting, invalid
+):
     from chipcompiler.data.workspace.config_overrides import apply_config_overrides
+    from chipcompiler.data.workspace.tool_configs import tool_config
 
     project_dir = create_cli_project()
     workspace_dir = Path(project_dir) / "baseline"
@@ -191,7 +203,9 @@ def test_workspace_sta_parallel_limit_replays_into_config(create_cli_project, mo
         {"name": "sta", "state": "Success", "runtime": "", "peak memory (mb)": 0}
     )
     config_path = workspace_dir / "sta.json"
-    config_path.write_text('{"max_parallel_corners": 1, "signoff": []}')
+    configs = Path(__file__).resolve().parents[3] / "chipcompiler/tools/ecc/configs"
+    initial = tool_config(configs, "sta_ecc.json", PDK(name="ics55", version="v2"))
+    config_path.write_text(json.dumps(initial))
     workspace.config["sta"] = config_path
     monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _, **_kwargs: workspace)
     monkeypatch.setattr(
@@ -204,8 +218,8 @@ def test_workspace_sta_parallel_limit_replays_into_config(create_cli_project, mo
             [
                 "param",
                 "set",
-                "sta.max_parallel_corners",
-                "13",
+                parameter,
+                str(setting),
                 "--workspace",
                 "baseline",
                 "--project",
@@ -215,17 +229,17 @@ def test_workspace_sta_parallel_limit_replays_into_config(create_cli_project, mo
         )
         == 0
     )
-    assert json.loads(config_path.read_text()) == {"max_parallel_corners": 13, "signoff": []}
+    assert json.loads(config_path.read_text()) == {**initial, key: setting}
     assert workspace.flow.data["steps"][-1]["state"] == "Unstart"
-    assert workspace.parameters.data["config_overrides"] == {"sta": {"max_parallel_corners": 13}}
+    assert workspace.parameters.data["config_overrides"] == {"sta": {key: setting}}
     before = workspace.parameters.path.read_bytes()
-    for value in ("0", "-1", "2.5", "true"):
+    for value in invalid:
         assert (
             cli_main.run(
                 [
                     "param",
                     "set",
-                    "sta.max_parallel_corners",
+                    parameter,
                     value,
                     "--workspace",
                     "baseline",
@@ -237,7 +251,7 @@ def test_workspace_sta_parallel_limit_replays_into_config(create_cli_project, mo
             == 1
         )
         assert workspace.parameters.path.read_bytes() == before
-        assert json.loads(config_path.read_text())["max_parallel_corners"] == 13
+        assert json.loads(config_path.read_text())[key] == setting
 
 
 def test_workspace_param_set_persists_and_invalidates_suffix(

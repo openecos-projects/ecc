@@ -9,6 +9,12 @@ This document consolidates **the tool configuration files actually used by each 
 
 ## 0. Configuration System Overview
 
+STA text reports show intermediate input pins by default (`sta.input_pins=1`).
+Each input row shows net delay and each output row shows cell delay.
+Run `ecc param set sta.input_pins 0 --workspace baseline` to combine both
+delays on the output row. Refreshing the configuration writes `-input_pins`
+to `sta_ecc.json`. This setting leaves arrival times and slack unchanged.
+
 `sta.max_parallel_corners` is a positive integer (default 1). Its effective maximum
 is the number of process/RC corner combinations in the generated STA JSON's
 `signoff` list (13 combinations by default for `ics55-v2`, 5 for `ics55-v1`).
