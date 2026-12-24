@@ -5,6 +5,7 @@ import os
 import shutil
 import tempfile
 from pathlib import Path
+from typing import IO
 
 from chipcompiler.project.config.model import _resolve_path
 from chipcompiler.utility.filelist import (
@@ -76,15 +77,21 @@ def materialize_rtl_filelist(cfg) -> MaterializedFilelist:
 
 def render_rtl_filelist(cfg, filelist_path: Path, handle: io.TextIOBase) -> MaterializedFilelist:
     """Render the source declarations to a stream and map them to frozen destinations."""
-    project_root = Path(os.path.realpath(cfg.project_dir))
+    return render_sources(cfg.project_dir, cfg.design_rtl, filelist_path, handle)
+
+
+def render_sources(
+    project_dir: str, entries: list[str], filelist_path: Path, handle: io.TextIOBase | IO[str]
+) -> MaterializedFilelist:
+    project_root = Path(os.path.realpath(project_dir))
     source_dests: dict[str, str] = {}
     incdir_dests: dict[str, str] = {}
     claimed_source_dests: dict[str, tuple[int, int]] = {}
     claimed_incdir_dests: dict[str, tuple[int, int]] = {}
 
-    for entry in cfg.design_rtl:
-        resolved_input = _resolve_path(cfg.project_dir, entry)
-        resolved_entry = resolve_entry_path(resolved_input, cfg.project_dir)
+    for entry in entries:
+        resolved_input = _resolve_path(project_dir, entry)
+        resolved_entry = resolve_entry_path(resolved_input, project_dir)
         if os.path.splitext(resolved_entry)[1].lower() in FILELIST_SUFFIXES:
             nested_dir = filelist_base_dir(resolved_entry)
             nested_root = Path(nested_dir)
@@ -149,13 +156,11 @@ def render_rtl_filelist(cfg, filelist_path: Path, handle: io.TextIOBase) -> Mate
                     handle.write(stripped + "\n")
         else:
             expanded_entry = os.path.expanduser(os.path.expandvars(entry))
-            real_src = Path(resolve_real_path(resolved_input, cfg.project_dir))
-            inner_rel = _contained_in_tree_rel(
-                expanded_entry, cfg.project_dir, project_root, real_src
-            )
+            real_src = Path(resolve_real_path(resolved_input, project_dir))
+            inner_rel = _contained_in_tree_rel(expanded_entry, project_dir, project_root, real_src)
             out_path = resolved_entry
             if inner_rel is not None and real_src.is_file():
-                out_path = os.path.join(cfg.project_dir, inner_rel)
+                out_path = os.path.join(project_dir, inner_rel)
                 _register_dest(out_path, inner_rel, real_src, source_dests, claimed_source_dests)
             handle.write(format_filelist_path(out_path) + "\n")
     return MaterializedFilelist(

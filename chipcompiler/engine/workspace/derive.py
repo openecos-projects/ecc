@@ -217,7 +217,12 @@ def publish_copied_workspace(
                 raise WorkspaceLifecycleError(
                     "workspace_invalid", f"Workspace cannot be opened: {source}"
                 )
-            prepare_workspace(workspace, plan, prior_provenance)
+            from chipcompiler.utility.log import close_workspace_logger
+
+            try:
+                prepare_workspace(workspace, plan, prior_provenance)
+            finally:
+                close_workspace_logger(workspace.design.name, staging)
 
             snapshot = create_engineering_snapshot(
                 workspace, workspace_id=target_workspace_id or None, cause=cause
@@ -253,6 +258,7 @@ def publish_copied_workspace(
                         )
                     yield derived
                 except BaseException:
+                    close_workspace_logger(workspace.design.name, target)
                     remove_workspace_copy(target)
                     raise
 
@@ -313,6 +319,15 @@ def derive_workspace(
     def prepare_workspace(
         workspace: Any, plan: DerivePlan, prior_provenance: dict[str, Any] | None
     ) -> None:
+        from chipcompiler.data.parameter import save_parameter
+        from chipcompiler.data.workspace.inputs import bind_frozen_filelist
+
+        previous = workspace.parameters.data.get("file_list")
+        bind_frozen_filelist(workspace)
+        if workspace.parameters.data.get("file_list") != previous and not save_parameter(
+            workspace.parameters
+        ):
+            raise OSError("Cannot persist frozen RTL filelist")
         _prepare_derived_flow(
             workspace,
             plan,

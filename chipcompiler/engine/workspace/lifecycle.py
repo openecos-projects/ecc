@@ -43,6 +43,7 @@ from chipcompiler.engine.workspace.spec import spec_flow_steps, validate_workspa
 from chipcompiler.params import carried_parameters, invalid_carried_parameters
 from chipcompiler.utility.filelist import MaterializedFilelist
 from chipcompiler.storage.workspace import create_workspace, load_workspace
+from chipcompiler.utility.log import close_workspace_logger
 
 PENDING_REFRESH_SNAPSHOT = "engineering-snapshot.refresh-pending.json"
 
@@ -214,22 +215,26 @@ def _create_workspace_from_spec(
 
     generated_filelist: str | None = None
     generated_pdk_config: str | None = None
-    if filelist_plan is not None:
-        input_paths["filelist"] = str(filelist_plan.path)
-    elif len(rtl_paths) > 1:
-        with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", suffix=".f", delete=False
-        ) as handle:
-            handle.write("\n".join(rtl_paths) + "\n")
-            generated_filelist = handle.name
-    if isinstance(pdk, PDK):
-        with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", suffix=".json", delete=False
-        ) as handle:
-            json.dump(_pdk_config(pdk), handle)
-            generated_pdk_config = handle.name
-
     try:
+        if filelist_plan is not None:
+            input_paths["filelist"] = str(filelist_plan.path)
+        elif len(rtl_paths) > 1:
+            from chipcompiler.project.inputs.filelist import render_sources
+
+            with tempfile.NamedTemporaryFile(
+                "w", encoding="utf-8", suffix=".f", delete=False
+            ) as handle:
+                generated_filelist = handle.name
+                filelist_plan = render_sources(
+                    str(target.parent), rtl_paths, Path(handle.name), handle.file
+                )
+        if isinstance(pdk, PDK):
+            with tempfile.NamedTemporaryFile(
+                "w", encoding="utf-8", suffix=".json", delete=False
+            ) as handle:
+                json.dump(_pdk_config(pdk), handle)
+                generated_pdk_config = handle.name
+
         workspace = create_workspace(
             directory=target,
             origin_def=input_paths.get("def", ""),
@@ -263,7 +268,13 @@ def _create_workspace_from_spec(
                 "Carried Workspace parameters name steps outside the new flow",
                 {"issues": step_errors},
             )
+        from chipcompiler.data.workspace.inputs import bind_frozen_filelist
+
         workspace.parameters.data["_input_mode"] = resolved["inputMode"]
+        if source := input_paths.get("filelist") or generated_filelist:
+            if workspace.design.input_filelist is None:
+                raise FileNotFoundError(f"Missing frozen RTL filelist for {source}")
+            bind_frozen_filelist(workspace)
         from chipcompiler.data.parameter import save_parameter
 
         if not save_parameter(workspace.parameters):
@@ -282,8 +293,10 @@ def _create_workspace_from_spec(
                 snapshot["workspaceId"],
                 snapshot["workspaceRevision"],
             )
+        close_workspace_logger(workspace.design.name, target)
         return workspace
     except Exception:
+        close_workspace_logger(resolved["design"]["name"], target)
         shutil.rmtree(target, ignore_errors=True)
         raise
     finally:
@@ -464,6 +477,7 @@ def _update_workspace_from_spec(
         )
         relocate_staged_workspace_metadata(staging, target)
         # Only publish the snapshot once the whole staging tree is ready to exchange.
+        close_workspace_logger(current.design.name, target)
         pending_snapshot.replace(staging / "home" / SNAPSHOT_FILENAME)
         exchange_directories(target, staging)
         try:

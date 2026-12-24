@@ -26,7 +26,7 @@ def report_mocks(monkeypatch):
         design="gcd",
         overall_score=72.5,
         scalar_summary=NS(score=72.5, status="GREEN", profile="balanced", weights={}),
-        feasibility=NS(status="PASS", gates=[]),
+        feasibility=NS(status="PASS", verdict="PASS", closure_gap=None, gates=[]),
         dimension_scores=[
             NS(key="timing", value=80.0, state="PASS", features=[NS(), NS()]),
         ],

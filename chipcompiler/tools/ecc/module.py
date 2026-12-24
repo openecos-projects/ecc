@@ -563,9 +563,13 @@ class ECCToolsModule(NativeSteps):
         if clock_tree_graph is not None:
             kwargs["clock_tree_graph"] = clock_tree_graph
         saved = save(**kwargs)
-        if saved and direct and thumbnail_path:
-            # Like the native exporter, keep a successful snapshot even without a preview.
-            self.thumbnail_save(thumbnail_path)
+        if saved and thumbnail_path:
+            if direct:
+                # Like the native exporter, keep a successful snapshot even without a preview.
+                self.thumbnail_save(thumbnail_path)
+            from .thumbnail import save_placement_preview
+
+            save_placement_preview(Path(output_dir), Path(thumbnail_path))
         return saved
 
     def initialize_geometry_session(self):

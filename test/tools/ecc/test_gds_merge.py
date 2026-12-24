@@ -219,3 +219,49 @@ def test_merge_strips_abstract_lef_obs_and_pin_shapes_preserving_chipblk(tmp_pat
     unmatched_cell = merged.cell("Master_UNMATCHED")
     assert unmatched_cell.shapes(merged.find_layer(*BOUNDARY)).size() == 1
     assert unmatched_cell.shapes(merged.find_layer(*METAL1)).size() == 1
+
+
+@pytest.mark.parametrize("name", ["filler", "harden"])
+def test_partial_merge_names_masters_and_counts_instances(tmp_path, name):
+    import json
+
+    from chipcompiler.analysis.qor import build_qor_analysis
+    from chipcompiler.data.step import StepDirectories
+    from chipcompiler.tools.ecc.builder import build_step, build_step_space
+    from chipcompiler.tools.ecc.signoff.artifacts import _step_artifact_items
+
+    lib = tmp_path / "lib.gds"
+    _write_library(lib, ["INV"])
+    workspace = Workspace(directory=tmp_path, pdk=PDK(gds=[lib]), design=OriginDesign(name="chip"))
+    directory = StepDirectories.from_records(tmp_path, []).path(name)
+    workspace.flow.data["steps"] = [
+        {
+            "name": name,
+            "directory": directory.name,
+            "state": "Success",
+            "tool": "ecc",
+            "category": "pnr",
+        }
+    ]
+    step = build_step(workspace, name, None, None, step_directory=directory)
+    build_step_space(step)
+    assert step.output.gds
+    _write_abstract_design(step.output.gds, ["INV", "SRAM"])
+    layout = db.Layout()
+    layout.read(str(step.output.gds))
+    layout.top_cell().insert(
+        db.CellInstArray(layout.cell("Master_SRAM").cell_index(), db.Trans(200, 0))
+    )
+    layout.write(str(step.output.gds))
+    assert merge_pdk_cell_layouts(workspace, step)
+    items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
+    check = items["quality.gds.macro_complete"]
+    assert "SRAM (2 instances)" in check["summary"]
+    assert check["blocked"] == (name == "harden")
+    report = build_qor_analysis(workspace).to_dict()
+    assert report["feasibility"]["verdict"] == "PHYSICAL_FAIL"
+    diagnoses = {item["diagnosis_id"]: item for item in report["diagnoses"]}
+    assert "SRAM" in diagnoses["diag.signoff.missing_macro_gds"]["interpretation"]
+    assert json.loads(step.output.gds.with_suffix(".merge.json").read_text())[
+        "unmerged_abstract_masters"
+    ] == [{"master": "SRAM", "instance_count": 2}]

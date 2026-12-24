@@ -84,9 +84,9 @@ class FeasibilityGate:
 
 @dataclasses.dataclass(frozen=True)
 class Feasibility:
-    status: str  # PASS | PHYSICAL_FAIL | NOT_VERIFIED | UNKNOWN
+    status: str  # Legacy scoring status. Use verdict for signoff and reporting.
     gates: list
-    verdict: str = ""  # PASS | TIMING_FAIL | PHYSICAL_FAIL | NOT_VERIFIED | UNKNOWN
+    verdict: str = ""  # PASS | TIMING_FAIL | PHYSICAL_FAIL | INCOMPLETE
     failure_domain: str = (
         "none"  # none | timing_only | physical_only | physical_and_timing | artifacts_only
     )
@@ -184,7 +184,7 @@ class PowerObservation:
 
 @dataclasses.dataclass(frozen=True)
 class CriticalPathAnatomy:
-    """Anatomy of the worst signoff setup path across corners."""
+    """Worst setup or failing hold path. Delay shares are percentages (0–100)."""
 
     analysis_type: str  # setup | hold
     worst_corner: str | None

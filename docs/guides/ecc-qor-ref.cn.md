@@ -47,7 +47,7 @@ ecc report qor -o /tmp/qor.txt        # 自定义输出路径
 
 ### 1.2 阅读报告
 
-先看 `feasibility.status`，确认能否给出最终分数。再查看已评估维度中的最低分及其特征来源（§3），结合诊断选择要验证的干预措施（§7）。§4.4 给出了 balanced 档案的计算示例。
+先看 `feasibility.verdict` 和 `closure_gap`。CLI 的 `gate_status` 输出 `PASS`、`TIMING_FAIL`、`PHYSICAL_FAIL` 或 `INCOMPLETE`。旧字段 `feasibility.status` 保留用于评分兼容。使用 `-o comparison.md` 可导出 Markdown 判定和收敛差距表。再查看已评估维度中的最低分及其特征来源（§3），结合诊断选择要验证的干预措施（§7）。§4.4 给出了 balanced 档案的计算示例。
 
 ## 2. 三层语义：质量、可行性、证据
 
@@ -426,9 +426,9 @@ Engineering Snapshot v7 的 artifact index 为每个分析文件携带 `required
 ### 11.1 分诊与证据
 
 - 阻断门禁失败时，`feasibility.status` 仍为 `PHYSICAL_FAIL`，最终分数为 0。仅时序失败时 `feasibility.verdict` 为 `TIMING_FAIL`。`failure_domain` 取 `none`、`timing_only`、`physical_only`、`physical_and_timing` 或 `artifacts_only`。`closure_gap` 汇总待修复的违例。有可评估维度时，`quality_potential_summary` 展示被阻断时的质量潜力。进度分 `interim_summary` 与等级上限见 §4。
-- `default` 和 `ics55_9t` 使用 §3 的 ICS55 9T 阈值。鲁棒性评分排除合成 EMIR（`ics55_synthetic.tech`）。`qor_agent_priors_path` 或 `ECC_AGENT_PRIORS_PATH` 指定的相对路径以工作区为基准。仅指纹匹配为 `exact` 或 `compatible` 时启用外部先验，来源见 `priors_source`。
+- `default` 和 `ics55_9t` 使用 §3 的 ICS55 9T 阈值。合成或探索性 EMIR、供电功率覆盖率低于 95% 时，IR 仅供参考，鲁棒性评分对其余有效项重新归一化。`qor_agent_priors_path` 或 `ECC_AGENT_PRIORS_PATH` 指定的相对路径以工作区为基准。仅指纹匹配为 `exact` 或 `compatible` 时启用外部先验，来源见 `priors_source`。
 - 预算和基线都缺失时功耗为 UNKNOWN。数据足够时，`power.normalized_uw_per_mhz_kgate` 将总功耗（µW）除以目标频率（MHz）和以千为单位的综合单元数。`power.advisory_band` 仅供参考。
-- `critical_path_anatomy` 剖析关键路径，`stage_trajectory` 记录各阶段变化。布线前的 `WATCH` 仅提示风险，`pre_route_early_warning.automatic_stop` 为 `false`。历史 `PRUNE` 也不授权自动终止。一旦布线成功或已有布线后证据，`pre_route_early_warning` 返回 `triggered=false`、严重度 `NONE` 和空原因列表。将 setup 失败归因于拥塞前，先核对实际布线违规、分层溢出、线长膨胀和 DRC/LVS。
+- `critical_path_anatomy` 默认剖析最差 Setup 路径，仅 Hold 失败时切换至最差 Hold 路径。单元和网络延迟占比均以 0–100 百分数表示。`stage_trajectory` 记录各阶段变化。布线前的 `WATCH` 仅提示风险，`pre_route_early_warning.automatic_stop` 为 `false`。历史 `PRUNE` 也不授权自动终止。一旦布线成功或已有布线后证据，`pre_route_early_warning` 返回 `triggered=false`、严重度 `NONE` 和空原因列表。将 setup 失败归因于拥塞前，先核对实际布线违规、分层溢出、线长膨胀和 DRC/LVS。
 
 ### 11.2 优先级、处方与对比
 

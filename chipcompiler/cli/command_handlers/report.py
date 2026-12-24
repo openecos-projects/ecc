@@ -158,11 +158,19 @@ def qor(command_input, ctx: CommandContext) -> CommandResult:
                 ]
             )
 
+    if command_input.output_path and str(command_input.output_path).lower().endswith(
+        (".md", ".markdown")
+    ):
+        from chipcompiler.analysis.qor.renderer import render_markdown
+
+        content = render_markdown(report, content, delta_obj)
+
     extra = {
         "design": report.design,
         "overall_score": report.overall_score,
         "qor_status": report.scalar_summary.status,
-        "gate_status": report.feasibility.status,
+        "gate_status": report.feasibility.verdict,
+        "closure_gap": report.feasibility.closure_gap,
         "dimensions": [
             {
                 "dimension": dimension.key,
@@ -176,6 +184,8 @@ def qor(command_input, ctx: CommandContext) -> CommandResult:
     }
     if delta_obj is not None:
         extra["compare_verdict"] = delta_obj.verdict
+        extra["baseline_gate_status"] = delta_obj.verdict_before
+        extra["baseline_closure_gap"] = delta_obj.closure_gap_before
     if command_input.output.json:
         to_dict = getattr(report, "to_dict", None)
         if not callable(to_dict):

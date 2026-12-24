@@ -151,6 +151,9 @@ def test_abstract_gds_is_advisory_and_successful_merge_clears_it(
     assert items["artifact.harden.gds"]["state"] == "pass"
     item = items["quality.harden.gds_merge"]
     assert (item["state"], item["blocked"], item["summary"]) == ("warning", False, advisory)
+    if missing:
+        complete = items["quality.gds.macro_complete"]
+        assert complete["blocked"] and all(name in complete["summary"] for name in missing)
 
     workspace.pdk.gds = [library]
     merge.return_value = gds_merge.GdsMergeResult(merged=["INV", "PAD", "NAND"])
@@ -457,3 +460,32 @@ def test_harden_fallback_freezes_full_scene_as_both_input_and_output(
     manifest = json.loads((attempt / "manifest.json").read_text())
     final = json.loads((attempt / manifest["frames"][-1]["path"]).read_text())
     assert final["touched"] == []
+
+
+@pytest.mark.parametrize(
+    ("mode", "kind"), [("io_cell", "chip_top_padring"), ("io_pin", "hierarchical_macro")]
+)
+def test_harden_delivery_kind(model_export, mode, kind):
+    from chipcompiler.tools.ecc.metrics import build_metrics_harden
+
+    workspace, step, _, _ = model_export
+    floorplan = workspace.directory / "config/floorplan_ecc.json"
+    floorplan.write_text(json.dumps({"io_placer": {"mode": mode}}))
+    workspace.config["floorplan"] = floorplan
+    step.output.lef.write_text("MACRO top\n PIN CLK\n DIRECTION INPUT ;\n END CLK\nEND top\n")
+    assert build_metrics_harden(workspace, step) is not None
+    assert json.loads(step.feature.step.read_text())["harden"]["delivery_kind"] == kind
+    items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
+    assert kind in items["quality.harden.delivery_kind"]["summary"]
+    if mode == "io_cell":
+        assert "reference only" in items["artifact.harden.lef"]["title"]
+        assert items["quality.harden.delivery_kind"]["state"] == "pass"
+    else:
+        assert items["quality.harden.delivery_kind"]["blocked"]
+        assert "CLK" in items["quality.harden.delivery_kind"]["summary"]
+        step.output.lef.write_text(
+            "MACRO top\n PIN CLK\n PORT\n LAYER M1 ;\n RECT 0 0 1 1 ;\n END\n END CLK\n"
+            " PIN VDD\n USE POWER ;\n END VDD\nEND top\n"
+        )
+        items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
+        assert items["quality.harden.delivery_kind"]["state"] == "pass"

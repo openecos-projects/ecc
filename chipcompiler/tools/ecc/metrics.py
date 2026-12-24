@@ -1,6 +1,7 @@
 from chipcompiler.analysis.qor.evidence import feature_data, local_feature
 from chipcompiler.analysis.qor.physical import lvs_count, route_values, wire_scale
 from chipcompiler.analysis.qor.power import read_power_step_summary_json
+from chipcompiler.data.artifacts.lef import delivery_kind
 from chipcompiler.data.artifacts.power import power_step_path
 from chipcompiler.data.artifacts.spef import (
     _SPEF_RESISTANCE_UNIT_TO_OHM as _SPEF_RESISTANCE_UNIT_TO_OHM,
@@ -60,6 +61,7 @@ from chipcompiler.tools.ecc.measurements.timing import (
     STA_TIMING_ISSUES_MAX_COUNT,
     _save_sta_timing_issues,
 )
+from chipcompiler.tools.ecc.measurements.warnings import power_warnings
 from chipcompiler.tools.ecc.phase_metrics import readable_views
 from chipcompiler.tools.ecc.qor_gates import (
     build_step_quality_gates as _quality_gates,
@@ -242,6 +244,9 @@ def build_metrics_power(workspace: Workspace, step: EccStep) -> StepMetrics | No
         return None
     summary = read_power_step_summary_json(path)
     if summary is None:
+        return None
+    warnings = power_warnings(step)
+    if warnings["count"] and not save_step_feature_facts(step, "modeling_warnings", warnings):
         return None
     metrics = {
         "Power internal [uW]": summary.internal_uw,
@@ -478,6 +483,7 @@ def build_metrics_harden(workspace: Workspace, step: EccStep) -> StepMetrics | N
         step,
         "harden",
         {
+            "delivery_kind": delivery_kind(workspace.config.get("floorplan")),
             "artifacts": artifact_checks,
             "readable": readable_views(step),
             "artifact_missing_count": metrics["harden_artifact_missing_count"],

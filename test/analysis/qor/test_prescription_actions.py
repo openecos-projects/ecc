@@ -4,6 +4,8 @@ import shlex
 from dataclasses import replace
 from types import SimpleNamespace
 
+import pytest
+
 from chipcompiler.analysis.qor.diagnosis import build_diagnoses
 from chipcompiler.analysis.qor.dimensions import evaluate_dimensions
 from chipcompiler.analysis.qor.feasibility import evaluate_feasibility
@@ -28,8 +30,7 @@ def test_routed_density_is_not_a_prune_or_an_io_repair():
     args = evaluate_feasibility(inputs), evaluate_dimensions(bundle, inputs), bundle, inputs
     proposals = {item.root_cause_code: item for item in build_prescriptions(*args)}
     assert "physical.congestion_cliff" not in proposals
-    io = proposals["setup.io_constraints"]
-    assert io.rerun_from_step is None and not io.param_patch and not io.cli_command
+    assert all(item.param_patch for item in proposals.values())
     diagnosis = next(
         d for d in build_diagnoses(*args) if d.root_cause_code == "setup.io_constraints"
     )
@@ -70,3 +71,79 @@ def test_drv_priority_follows_gate_policy():
             assert any(
                 code and code.startswith("setup.") and p == 4 for code, p in priorities.items()
             )
+
+
+def _proposals(inputs):
+    bundle = compute_features(inputs)
+    return build_prescriptions(
+        evaluate_feasibility(inputs), evaluate_dimensions(bundle, inputs), bundle, inputs
+    )
+
+
+@pytest.mark.parametrize("profile", ["timing_critical", "low_power"])
+def test_low_power_relaxes_only_tight_fanout_and_drops_applied_strategy(profile):
+    metrics = gcd_metrics()
+    metrics["sta_setup_wns"].value = 1.62
+    for fanout in (None, 12, 16, 32):
+        inputs = make_inputs(
+            metrics,
+            tclk_ns=10,
+            lvt_active=True,
+            profile=profile,
+            current_cts_max_fanout=fanout,
+            current_params={"synthesis.strategy": "AREA 2"},
+        )
+        assert [p.param_patch for p in _proposals(inputs)] == (
+            [{"cts.max_fanout": 16}] if fanout == 12 else []
+        )
+
+
+def test_congestion_priority_and_fixed_die(tmp_path):
+    from chipcompiler.analysis.qor.context import extract_knobs_and_vt
+
+    metrics = gcd_metrics()
+    metrics["sta_setup_wns"].value = -1
+    metrics["drc_count"].value = 20
+    metrics["effective_std_cell_utilization"] = make_metric("effective_std_cell_utilization", 0.9)
+    inputs = make_inputs(metrics, tclk_ns=10, current_core_util_param=0.5)
+    inputs.flow_states["pre_floorplan"] = "Success"
+    inputs.fixed_outline = False
+    # Density and a DRC count alone cannot establish routed overflow.
+    assert all(not p.param_patch for p in _proposals(inputs))
+    metrics["route_la_total_overflow"] = make_metric("route_la_total_overflow", 3, step="routing")
+    inputs.verified_congestion_counts = True
+    (proposal,) = [p for p in _proposals(inputs) if p.param_patch]
+    assert proposal.root_cause_code == "physical.congestion_cliff"
+    assert proposal.param_patch == {"floorplan.core_util": 0.45}
+    assert not proposal.escalation
+
+    params = {
+        "core": {"utilitization": 0.5},
+        "step_params": {"placement": {"place.routability_opt_flag": 1}},
+        "config_overrides": {
+            "floorplan": {
+                "die_builder": {
+                    "mode": "die_size",
+                    "die_size": {"width_micron": 820, "height_micron": 820},
+                }
+            }
+        },
+    }
+    inputs.current_params, _ = extract_knobs_and_vt(tmp_path, params)
+    assert inputs.current_params["floorplan.die_builder.die_size.width_micron"] == 820
+    assert inputs.current_params["placement:place.routability_opt_flag"] == 1
+    proposals = _proposals(inputs)
+    assert all(not p.param_patch and not p.cli_command for p in proposals)
+    proposal = next(p for p in proposals if p.root_cause_code == "physical.congestion_cliff")
+    assert any("macro.placements" in line for line in proposal.guardrails)
+    assert "core_util" not in proposal.cli_command
+
+    bundle = compute_features(inputs)
+    diagnoses = build_diagnoses(
+        evaluate_feasibility(inputs), evaluate_dimensions(bundle, inputs), bundle, inputs
+    )
+    assert diagnoses
+    for diagnosis in diagnoses:
+        for item in diagnosis.interventions:
+            assert not item.param_patch
+            assert item.rerun_from_step != "pre_floorplan"

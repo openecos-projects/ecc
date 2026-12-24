@@ -192,6 +192,22 @@ class TestPriorsCalibrationEmirAndCongestion:
         assert dim_syn.value == pytest.approx(qr_no_emir)
         ir_feat = next(f for f in dim_syn.features if f.feature_id == "F_EMIR_IR_DROP_PCT")
         assert ir_feat.value == pytest.approx(0.0001)
+        for exploratory, coverage in ((True, 100), (False, 72.73), (False, 95)):
+            write_json(
+                emir_dir / "feature" / "emir.step.json",
+                {
+                    "emir": {
+                        "exploratory": exploratory,
+                        "supply_coverage": {"coverage_percent": coverage},
+                    }
+                },
+            )
+            base.emir = read_emir_facts(root, dirs, {"emir": "Success"})
+            score = evaluate_dimensions(compute_features(base), base)["robustness"].value
+            if coverage == 95:
+                assert score is not None and qr_no_emir is not None and score > qr_no_emir
+            else:
+                assert score == pytest.approx(qr_no_emir)
 
     def test_clean_post_route_without_la_does_not_trigger_false_place_congestion(self):
         inputs = make_inputs(
@@ -329,6 +345,23 @@ class TestTrajectoryAnatomyAndEarlyWarning:
         assert a_logic.logic_levels == 12
         assert a_logic.buffer_count == 4
         assert a_logic.is_io_path is False
+
+        assert (a_logic.cell_delay_pct, a_logic.net_delay_pct) == (87.5, 12.5)
+        payload = json.loads(tp_path.read_text())
+        setup = payload["paths"][0]
+        hold = dict(setup, analysis_type="hold", check_type="hold", slack_ns=-0.023, path_id="h")
+        for slack, expected in ((-0.01, "setup"), (0.402, "hold"), (0.0, "hold")):
+            setup["slack_ns"] = slack
+            payload["paths"] = [hold, setup, dict(hold, slack_ns=-0.01, path_id="h2")]
+            write_json(tp_path, payload)
+            path = extract_critical_path_anatomy(None, dirs, {"sta": "Success"})
+            assert path and path.analysis_type == expected
+            assert path.slack_ns == (slack if expected == "setup" else -0.023)
+
+        payload["paths"] = [hold]
+        write_json(tp_path, payload)
+        path = extract_critical_path_anatomy(None, dirs, {"sta": "Success"})
+        assert path and path.analysis_type == "hold" and path.path_id == "h"
 
         # 2. interconnect_dominated
         write_json(

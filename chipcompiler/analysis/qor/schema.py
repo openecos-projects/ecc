@@ -13,7 +13,14 @@ from chipcompiler.analysis.qor.models import SCHEMA_VERSION, SUPPORTED_SCORING_E
 from chipcompiler.utility.json import JsonObject
 
 FEASIBILITY_STATUSES = ("PASS", "PHYSICAL_FAIL", "NOT_VERIFIED", "UNKNOWN")
-FEASIBILITY_VERDICTS = ("PASS", "TIMING_FAIL", "PHYSICAL_FAIL", "NOT_VERIFIED", "UNKNOWN")
+FEASIBILITY_VERDICTS = (
+    "PASS",
+    "TIMING_FAIL",
+    "PHYSICAL_FAIL",
+    "INCOMPLETE",
+    "NOT_VERIFIED",
+    "UNKNOWN",
+)
 FAILURE_DOMAINS = (
     "none",
     "timing_only",
@@ -65,6 +72,8 @@ SCHEMA = {
         "feasibility": {
             "required": ["status", "gates"],
             "status_enum": FEASIBILITY_STATUSES,
+            "status_description": "Legacy scoring status. Use verdict and closure_gap for signoff.",
+            "verdict_enum": FEASIBILITY_VERDICTS,
         },
         "evidence": {
             "required": ["index", "state", "integrity", "coverage", "consistency"],
@@ -443,7 +452,7 @@ def validate_report(report: dict) -> list:
                 )
             for field in ("cell_delay_pct", "net_delay_pct"):
                 require(
-                    finite_number(anatomy.get(field), low=0, high=1),
+                    finite_number(anatomy.get(field), low=0, high=100),
                     f"critical_path_anatomy.{field} out of range",
                 )
             require(

@@ -51,8 +51,8 @@ def _classify_path_bottleneck(
     capture_clk_ns: float,
     first_stage_arrival_ns: float | None,
     total_data_delay_ns: float,
-    cell_delay_pct: float,
-    net_delay_pct: float,
+    cell_ratio: float,
+    net_ratio: float,
     logic_levels: int,
     tclk_ns: float | None,
 ) -> str:
@@ -80,9 +80,9 @@ def _classify_path_bottleneck(
         if ext_heavy:
             return "io_constrained"
 
-    if cell_delay_pct >= 0.65 and logic_levels >= 10:
+    if cell_ratio >= 0.65 and logic_levels >= 10:
         return "logic_dominated"
-    if net_delay_pct >= 0.40:
+    if net_ratio >= 0.40:
         return "interconnect_dominated"
     return "balanced"
 
@@ -94,7 +94,7 @@ def extract_critical_path_anatomy(
     *,
     tclk_ns: float | None = None,
 ) -> CriticalPathAnatomy | None:
-    """Extract worst-setup critical path anatomy from persisted STA timing paths."""
+    """Extract worst setup or isolated failing hold path anatomy from persisted STA timing paths."""
     if flow_states.get(StepEnum.STA.value) != StateEnum.Success.value:
         return None
     feature_root = directories.path(StepEnum.STA.value) / "feature"
@@ -108,9 +108,7 @@ def extract_critical_path_anatomy(
             for path in sorted(feature_root.glob("*/*/timing_paths.json"))
         ]
 
-    worst_corner: str | None = None
-    worst_path: dict | None = None
-    worst_slack: float | None = None
+    worst: dict[str, tuple[float, str, dict]] = {}
 
     for corner, path in candidates:
         if not path_is_within(path, directories.root):
@@ -119,18 +117,18 @@ def extract_critical_path_anatomy(
         if parsed is None:
             continue
         for timing_path in parsed.paths:
-            if timing_path.get("analysis_type") != "setup":
-                continue
+            kind = timing_path["analysis_type"]
             slack = finite_number(timing_path.get("slack_ns"))
-            if slack is None:
-                continue
-            if worst_slack is None or slack < worst_slack:
-                worst_slack = float(slack)
-                worst_corner = parsed.corner
-                worst_path = timing_path
+            if slack is not None and (kind not in worst or slack < worst[kind][0]):
+                worst[kind] = float(slack), parsed.corner, timing_path
 
-    if worst_path is None or worst_corner is None or worst_slack is None:
+    selected = worst.get("setup")
+    hold = worst.get("hold")
+    if hold and hold[0] < 0 and (selected is None or selected[0] >= 0):
+        selected = hold
+    if selected is None:
         return None
+    worst_slack, worst_corner, worst_path = selected
 
     stages = worst_path.get("stages") or []
     cell_stages = [stage for stage in stages if stage.get("kind") == "cell_arc"]
@@ -149,8 +147,8 @@ def extract_critical_path_anatomy(
         if (val := finite_number(stage.get("incremental_delay_ns"))) is not None
     )
     total_data_delay_ns = cell_delay_ns + net_delay_ns
-    cell_delay_pct = cell_delay_ns / total_data_delay_ns if total_data_delay_ns > 0 else 0.0
-    net_delay_pct = net_delay_ns / total_data_delay_ns if total_data_delay_ns > 0 else 0.0
+    cell_ratio = cell_delay_ns / total_data_delay_ns if total_data_delay_ns > 0 else 0.0
+    net_ratio = net_delay_ns / total_data_delay_ns if total_data_delay_ns > 0 else 0.0
 
     start_point = str(worst_path.get("start_point") or "")
     end_point = str(worst_path.get("end_point") or "")
@@ -174,14 +172,14 @@ def extract_critical_path_anatomy(
         capture_clk_ns=float(capture_clk) if capture_clk is not None else 0.0,
         first_stage_arrival_ns=float(first_stage_arr) if first_stage_arr is not None else None,
         total_data_delay_ns=total_data_delay_ns,
-        cell_delay_pct=cell_delay_pct,
-        net_delay_pct=net_delay_pct,
+        cell_ratio=cell_ratio,
+        net_ratio=net_ratio,
         logic_levels=logic_levels,
         tclk_ns=tclk_ns,
     )
 
     return CriticalPathAnatomy(
-        analysis_type="setup",
+        analysis_type=worst_path["analysis_type"],
         worst_corner=worst_corner,
         path_id=str(worst_path.get("path_id") or ""),
         path_group=str(worst_path.get("path_group") or ""),
@@ -195,8 +193,8 @@ def extract_critical_path_anatomy(
         cell_delay_ns=cell_delay_ns,
         net_delay_ns=net_delay_ns,
         total_data_delay_ns=total_data_delay_ns,
-        cell_delay_pct=cell_delay_pct,
-        net_delay_pct=net_delay_pct,
+        cell_delay_pct=round(clamp01(cell_ratio) * 100.0, 4),
+        net_delay_pct=round(clamp01(net_ratio) * 100.0, 4),
         is_io_path=is_io_path,
         bottleneck_class=bottleneck_class,
     )

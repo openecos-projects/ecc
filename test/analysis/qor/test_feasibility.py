@@ -166,7 +166,7 @@ class TestDrvAdvisoryEndToEnd:
 
         assert feasibility.status == "NOT_VERIFIED"
         line = _feasibility_line(feasibility)
-        assert line.startswith("NOT_VERIFIED")
+        assert line.startswith("INCOMPLETE")
         assert "GATE_DRC(not_verified)" in line
 
 

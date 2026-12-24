@@ -13,6 +13,7 @@ WIDTH = 78
 _FEASIBILITY_RANK = {
     "PHYSICAL_FAIL": 0,
     "TIMING_FAIL": 1,
+    "INCOMPLETE": 2,
     "UNKNOWN": 2,
     "NOT_VERIFIED": 2,
     "PASS": 3,
@@ -32,6 +33,8 @@ class QorDelta:
     feasibility_after: str
     verdict_before: str
     verdict_after: str
+    closure_gap_before: str | None
+    closure_gap_after: str | None
     score_before: float | None
     score_after: float | None
     score_delta: float | None
@@ -278,8 +281,10 @@ def compare_qor_analyses(
         current_design=current.design,
         baseline_design=baseline.design,
         verdict=verdict,
-        feasibility_before=feas_before,
-        feasibility_after=feas_after,
+        feasibility_before=verdict_before,
+        closure_gap_before=baseline.feasibility.closure_gap,
+        closure_gap_after=current.feasibility.closure_gap,
+        feasibility_after=verdict_after,
         verdict_before=verdict_before,
         verdict_after=verdict_after,
         score_before=score_before,
@@ -311,6 +316,10 @@ def render_qor_delta(delta: QorDelta) -> str:
     lines.append(f"  Current  : {delta.current_workspace}")
     lines.append("-" * WIDTH)
     lines.append(f"  Feasibility Verdict : {delta.verdict_before} -> {delta.verdict_after}")
+    lines.append(
+        f"  Closure Gap         : {delta.closure_gap_before or '-'} -> "
+        f"{delta.closure_gap_after or '-'}"
+    )
     lines.append(
         f"  Composite Score     : {_fmt_num(delta.score_before)} -> {_fmt_num(delta.score_after)} "
         f"({_fmt_num(delta.score_delta, signed=True)})"
