@@ -186,6 +186,53 @@ def test_prepare_drive_table_rejects_missing_strengths(tmp_path):
             "rejected_action_count": 1,
         },
         {
+            "status": "accepted",
+            "ok": True,
+            "requested_action_count": 1.9,
+            "accepted_action_count": 1.9,
+            "rejected_action_count": 0,
+            "failed_action_count": 0,
+        },
+        {
+            "status": "accepted",
+            "ok": True,
+            "requested_action_count": 1,
+            "accepted_action_count": 1,
+            "rejected_action_count": 0.5,
+            "failed_action_count": 0,
+        },
+        {
+            "status": "accepted",
+            "ok": True,
+            "action_count": True,
+            "accepted_count": True,
+            "rejected_count": False,
+            "failed_count": False,
+        },
+        {
+            "status": "accepted",
+            "ok": True,
+            "requested_action_count": None,
+            "action_count": 2,
+            "accepted_action_count": 2,
+        },
+        {
+            "status": "skipped",
+            "ok": False,
+        },
+        {
+            "status": "skipped",
+            "requested_action_count": 0,
+            "accepted_action_count": 0,
+            "rejected_count": 1,
+        },
+        {
+            "status": "skipped",
+            "requested_action_count": 0,
+            "accepted_action_count": 0,
+            "failed_action_count": 0.5,
+        },
+        {
             "status": "skipped",
             "requested_action_count": 0,
             "accepted_action_count": 0,
@@ -217,6 +264,45 @@ def test_finalize_diff_buffering_rejects_incomplete_or_failed_commits(tmp_path, 
     with pytest.raises(RuntimeError):
         finalize_diff_buffering(engine)
     assert not refresh_called
+
+
+def test_finalize_diff_buffering_accepts_clean_skipped_commit_with_omitted_counts(
+    monkeypatch, tmp_path
+):
+    import dreamplace.NonLinearPlace as nonlinear
+
+    calls = []
+    timing = {"wns": -1.0, "tns": -2.0}
+
+    class TerminalPlacer:
+        def __init__(self, params, placedb, _timer):
+            self.pos = [object()]
+            self.op_collections = SimpleNamespace(legality_check_op=lambda _pos: True)
+
+        def __call__(self, _params, _placedb):
+            return 1.0, 2.0, {}
+
+        def run_sta_only(self, _params, _placedb):
+            return float("inf"), float("inf"), {"timing_stage_summary": {"sta": timing}}
+
+    engine = SimpleNamespace(
+        params=SimpleNamespace(result_dir=str(tmp_path)),
+        placedb=SimpleNamespace(cooptimization_geometry=object()),
+        placer=SimpleNamespace(
+            last_buffering_lane_summary={
+                "status": "completed",
+                "commit": {"status": "skipped"},
+                "inner_loop": {},
+            }
+        ),
+        _physical_mutation_backend=lambda: SimpleNamespace(
+            refresh=lambda **kwargs: calls.append(kwargs) or {"status": "ok"}
+        ),
+    )
+    monkeypatch.setattr(nonlinear, "NonLinearPlace", TerminalPlacer)
+    result = finalize_diff_buffering(engine)
+    assert result["status"] == "ok"
+    assert len(calls) == 1
 
 
 def test_phase_actions_requires_complete_diff_opt_buffer_commit(tmp_path):
@@ -268,3 +354,51 @@ def test_phase_actions_requires_complete_diff_opt_buffer_commit(tmp_path):
     complete = phase_actions.phase_actions(step, tmp_path)
     assert complete["buffer_actions_requested"] == 4
     assert complete["buffer_actions_accepted"] == 4
+
+
+@pytest.mark.parametrize(
+    "bad_skipped",
+    [
+        {"status": "skipped", "ok": False},
+        {"status": "skipped", "rejected_count": 1},
+        {"status": "skipped", "failed_action_count": 1},
+        {"status": "skipped", "topology_mutated": True},
+        {"status": "skipped", "requested_action_count": 0.5},
+        {"status": "skipped", "accepted_count": False},
+        {"status": "skipped", "requested_action_count": None, "action_count": 0},
+    ],
+)
+def test_phase_actions_rejects_unclean_skipped_diff_opt_commit(tmp_path, bad_skipped):
+    step_dir = tmp_path / "diff_opt"
+    summary_path = step_dir / "data" / "diff_opt" / "diff_opt_summary.json"
+    summary_path.parent.mkdir(parents=True)
+    summary_path.write_text(
+        json.dumps(
+            {
+                "status": "ok",
+                "flow_kind": "diff_opt",
+                "legal": True,
+                "commit": bad_skipped,
+            }
+        )
+    )
+    step = EccStep(name=SkippableStepEnum.DIFF_OPT.value, directory=step_dir)
+    assert "buffer_commit_skipped" not in phase_actions.phase_actions(step, tmp_path)
+
+
+def test_phase_actions_accepts_clean_skipped_diff_opt_commit_with_omitted_counts(tmp_path):
+    step_dir = tmp_path / "diff_opt"
+    summary_path = step_dir / "data" / "diff_opt" / "diff_opt_summary.json"
+    summary_path.parent.mkdir(parents=True)
+    summary_path.write_text(
+        json.dumps(
+            {
+                "status": "ok",
+                "flow_kind": "diff_opt",
+                "legal": True,
+                "commit": {"status": "skipped"},
+            }
+        )
+    )
+    step = EccStep(name=SkippableStepEnum.DIFF_OPT.value, directory=step_dir)
+    assert phase_actions.phase_actions(step, tmp_path)["buffer_commit_skipped"] is True

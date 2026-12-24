@@ -7,7 +7,11 @@ from math import ceil
 from pathlib import Path
 
 from chipcompiler.data import WorkspaceStep
-from chipcompiler.tools.ecc.feature_evidence import count
+from chipcompiler.tools.ecc.feature_evidence import (
+    buffer_commit_count,
+    count,
+    is_clean_skipped_buffer_commit,
+)
 from chipcompiler.utility import json_read
 
 ACTION_STEPS = {"preplace", "diff_opt", "diff_sizing", "legalization", "timing_optimization"}
@@ -152,17 +156,17 @@ def phase_actions(step: WorkspaceStep, workspace: Path) -> dict:
                 ):
                     result.update(terminal_legal=True, summary=summary_rel)
                     if commit.get("status") == "accepted":
-                        requested = count(
-                            commit.get("requested_action_count", commit.get("action_count"))
+                        requested = buffer_commit_count(
+                            commit, "requested_action_count", "action_count"
                         )
-                        accepted = count(
-                            commit.get("accepted_action_count", commit.get("accepted_count"))
+                        accepted = buffer_commit_count(
+                            commit, "accepted_action_count", "accepted_count"
                         )
-                        rejected = count(
-                            commit.get("rejected_action_count", commit.get("rejected_count", 0))
+                        rejected = buffer_commit_count(
+                            commit, "rejected_action_count", "rejected_count", default=0
                         )
-                        failed = count(
-                            commit.get("failed_action_count", commit.get("failed_count", 0))
+                        failed = buffer_commit_count(
+                            commit, "failed_action_count", "failed_count", default=0
                         )
                         if (
                             commit.get("ok") is not False
@@ -175,15 +179,8 @@ def phase_actions(step: WorkspaceStep, workspace: Path) -> dict:
                             result.update(
                                 buffer_actions_requested=requested, buffer_actions_accepted=accepted
                             )
-                    elif commit.get("status") == "skipped":
-                        requested = count(
-                            commit.get("requested_action_count", commit.get("action_count", 0))
-                        )
-                        accepted = count(
-                            commit.get("accepted_action_count", commit.get("accepted_count", 0))
-                        )
-                        if requested == 0 and accepted == 0:
-                            result["buffer_commit_skipped"] = True
+                    elif is_clean_skipped_buffer_commit(commit):
+                        result["buffer_commit_skipped"] = True
                 return result
             if (
                 isinstance(data, dict)

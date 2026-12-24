@@ -7,6 +7,10 @@ from pathlib import Path
 from typing import Any
 
 from chipcompiler.data import Workspace, WorkspaceStep
+from chipcompiler.tools.ecc.feature_evidence import (
+    buffer_commit_count,
+    is_clean_skipped_buffer_commit,
+)
 from chipcompiler.utility import json_write
 from chipcompiler.utility.path import require_path
 
@@ -122,30 +126,24 @@ def finalize_diff_buffering(
     if not isinstance(commit, dict):
         raise RuntimeError(f"{flow_kind} native commit summary is missing: {commit!r}")
     commit_status = str(commit.get("status") or "")
-    requested = commit.get("requested_action_count", commit.get("action_count"))
-    accepted = commit.get("accepted_action_count", commit.get("accepted_count"))
-    rejected = int(commit.get("rejected_action_count", commit.get("rejected_count", 0)) or 0)
-    failed = int(commit.get("failed_action_count", commit.get("failed_count", 0)) or 0)
     if commit_status == "accepted":
+        requested = buffer_commit_count(commit, "requested_action_count", "action_count")
+        accepted = buffer_commit_count(commit, "accepted_action_count", "accepted_count")
+        rejected = buffer_commit_count(commit, "rejected_action_count", "rejected_count", default=0)
+        failed = buffer_commit_count(commit, "failed_action_count", "failed_count", default=0)
         if (
             commit.get("ok") is False
             or requested is None
             or accepted is None
-            or int(requested) <= 0
-            or int(accepted) != int(requested)
+            or requested <= 0
+            or accepted != requested
             or rejected != 0
             or failed != 0
         ):
             raise RuntimeError(f"{flow_kind} native commit was incomplete: {commit}")
     elif commit_status == "skipped":
-        if (
-            int(requested or 0) != 0
-            or int(accepted or 0) != 0
-            or rejected != 0
-            or failed != 0
-            or bool(commit.get("topology_mutated", False))
-        ):
-            raise RuntimeError(f"{flow_kind} skipped commit carried unexpected counts: {commit}")
+        if not is_clean_skipped_buffer_commit(commit):
+            raise RuntimeError(f"{flow_kind} skipped commit carried unexpected state: {commit}")
     else:
         raise RuntimeError(f"{flow_kind} native commit failed: {commit}")
     refresh = engine._physical_mutation_backend().refresh(
