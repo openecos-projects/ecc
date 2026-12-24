@@ -85,6 +85,38 @@ def test_clocks_sharing_a_source_need_an_explicit_master(order):
         assert periods == {"A": 20.0, "B": 30.0, "C": period}
 
 
+PORT = PrimaryClock("u_pll/Q", 100, "EXT", "port")
+PIN = PrimaryClock("u_pll/Q", 200, "PLL", "pin")
+
+
+@pytest.mark.parametrize("primary", [(PORT, PIN), (PIN, PORT)])
+def test_port_and_pin_with_one_name_are_different_sources(primary):
+    text = "create_generated_clock -name DIV -source {} -divide_by 2 {} [get_pins u_div/Q]"
+    for query, period in (("[get_ports {u_pll/Q}]", 20.0), ("[get_pins {u_pll/Q}]", 10.0)):
+        assert generated_clock_periods(text.format(query, ""), primary) == (("DIV", period),)
+    with pytest.raises(ValueError, match="'u_pll/Q' is both a port and a pin"):
+        generated_clock_periods(text.format("u_pll/Q", ""), primary)
+    for master, period in (("EXT", 20.0), ("PLL", 10.0)):
+        explicit = text.format("u_pll/Q", f"-master_clock {master}")
+        assert generated_clock_periods(explicit, primary) == (("DIV", period),)
+
+
+def test_port_and_pin_with_one_name_are_different_targets():
+    text = """
+    create_generated_clock -name A -source clk -divide_by 2 [get_pins u_pll/Q]
+    create_generated_clock -name B -source [get_pins u_pll/Q] -divide_by 2 [get_pins v/Q]
+    create_generated_clock -name C -source [get_ports u_pll/Q] -divide_by 2 [get_pins w/Q]
+    """
+    assert generated_clock_periods(text, (SLOW, FAST, PORT)) == (
+        ("A", 20.0),
+        ("B", 40.0),
+        ("C", 20.0),
+    )
+    bare = "create_generated_clock -name D -source clk -add -master_clock CLK -divide_by 3 u_pll/Q"
+    with pytest.raises(ValueError, match="line 5: 'u_pll/Q' is both a port and a pin"):
+        generated_clock_periods(text + bare, (SLOW, FAST, PORT))
+
+
 def test_second_clock_on_a_target_needs_add():
     text = """
     create_generated_clock -name A -divide_by 2 -source clk q
@@ -115,6 +147,26 @@ def test_second_clock_on_a_target_needs_add():
         ("create_generated_clock -name D -divide_by 2 -source {} q", "-source must be"),
         ("create_generated_clock -name D -divide_by 2 -source {a b} q", "-source must be"),
         ("create_generated_clock -name D -divide_by 2 -source u* q", "-source must be"),
+        (
+            "create_generated_clock -name D -divide_by 2 -source [get_clocks CLK] q",
+            "-source cannot be a get_clocks query",
+        ),
+        (
+            "create_generated_clock -name D -divide_by 2 -master_clock [get_ports clk] -source a q",
+            "-master_clock cannot be a get_ports query",
+        ),
+        (
+            "create_generated_clock -name D -divide_by 2 -source clk [get_clocks CLK]",
+            "target cannot be a get_clocks query",
+        ),
+        (
+            "create_generated_clock -name D -divide_by 2 -source [get_nets clk] q",
+            "-source cannot be a get_nets query",
+        ),
+        (
+            "create_generated_clock -name D -divide_by 2 -source clk [get_pins u*/Q]",
+            "must be a literal port or pin",
+        ),
         ("create_generated_clock -name D -combinational -divide_by 2 -source clk q", "exactly one"),
         ("create_generated_clock -name D -divide_by 1e999 -source clk q", "not a finite"),
         ("create_generated_clock -name D -edges {1 3 1e999} -source clk q", "not a finite"),

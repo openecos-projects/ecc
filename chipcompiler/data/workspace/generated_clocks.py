@@ -11,7 +11,7 @@ from collections.abc import Iterable
 
 from .primary_clocks import _WORD, PrimaryClock, _literal, _number
 
-_QUERY = rf"\[get_(?:ports|pins|nets|clocks)\s+(?:-quiet\s+)?(?P<object>{_WORD})\]"
+_QUERY = rf"\[get_(?P<kind>port|pin|net|clock)s\s+(?:-quiet\s+)?(?P<object>{_WORD})\]"
 _TOKEN = re.compile(rf"(?:{_QUERY}|{_WORD})(?=\s|;|$)\s*")
 _VALUES = {
     "-name",
@@ -24,6 +24,7 @@ _VALUES = {
     "-edge_shift",
     "-comment",
 }
+_QUERIES = {"-source": ("port", "pin"), "-master_clock": ("clock",), "target": ("port", "pin")}
 _FLAGS = {"-add", "-invert", "-preinvert", "-combinational"}
 _MODES = ("-divide_by", "-multiply_by", "-edges", "-combinational")
 _REQUIRES = {"-edge_shift": "-edges", "-duty_cycle": "-multiply_by", "-add": "-master_clock"}
@@ -40,14 +41,17 @@ def generated_clock_periods(
         for clock in primary
     }
     edge_counts = dict.fromkeys(periods, 2)  # Waveform edges per period.
-    sources = {clock.target: [clock.name] for clock in primary}
+    # Object name -> kind and name of each clock on it: a port and a pin may share a name.
+    sources: dict[str, list[tuple[str, str]]] = {}
+    for clock in primary:
+        sources.setdefault(clock.target, []).append((clock.source_kind, clock.name))
     generated = []
     for number, raw in enumerate(re.sub(r"\\\r?\n[ \t]*", " ", text).splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
         prefix = f"generated_clocks line {number}"
-        options, targets = _options(line, prefix)
+        options, kind, targets = _options(line, prefix)
         name = options.get("-name", "")
         if not name or any(char.isspace() for char in name):
             raise ValueError(f"{prefix}: -name must be one nonempty literal name")
@@ -58,7 +62,7 @@ def generated_clock_periods(
             raise ValueError(f"{prefix}: -source must be one literal port or pin")
         master = options.get("-master_clock", "")
         if not master:
-            candidates = sources.get(source) or list(periods)
+            candidates = _clocks_on(sources, kind, source, prefix) or list(periods)
             if len(candidates) > 1:
                 raise ValueError(
                     f"{prefix}: the master of {source!r} is ambiguous "
@@ -77,41 +81,62 @@ def generated_clock_periods(
         periods[name] = period
         edges = options.get("-edges", "").split()
         edge_counts[name] = len(edges) - 1 if edges else edge_counts[master]
-        for target in dict.fromkeys(targets):
-            existing = sources.setdefault(target, [])
+        for kind, target in dict.fromkeys(targets):
+            if any(char in "*?" for char in target):
+                raise ValueError(f"{prefix}: {target!r} must be a literal port or pin")
+            existing = _clocks_on(sources, kind, target, prefix)
             if existing and "-add" not in options:
                 # The engines would delete the earlier clock.
                 raise ValueError(
                     f"{prefix}: {target!r} already has clock {existing[0]!r}; use -add to keep both"
                 )
-            existing.append(name)
+            sources.setdefault(target, []).append((kind, name))
         generated.append((name, period))
     return tuple(generated)
 
 
-def _options(line: str, prefix: str) -> tuple[dict[str, str], list[str]]:
+def _clocks_on(
+    sources: dict[str, list[tuple[str, str]]], kind: str, name: str, prefix: str
+) -> list[str]:
+    """Clocks on an object; "auto" is a bare name, which can be the port or the pin."""
+    found = [item for item in sources.get(name, []) if kind == item[0] or "auto" in (kind, item[0])]
+    if kind == "auto" and {"port", "pin"} <= {item[0] for item in found}:
+        raise ValueError(
+            f"{prefix}: {name!r} is both a port and a pin; select one with get_ports or get_pins"
+        )
+    return [clock for _, clock in found]
+
+
+def _options(line: str, prefix: str) -> tuple[dict[str, str], str, list[tuple[str, str]]]:
+    """Option values, the kind of the -source object, and the kind and name of each target."""
     command, _, rest = line.partition(" ")
     options: dict[str, str] = {}
-    targets: list[str] = []
+    source_kind = "auto"
+    targets: list[tuple[str, str]] = []
     position = 0
     rest = rest.strip()
     pending = ""
     while match := _TOKEN.match(rest, position):
         position = match.end()
         word = _literal(match["object"] or match.group().strip())
+        kind = match["kind"] or "auto"
+        if kind != "auto" and kind not in _QUERIES.get(pending or "target", ()):
+            raise ValueError(f"{prefix}: {pending or 'target'} cannot be a get_{kind}s query")
         if pending:
             options[pending] = word
+            if pending == "-source":
+                source_kind = kind
             pending = ""
+        elif kind != "auto" or not word.startswith("-"):
+            targets.extend((kind, name) for name in word.split())
         elif word in _VALUES:
             if word in options:
                 raise ValueError(f"{prefix}: duplicate {word}")
             pending = word
         elif word in _FLAGS:
             options[word] = ""
-        elif word.startswith("-"):
-            raise ValueError(f"{prefix}: unknown option {word}")
         else:
-            targets.extend(word.split())
+            raise ValueError(f"{prefix}: unknown option {word}")
     if (
         command != "create_generated_clock"
         or pending
@@ -123,7 +148,7 @@ def _options(line: str, prefix: str) -> tuple[dict[str, str], list[str]]:
             "-divide_by N [get_pins PIN]; "
             "use literal values and one command per line, not Tcl expressions"
         )
-    return options, targets
+    return options, source_kind, targets
 
 
 def _period(

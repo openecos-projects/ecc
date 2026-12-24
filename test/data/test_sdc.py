@@ -604,6 +604,34 @@ def test_command_groups_keep_clock_identity_waveform_and_order(
     )
 
 
+@pytest.mark.parametrize("post_cts", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_generated_limits_do_not_depend_on_primary_clock_order(
+    workspace, sdc_trace, post_cts, reverse
+):
+    primary = [
+        "create_clock -name EXT -period 10 [get_ports {u_pll/Q}]\n",
+        "create_clock -name PLL -period 5 [get_pins {u_pll/Q}]\n",
+    ]
+    values = {
+        "primary_clocks": "".join(reversed(primary) if reverse else primary),
+        "generated_clocks": "create_generated_clock -name DIV -source [get_ports {u_pll/Q}] "
+        "-divide_by 2 [get_pins u_div/Q]\n",
+        **dict.fromkeys(("clock_groups", "io_constraints", "timing_exceptions"), ""),
+    }
+    inputs = SdcInputs.from_bytes(tomli_w.dumps(values).encode(), "inputs.tcl")
+    workspace.parameters.data.update(inputs.parameters())
+    target = workspace.directory / "scenario.tcl"
+    signoff_sdc_path(
+        workspace, target, post_cts=post_cts, corner="TYP", rc_para="RC", has_io_cells=True
+    )
+    calls = sdc_trace(target, ports=("u_pll/Q",))
+    assert [call for call in calls if call[0] == "set_max_transition" and call[3] == "DIV"] == [
+        ("set_max_transition", 20.0 * 0.17, "-clock_path", "DIV"),
+        ("set_max_transition", 20.0 * 0.34, "-data_path", "DIV"),
+    ]
+
+
 @pytest.mark.parametrize(
     "primary_commands, message",
     [
