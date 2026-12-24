@@ -513,6 +513,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
                 inherited=synthesis_inherited,
             )
 
+        lec_result: Path | None = None
         if require_lec:
             lec_name = SkippableStepEnum.POST_ROUTE_LEC.value
             lec_dir, lec_ws_id, lec_inherited = step_source(lec_name)
@@ -883,7 +884,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             "missing_optional": missing_optional,
             "warnings": warnings,
         }
-        if require_lec:
+        if require_lec and lec_result is not None:
             lec_payload = self._read_json(lec_result)
             lec_summary = {
                 "status": lec_payload.get("status", ""),

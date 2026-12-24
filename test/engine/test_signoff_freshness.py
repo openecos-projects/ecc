@@ -167,9 +167,9 @@ def test_advisory_staleness_warns_but_does_not_block_delivery(tmp_path, name):
     flow = _make_engine_flow(root)
     ws = flow.workspace
     fields = step_fields(name, ToolName.ECC)
-    ws.flow.data["steps"].append(
-        {"name": name, "state": StateEnum.Success.value, "tool": ToolName.ECC, **fields}
-    )
+    steps = ws.flow.data.get("steps")
+    assert steps is not None
+    steps.append({"name": name, "state": StateEnum.Success.value, "tool": ToolName.ECC, **fields})
     assert ws.flow.path is not None
     _write_json(ws.flow.path, dict(ws.flow.data))
     rcx = publish_response(root, StepDirectories.of(ws).name("rcx"))
@@ -367,7 +367,9 @@ def test_inspect_minimal_or_blocked_flow_does_not_collect(tmp_path, monkeypatch)
     )
     assert inspect_signoff_package(SimpleNamespace())["status"] == "blocked"
     ws = _make_engine_flow(_make_signoff_workspace(tmp_path)).workspace
-    ws.flow.data["steps"][0]["state"] = StateEnum.Unstart.value
+    steps = ws.flow.data.get("steps")
+    assert steps
+    steps[0]["state"] = StateEnum.Unstart.value
     assert _inspect(ws)[0] == "blocked"
     ws.flow.data["steps"] = []
     assert _inspect(ws)[0] == "blocked"

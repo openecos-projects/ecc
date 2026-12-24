@@ -14,7 +14,7 @@ from pathlib import Path
 
 from chipcompiler.data.handshake.files import HandshakeError, load_response
 from chipcompiler.data.handshake.messages import ResponseStatus, StepResponse, UpstreamResponse
-from chipcompiler.data.types import DesignData
+from chipcompiler.data.types import AnalysisData, DesignData, DesignState
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,7 +41,10 @@ def stale_steps(
     workspace_directory: Path,
     step_directories: Sequence[str],
     *,
-    resolved_inputs: Mapping[DesignData, UpstreamResponse] | None = None,
+    resolved_inputs: Mapping[DesignData, UpstreamResponse]
+    | Mapping[DesignState, UpstreamResponse]
+    | Mapping[AnalysisData, UpstreamResponse]
+    | None = None,
 ) -> tuple[StaleStep, ...]:
     """The stale steps among *step_directories*, which are given in flow order.
 

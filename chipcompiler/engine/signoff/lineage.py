@@ -596,6 +596,14 @@ def _signoff_sources(
             yield name, producer, _retained_step_dir(workspace_dir, entry)
 
 
+def _missing_upstream_physical_steps(step_set: set[str], entry_step: str) -> list[str]:
+    canonical = _canonical_step_names()
+    if entry_step in canonical:
+        upstream = set(canonical[: canonical.index(entry_step)])
+        return [s for s in _REQUIRED_PHYSICAL_SIGNOFF_STEPS if s not in step_set and s in upstream]
+    return [s for s in _REQUIRED_PHYSICAL_SIGNOFF_STEPS if s not in step_set]
+
+
 def _resolve_step_sources(
     workspace: Any,
     step_set: set[str],
@@ -606,6 +614,8 @@ def _resolve_step_sources(
     entry_step: str,
     design: str,
     issues: list[LineageIssue],
+    *,
+    failed_steps: set[str] | None = None,
 ) -> dict[str, ResolvedLineageStep]:
     """Resolve evidence only after the physical handoff has been verified.
 
@@ -666,6 +676,8 @@ def _resolve_step_sources(
                         producer,
                     )
                 )
+                if failed_steps is not None:
+                    failed_steps.update(names)
                 continue
             records = signoff_flow_steps(root)
             if _predecessor_design_step(records, entry_step) is not None:
@@ -693,6 +705,8 @@ def _resolve_step_sources(
                         producer,
                     )
                 )
+                if failed_steps is not None:
+                    failed_steps.update(names)
                 continue
         by_name = {row.get("name"): row for row in records}
         for name in names:
@@ -707,6 +721,8 @@ def _resolve_step_sources(
                         producer,
                     )
                 )
+                if failed_steps is not None:
+                    failed_steps.add(name)
                 continue
             inherited_entry = inherited_steps.get(name)
             expected_attempt_id = (
@@ -725,6 +741,8 @@ def _resolve_step_sources(
                         producer,
                     )
                 )
+                if failed_steps is not None:
+                    failed_steps.add(name)
                 continue
             resolved[name] = ResolvedLineageStep(name, producer, root, directory, success)
     return resolved
@@ -900,6 +918,7 @@ def _resolve_bounded_lineage(
     resolved_steps = {}
     scope = "bounded_with_lineage"
     if parents:
+        failed_steps: set[str] = set()
         resolved_steps = _resolve_step_sources(
             workspace,
             step_set,
@@ -910,9 +929,10 @@ def _resolve_bounded_lineage(
             entry_step,
             design,
             issues,
+            failed_steps=failed_steps,
         )
-        for step in missing_physical:
-            if step not in resolved_steps:
+        for step in _missing_upstream_physical_steps(step_set, entry_step):
+            if step not in resolved_steps and step not in failed_steps:
                 issues.append(
                     LineageIssue(
                         code=f"lineage_missing_{step}",

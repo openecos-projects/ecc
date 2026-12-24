@@ -65,6 +65,7 @@ def test_filler_identity_shared_by_physical_check_and_package(tmp_path, monkeypa
     digest = file_digest(gds)
     assert digest is not None
     sha256, size = digest
+    receipt = None
     if recorded:
         _write_json(
             gds_merge_metadata_path(gds), GdsMergeOutcome("complete", 4, 0, sha256).to_dict()
@@ -89,6 +90,7 @@ def test_filler_identity_shared_by_physical_check_and_package(tmp_path, monkeypa
         size,
     )
     if recorded:
+        assert receipt is not None
         assert gate["attempt_id"] == manifest["gds_attempt_id"] == receipt.attempt_id
     else:
         assert "attempt_id" not in gate and "gds_attempt_id" not in manifest

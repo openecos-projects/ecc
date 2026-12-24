@@ -316,11 +316,10 @@ def test_bounded_analysis_uses_retained_or_verified_producer(completed_source, i
                 continue
             step = lineage.resolved_steps[name]
             assert step.workspace_dir == child.directory
-            resolved = resolve_step_dir(
-                child.directory, dirs, lineage, name, local_steps=set(dirs.by_step)
-            )
-            assert resolved == (dirs.path(name), "rcx_b", True)
-            artifact = resolved[0] / original.relative_to(StepDirectories.at(source).path(name))
+            step_dir, source_id, inherited = resolve_step_dir(dirs, lineage, name)
+            assert (step_dir, source_id, inherited) == (dirs.path(name), "rcx_b", True)
+            assert step_dir is not None
+            artifact = step_dir / original.relative_to(StepDirectories.at(source).path(name))
             assert artifact.samefile(producer / original.relative_to(source))
             assert artifact.read_bytes() == b"new " + original.read_bytes()
 
