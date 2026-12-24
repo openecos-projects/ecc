@@ -10,6 +10,7 @@ from chipcompiler.tools.ecc import builder as ecc_builder
 from chipcompiler.tools.ecc.timing_constraints import step_tcl_path
 from chipcompiler.utility import JsonReadError, json_read, json_read_strict
 
+from .liberty import hold_libraries
 from .utility import find_sizer_root
 
 SIZER_STAGING_DEF_NAME = "sizer.def.gz"
@@ -289,7 +290,7 @@ def _setup_global_routing_rc(workspace: Workspace) -> tuple[str, dict, dict] | N
     return _validate_global_routing_rc(raw, stage="setup_stage")
 
 
-def _validate_global_routing_rc(raw: object, *, stage: str) -> tuple[str, dict, dict]:
+def _validate_global_routing_rc(raw: dict, *, stage: str) -> tuple[str, dict, dict]:
     if not isinstance(raw, dict):
         raise ValueError(f"sizer {stage} global_routing_rc must be an object")
     corner = raw.get("corner")
@@ -407,9 +408,8 @@ def sizer_setup_staging_verilog(step: EccStep) -> Path:
 def min_corner_libs(workspace: Workspace) -> list[Path]:
     """Select the hold RC scenario, including its early macro models.
 
-    Paths are consumed verbatim: workspace configuration already anchors
-    sta_ecc.json liberty paths under the PDK root, the same contract every
-    other sta_ecc.json reader relies on.
+    Workspace configuration anchors explicit paths under the PDK root.
+    Only the Sizer hold pass supplements missing IO models.
     """
     config_path = workspace.config.get(StepEnum.STA.value)
     sta_config = json_read(config_path) if config_path else {}
@@ -427,9 +427,7 @@ def min_corner_libs(workspace: Workspace) -> list[Path]:
     if liberty is None:
         raise ValueError(f"No STA Liberty group for Sizer hold corner {scenario or 'MIN'}")
 
-    # OpenSTA remaps scene cells as libraries are read. Load explicit early
-    # models last so they override the base models in Sizer's min scene.
-    return [Path(path) for path in [*liberty["path"], *liberty.get("min_path", [])]]
+    return hold_libraries(workspace.pdk, liberty)
 
 
 def _cmd_text(

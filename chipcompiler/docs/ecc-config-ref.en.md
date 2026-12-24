@@ -1124,6 +1124,8 @@ After the dual-corner hold pass, the final inner DreamPlace legalization keeps `
 
 The dual-corner hold pass loads both the primary corner (`-lib`) and the `MIN` Liberty group from `sta_ecc.json` (`-minlib`) to repair hold after setup sizing without eroding setup margin. The default `global_routing` mode loads the per-layer/via RC map for the `min` corner through `-setRCFile` (while keeping Tech LEF unit RC on the primary corner) before running GR in the configured routing-layer range; `placement` remains an explicit scalar-RC comparison mode. It is not final multi-corner signoff and is not equivalent to a `MIN/RCbest` SPEF evaluation. Final signoff still runs STA over the complete corner/SPEF combinations declared by `sta_ecc.json`.
 
+For `ics55-v2`, ECC checks whether the selected `MIN` group covers each dual-supply IO family in `pdk.overrides.libs`. For a missing family it searches the primary library’s directory for a matching FF file and adds it to `-minlib` in `hold.env_file`. ECC matches PDK filenames by family, MIN standard-cell core voltage and temperature, and the primary library’s IO-to-core voltage ratio. Explicit `path` and `min_path` entries take precedence. ECC loads `min_path` last. If the match is missing or ambiguous, specify the IO library in the corresponding `sta.liberty` MIN group. This inference applies only to Sizer hold. Configure final STA separately as described in §13.
+
 
 The runtime root must contain `src/sizer_os.tcl`; ECC discovers it from `CHIPCOMPILER_ECC_SIZER_ROOT` or by walking upward from the `Sizer` binary on `PATH`. `ecc doctor` requires both this runtime root and the Sizer executable. Sizer is required by the complete `rtl2gds` chain; for a fresh or `--overwrite` `rtl2gds` target, `ecc run` also checks it during environment preflight and returns `env_not_ready` before creating the workspace if it is missing. Existing workspaces and `--workspace` reruns skip this preflight and can still fail while executing Timing optimization.
 
@@ -1257,9 +1259,10 @@ model entry. Both steps require TYP/TYPICAL; list order does not change that sel
 
 ics55 corner naming: `Cworst/Cbest` = worst/best capacitance; `RCworst/RCbest` = worst/best for both R and C; `TYPICAL` = typical.
 
-The default `sta.liberty` contains no IO libraries. Designs that use IO cells
-add the IO library under `IP/IO/ICsprout_55LLULP1233_IO_251013/liberty/` in the
-PDK to every corner in `sta.liberty`. Only three characterizations are usable:
+The default `sta.liberty` contains no IO libraries. For designs with IO cells,
+add an IO model to each final STA corner. The `ics55-v2` libraries are in
+`IP/IO/liberty/`. For `ics55-v1`, the PDK provides three usable characterizations
+under `IP/IO/ICsprout_55LLULP1233_IO_251013/liberty/`.
 MAX/WCL use `ss_1p08_2p97_125c`, TYP uses `tt_1p2_3p3_25c`, and MIN/ML use
 `ff_1p32_3p63v_0c`. The other three IO libraries (`ss_1p08_2p97_m40c`,
 `ff_1p32_3p63_125c` and `ff_1p32_3p63_m40c`) have invalid timing tables and fail
