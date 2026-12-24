@@ -76,6 +76,7 @@ class ForkRequest:
     target_workspace: str | None
     from_step: str | None
     to_step: str | None
+    bounded: bool | None = None
 
 
 class MutationResult(Protocol):

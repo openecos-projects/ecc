@@ -318,6 +318,15 @@ def test_ongoing_step_result_is_reconciled(root, manifest, markers, run_id):
     assert (state.flow_state, state.run_state) == ("failed", "idle")
 
 
+def test_step_projection_keeps_reset_state_and_rejects_partial_generation(root):
+    path = _with_results(root, "Unstart", "Success")
+    assert read_workspace_flow_ledger(root).raw_flow_status == "unstart"
+
+    stored = json.loads(path.read_text())
+    path.write_text(json.dumps({**stored, "state": "Ongoing", "active_generation_id": "orphan"}))
+    assert read_workspace_flow_ledger(root).raw_flow_status == "unstart"
+
+
 def test_step_state_validation_runs_after_replacement(root, registered):
     path = _with_results(root, "Unexpected", "Success")
     state = project_workspace_state(

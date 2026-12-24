@@ -41,8 +41,8 @@ from chipcompiler.engine.workspace.commands import (
 )
 from chipcompiler.engine.workspace.spec import spec_flow_steps, validate_workspace_spec
 from chipcompiler.params import carried_parameters, invalid_carried_parameters
-from chipcompiler.utility.filelist import MaterializedFilelist
 from chipcompiler.storage.workspace import create_workspace, load_workspace
+from chipcompiler.utility.filelist import MaterializedFilelist
 from chipcompiler.utility.log import close_workspace_logger
 
 PENDING_REFRESH_SNAPSHOT = "engineering-snapshot.refresh-pending.json"

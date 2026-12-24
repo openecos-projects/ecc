@@ -4,9 +4,9 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from chipcompiler.data.signoff.evidence import UPSTREAM_PROVENANCE_SCHEMA_VERSION
 from chipcompiler.data.step.names import is_step_directory_name
 from chipcompiler.data.types import StateEnum
+from chipcompiler.data.workspace.provenance import UPSTREAM_PROVENANCE_SCHEMA_VERSION
 
 if TYPE_CHECKING:
     from chipcompiler.data.handshake.messages import StepResponse

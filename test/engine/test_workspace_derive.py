@@ -1,6 +1,6 @@
 import json
-from contextlib import contextmanager
 import stat
+from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4

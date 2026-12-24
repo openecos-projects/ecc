@@ -11,8 +11,6 @@ from ..pdk.profile_catalog import validate_ics55_cell_paths
 from .config import workspace_config_path as workspace_config_toml_path
 from .models import Workspace
 from .paths import build_workspace_config_paths
-
-
 from .provenance import read_upstream_provenance
 
 

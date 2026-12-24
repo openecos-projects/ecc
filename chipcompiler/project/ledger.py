@@ -21,36 +21,10 @@ class FlowLedgerReadResult:
     strict_valid: bool = False
 
 
-def is_advisory_step(step: dict) -> bool:
-    from chipcompiler.data import ADVISORY_FLOW_STEPS
-
-    name = step.get("name")
-    return isinstance(name, str) and name in ADVISORY_FLOW_STEPS
-
-
-def effective_step_state(step: dict) -> str:
-    raw = step.get("state")
-    state = raw.lower() if isinstance(raw, str) else "unknown"
-    if state == "skipped" or (state == "incomplete" and is_advisory_step(step)):
-        return "success"
-    return state
-
-
 def compute_flow_run_status(flow_data: dict) -> str:
-    """Aggregate even partial CLI evidence, ignoring non-record entries as discovery does."""
-    steps = flow_data.get("steps")
-    if not isinstance(steps, list):
-        return "unstart"
-    states = {effective_step_state(step) for step in steps if isinstance(step, dict)}
-    if states & {"ongoing", "pending"}:
-        return "ongoing"
-    if states == {"success"}:
-        return "success"
-    if not states or states == {"unstart"}:
-        return "unstart"
-    if states == {"success", "unstart"}:
-        return "partial"
-    return "failed"
+    from chipcompiler.data.flow.status import get_run_status
+
+    return get_run_status(flow_data)
 
 
 def _workspace_file(root: Path, directory: str, filename: str) -> Path | None:
@@ -76,7 +50,7 @@ def _bounded_object(path: Path, max_bytes: int) -> dict | None:
 
 def _recoverable_ongoing(steps: list[dict]) -> tuple[bool, str | None]:
     """Mirror recover_interrupted_run(run_id=None, allow_markerless=True) after merging."""
-    from chipcompiler.data import StateEnum
+    from chipcompiler.data.types import StateEnum
 
     recoverable = False
     for step in steps:
@@ -96,7 +70,11 @@ def _recoverable_ongoing(steps: list[dict]) -> tuple[bool, str | None]:
 
 def _merge_step_results(root: Path, steps: list[dict], max_bytes: int) -> None:
     from chipcompiler.data.step.directories import recorded_step_directory
-    from chipcompiler.data.step.results import SCHEMA_VERSION, STATE_FILE, replace_step_results
+    from chipcompiler.data.step.projection import (
+        STATE_FILE,
+        matches_step_projection,
+        replace_step_results,
+    )
 
     for step in steps:
         try:
@@ -106,12 +84,9 @@ def _merge_step_results(root: Path, steps: list[dict], max_bytes: int) -> None:
             stored = _bounded_object(path, max_bytes)
         except (OSError, ValueError):
             continue
-        if (
-            stored is not None
-            and stored.get("schema_version") == SCHEMA_VERSION
-            and stored.get("step") == step["name"]
-            and stored.get("tool") == step["tool"]
-        ):
+        if stored is None:
+            continue
+        if matches_step_projection(step, stored, recover_unknown_state=True):
             replace_step_results(step, stored)
 
 
@@ -154,7 +129,7 @@ def read_workspace_flow_ledger(
             return FlowLedgerReadResult("oversized", directory_exists=True)
         from chipcompiler.data.flow import document
         from chipcompiler.data.schema_versions import FLOW_JSON, ensure_supported_schema_version
-        from chipcompiler.data.step.results import results_digest
+        from chipcompiler.data.step.projection import results_digest
 
         ensure_supported_schema_version(FLOW_JSON, path, raw)
         steps = _ledger_steps(
@@ -188,3 +163,12 @@ def read_workspace_flow_ledger(
         ongoing_run_id=run_id,
         strict_valid=strict_valid,
     )
+
+
+def read_flow_json(run_dir: str) -> dict | str | None:
+    from chipcompiler.data.flow.status import CORRUPT_FLOW_JSON
+
+    ledger = read_workspace_flow_ledger(run_dir, validate_records=True)
+    if ledger.availability == "missing":
+        return None
+    return ledger.document if ledger.document is not None else CORRUPT_FLOW_JSON

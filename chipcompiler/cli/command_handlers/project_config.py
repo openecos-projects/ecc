@@ -15,11 +15,8 @@ from chipcompiler.project.config.fields import (
     parse_project_field_values,
     update_design_rtl_list,
 )
-from chipcompiler.cli.project.timing_inputs import shadowed_clock_warnings
-from chipcompiler.cli.project.toml_edit import remove_scoped_key, set_scoped_key
-from chipcompiler.project.import_journal import read_project_file_consistent
-from chipcompiler.project.manifest import CONFIG_FILENAME
 from chipcompiler.project.manifest_write import manifest_lock
+from chipcompiler.project.records.import_journal import read_project_file_consistent
 from chipcompiler.project.records.manifest import CONFIG_FILENAME
 from chipcompiler.utility.file import write_text_atomic
 

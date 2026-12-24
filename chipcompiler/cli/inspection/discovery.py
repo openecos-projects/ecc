@@ -2,37 +2,32 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from chipcompiler.cli.core.output import disclosure_cmd
+from chipcompiler.cli.core.output import (
+    disclosure_cmd,
+)
 from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
+from chipcompiler.data.flow.status import (
+    CORRUPT_FLOW_JSON as CORRUPT_FLOW_JSON,
+)
+from chipcompiler.data.flow.status import (
+    _safe_steps as _safe_steps,
+)
+from chipcompiler.data.flow.status import (
+    get_run_status as get_run_status,
+)
+from chipcompiler.data.flow.status import (
+    is_advisory_step as is_advisory_step,
+)
 from chipcompiler.data.step import STEP_DIRECTORIES, StepDirectories
-from chipcompiler.project.workspace_state import compute_flow_run_status, read_workspace_flow_ledger
-from chipcompiler.project.workspace_state import is_advisory_step as is_advisory_step
-
-CORRUPT_FLOW_JSON = "CORRUPT"
+from chipcompiler.project.ledger import (
+    read_flow_json as read_flow_json,
+)
 
 
 @dataclass(frozen=True)
 class _WorkspaceLoadFailure(CommandResult):
     recoverable_flow_error: bool = False
-
-
-def read_flow_json(run_dir: str) -> dict | str | None:
-    ledger = read_workspace_flow_ledger(run_dir, validate_records=True)
-    if ledger.availability == "missing":
-        return None
-    return ledger.document if ledger.document is not None else CORRUPT_FLOW_JSON
-
-
-def _safe_steps(flow_data: dict) -> list[dict]:
-    steps = flow_data.get("steps", [])
-    if not isinstance(steps, list):
-        return []
-    return [s for s in steps if isinstance(s, dict)]
-
-
-def get_run_status(flow_data: dict) -> str:
-    return compute_flow_run_status(flow_data)
 
 
 def discover_step_dirs(run_dir: str) -> dict[str, str]:

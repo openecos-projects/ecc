@@ -44,10 +44,14 @@ def latest_pnr_output(workspace: Workspace, suffix: str) -> Path | None:
 def post_route_lec_netlists(workspace: Workspace) -> tuple[Path | None, Path | None]:
     """(golden, gate) netlists the post-route LEC proof compares."""
     design = getattr(getattr(workspace, "design", None), "name", "") or ""
-    # Golden precedence mirrors the execution wiring (engine/flow/runner.py): the
-    # declared golden netlist, else the synthesis output when the flow
-    # contains Synthesis, else the origin RTL.
+    # A step-local reference takes precedence over the workspace default,
+    # as it does in select_chain_inputs during execution.
     gate = _post_route_gate(workspace)
+    for record in workspace.flow.steps():
+        if step_name(record) == SkippableStepEnum.POST_ROUTE_LEC.value:
+            if explicit := (record.get("info") or {}).get("golden_verilog"):
+                return Path(explicit), gate
+            break
     golden = getattr(getattr(workspace, "design", None), "golden_verilog", None)
     if golden is None and workspace.flow.has_step(StepEnum.SYNTHESIS):
         golden = (
@@ -94,12 +98,13 @@ def requires_post_route_lec(workspace: Workspace) -> bool:
     # never requires it, regardless of the artifacts on disk.
     if not flow.has_step(SkippableStepEnum.POST_ROUTE_LEC):
         return False
-    if any(
-        step.get("name") == SkippableStepEnum.POST_ROUTE_LEC.value
-        and step.get("state") == StateEnum.Skipped.value
-        for step in flow.steps()
-    ):
-        return False
+    for record in flow.steps():
+        if record.get("name") == SkippableStepEnum.POST_ROUTE_LEC.value:
+            if record.get("state") == StateEnum.Skipped.value:
+                return False
+            if record.get("state") == StateEnum.Success.value:
+                return True
+            break
     golden, gate = post_route_lec_netlists(workspace)
     return bool(golden and Path(golden).is_file() and gate and Path(gate).is_file())
 

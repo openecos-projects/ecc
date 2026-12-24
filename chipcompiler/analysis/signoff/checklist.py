@@ -7,10 +7,10 @@ from typing import Any
 
 from chipcompiler.analysis.signoff.gates import checklist_item, quality_gate_items_from_summary
 from chipcompiler.data.checklist import CHECKLIST_FILENAME
-from chipcompiler.data.signoff.evidence import upstream_provenance_path
 from chipcompiler.data.signoff.models import REQUIRED_PHYSICAL_SIGNOFF_STEPS, SignoffLineageContext
 from chipcompiler.data.types import SkippableStepEnum
 from chipcompiler.data.workspace.models import Workspace
+from chipcompiler.data.workspace.provenance import upstream_provenance_path
 from chipcompiler.utility import json_read
 
 

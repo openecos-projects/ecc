@@ -15,8 +15,8 @@ from chipcompiler.analysis.qor.physical import count
 from chipcompiler.data.artifacts.manifest import HEAD_NAME, MANIFEST_NAME, parse_manifest_bytes
 from chipcompiler.data.handshake.codec import RSP_FILE, parse_response_bytes
 from chipcompiler.data.handshake.messages import ResponseStatus
-from chipcompiler.data.signoff.evidence import UPSTREAM_PROVENANCE_FILENAME
 from chipcompiler.data.signoff.lineage import inherited_directory, original_outputs, response_paths
+from chipcompiler.data.workspace.provenance import UPSTREAM_PROVENANCE_FILENAME
 from chipcompiler.diagnostics.core.model import WorkspaceError
 
 from .files import MIB, ArtifactTree
