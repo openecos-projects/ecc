@@ -9,6 +9,10 @@
 
 ## 0. 配置体系总览
 
+STA 文本报告默认展开中间单元的输入引脚（`sta.input_pins=1`），输入行显示连线延迟，输出行显示单元延迟。
+运行 `ecc param set sta.input_pins 0 --workspace baseline` 可将两段延迟合并到输出行。
+刷新配置后，参数写入 `sta_ecc.json` 的 `-input_pins` 字段。切换显示方式不影响到达时间和松弛量。
+
 STA 并行调度参数：`sta.max_parallel_corners` 为正整数，默认 1。实际最大值由生成的
 STA JSON 中 `signoff` 的工艺/RC corner 组合数决定（`ics55-v2` 默认 13 个组合，`ics55-v1` 默认 5 个）。
 参数目录中的范围为 `[1, null]`，`null` 表示没有固定数值上限。
