@@ -7,8 +7,11 @@ them to the per-corner report/feature directories.
 """
 
 import os
+import shutil
+from collections.abc import Callable
 from pathlib import Path
 
+from chipcompiler.data import WorkspaceStep
 from chipcompiler.utility.compressed_io import (
     compress_file_atomic,
     link_or_copy_atomic,
@@ -32,6 +35,50 @@ def discard_sta_outputs(directory) -> None:
         for stale_path in root.glob(pattern):
             if stale_path.is_file():
                 stale_path.unlink()
+
+
+def discard_sta_step_artifacts(step: WorkspaceStep, *, clear_corner_logs: bool = False) -> None:
+    """Discard published results, including corners no longer in the signoff set."""
+    for root in (step.report.dir, step.feature.dir):
+        if not root or root.is_symlink() or not root.is_dir():
+            continue
+        discard_sta_outputs(root)
+        for child in root.iterdir():
+            if child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child)
+
+    for path in (
+        getattr(step.feature, "step", None),
+        getattr(step.feature, "db", None),
+        getattr(getattr(step, "checklist", None), "path", None),
+    ):
+        if path and not path.parent.is_symlink() and not path.is_symlink():
+            path.unlink(missing_ok=True)
+
+    analysis = step.analysis.dir
+    if analysis and not analysis.is_symlink():
+        for path in analysis.glob("*"):
+            if not path.is_symlink() and path.is_file():
+                path.unlink()
+
+    if clear_corner_logs:
+        log_dir = getattr(getattr(step, "log", None), "dir", None)
+        if log_dir and not log_dir.is_symlink():
+            for path in log_dir.glob("sta-corner-*.log"):
+                if path.is_file():
+                    path.unlink()
+
+
+def run_sta_attempt(step: WorkspaceStep, execute: Callable[[], bool]) -> bool:
+    """Publish results only on success, but keep this attempt's diagnostic logs."""
+    discard_sta_step_artifacts(step, clear_corner_logs=True)
+    succeeded = False
+    try:
+        succeeded = execute()
+        return succeeded
+    finally:
+        if not succeeded:
+            discard_sta_step_artifacts(step, clear_corner_logs=False)
 
 
 def discard_sta_run_outputs(work_dir, report_dir, feature_dir, modes) -> None:

@@ -4,6 +4,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from chipcompiler.engine.signoff import SignoffPackageCollector, generate_text_report
 from chipcompiler.engine.signoff.report import (
     DesignReportData,
@@ -16,7 +18,7 @@ from chipcompiler.engine.signoff.report import (
     parse_runtime_seconds,
 )
 from chipcompiler.engine.signoff.report_text import format_text_report
-from test.flow_fixture import step_fields
+from test.flow_fixture import current_flow_document, step_fields
 
 
 class TestParsers:
@@ -347,6 +349,56 @@ def _make_workspace(tmp_path, *, full=True):
         name="gcd",
         flow=SimpleNamespace(data={}),
         config={},
+    )
+
+
+@pytest.mark.parametrize(
+    "sta,power,synthesis,corners,setup,hold,mw",
+    [
+        ("Ongoing", "Unstart", "Ongoing", [], None, None, None),
+        ("Unstart", "Ongoing", "Unstart", [], None, None, None),
+        ("Incomplete", "Invalid", "Skipped", [], None, None, None),
+        ("Ongoing", "Unstart", "Success", ["POST_SYNTHESIS"], -0.5, 0.05, 2.0),
+        ("Unstart", "Success", "Success", ["POST_SYNTHESIS"], -0.5, 0.05, 3.0),
+        ("Success", "Ongoing", "Success", ["MAX_125/Cworst"], -1.0, -2, None),
+        (None, None, None, ["MAX_125/Cworst"], -1.0, None, 3.0),
+    ],
+)
+def test_report_uses_only_current_timing_and_power_sources(
+    tmp_path, sta, power, synthesis, corners, setup, hold, mw
+):
+    if sta is not None:
+        steps = [
+            {"name": "synthesis", "tool": "yosys", "state": synthesis},
+            {"name": "sta", "tool": "ecc", "state": sta},
+            {"name": "power_analysis", "tool": "ecc", "state": power},
+        ]
+        _write_json(tmp_path / "home/flow.json", current_flow_document(steps))
+    config = tmp_path / "sta.json"
+    _write_json(
+        config,
+        {"liberty": [{"corner": "MAX", "temperature": 125}], "signoff": [{"MAX": ["Cworst"]}]},
+    )
+    _write_json(tmp_path / "sta_ecc/feature/MAX_125/Cworst/qor_summary.json", {"setup_wns": -1})
+    _write_json(tmp_path / "sta_ecc/analysis/qor_metrics.json", {"hold_wns": -2})
+    _write_json(
+        tmp_path / "power_analysis_ecc/feature/power_analysis.step.json", {"total_power_mw": 99}
+    )
+    report = tmp_path / "power_analysis_ecc/report"
+    report.mkdir()
+    (report / "power_analysis.rpt").write_text("Total Dynamic Power = 3 mW")
+    synth = tmp_path / "synthesis_yosys/report"
+    synth.mkdir(parents=True)
+    (synth / "qor_summary.rpt").write_text("clk -0.5 -1 3 450MHz 0.05 0 0")
+    (synth / "power.rpt").write_text("Total Dynamic Power = 2 mW")
+
+    data = collect_workspace_report(SimpleNamespace(directory=tmp_path, config={"sta": config}))
+
+    assert [row.corner for row in data.multi_corner_timing] == corners
+    assert (data.timing.setup_wns_ns, data.timing.hold_wns_ns, data.power.total_power_mw) == (
+        setup,
+        hold,
+        mw,
     )
 
 

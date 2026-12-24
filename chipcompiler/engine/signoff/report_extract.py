@@ -4,7 +4,7 @@ import dataclasses
 import re
 from pathlib import Path
 
-from chipcompiler.data import StepEnum
+from chipcompiler.data import StateEnum, StepEnum
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.engine.signoff.report_data import (
     PARAMETERS_STAGE,
@@ -408,14 +408,15 @@ def _step_metric_payloads(step_dir: Path) -> list[dict]:
     return [payload for payload in payloads if payload]
 
 
-def _sta_corner_reports(
-    workspace, workspace_root: Path, directories: StepDirectories
-) -> tuple[dict, dict | None]:
-    """Return STA corner timing plus the dedicated iPW power payload."""
+def _step_has_current_results(flow_states: dict[str, str], step_name: str) -> bool:
+    # Inherited steps and workspaces without a ledger have no recorded state.
+    return step_name not in flow_states or flow_states[step_name] == StateEnum.Success.value
+
+
+def _read_sta_corners(workspace, directories: StepDirectories) -> dict[str, dict]:
     from chipcompiler.tools.ecc import sta_qor
 
     corners: dict[str, dict] = {}
-    power_payload = None
     feature_root = directories.path(StepEnum.STA) / "feature"
     report_root = directories.path(StepEnum.STA) / "report"
     for label, feature_dir in sta_qor.configured_sta_artifact_directories(workspace, feature_root):
@@ -433,13 +434,25 @@ def _sta_corner_reports(
             payload.setdefault("violating_endpoints_hold", rpt.hold_nvp)
         if payload:
             corners[label] = payload
-    power_rpt = parse_power_rpt(
-        _read_text(power_report_source_path(directories.path(StepEnum.POWER_ANALYSIS)))
-    )
-    if power_rpt.total_power_mw is not None:
-        power_payload = dataclasses.asdict(power_rpt)
+    return corners
 
-    if not corners:
+
+def _sta_corner_reports(
+    workspace, directories: StepDirectories, flow_states: dict[str, str]
+) -> tuple[dict, dict | None]:
+    """Return STA corner timing plus the dedicated iPW power payload."""
+    corners = {}
+    if _step_has_current_results(flow_states, StepEnum.STA.value):
+        corners = _read_sta_corners(workspace, directories)
+
+    power_payload = None
+    if _step_has_current_results(flow_states, StepEnum.POWER_ANALYSIS.value):
+        power_path = power_report_source_path(directories.path(StepEnum.POWER_ANALYSIS))
+        power_rpt = parse_power_rpt(_read_text(power_path))
+        if power_rpt.total_power_mw is not None:
+            power_payload = dataclasses.asdict(power_rpt)
+
+    if not corners and _step_has_current_results(flow_states, StepEnum.SYNTHESIS.value):
         # syn_sta-style workspace: post-synthesis STA lives in synthesis_yosys.
         synth_report = directories.path(StepEnum.SYNTHESIS) / "report"
         rpt = parse_qor_summary_rpt(_read_text(synth_report / "qor_summary.rpt"))
@@ -474,12 +487,18 @@ def collect_workspace_report(workspace) -> DesignReportData:
         except (OSError, ValueError):
             parameters = {}
 
-    directories = StepDirectories.from_records(
-        workspace_root, flow.get("steps", []) if isinstance(flow, dict) else []
-    )
+    steps = flow.get("steps", []) if isinstance(flow, dict) else []
+    directories = StepDirectories.from_records(workspace_root, steps)
+    flow_states = {
+        step["name"]: step.get("state", "")
+        for step in steps
+        if isinstance(step, dict) and "name" in step
+    }
     # Report stages are the flow step names (``placement``, ``sta``).
     step_metrics: dict[str, dict] = {}
     for step_name in directories.reader_step_names():
+        if not _step_has_current_results(flow_states, step_name):
+            continue
         step_dir = directories.path(step_name)
         if not step_dir.is_dir():
             continue
@@ -489,7 +508,7 @@ def collect_workspace_report(workspace) -> DesignReportData:
         if merged:
             step_metrics[step_name] = merged
 
-    corners, power_payload = _sta_corner_reports(workspace, workspace_root, directories)
+    corners, power_payload = _sta_corner_reports(workspace, directories, flow_states)
     if power_payload:
         step_metrics.setdefault(StepEnum.POWER_ANALYSIS, {}).update(power_payload)
 

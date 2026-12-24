@@ -245,15 +245,20 @@ def test_power_analysis_runs_multicorner_signoff_deduplicating_nominal(tmp_path,
     }
 
 
-def test_power_analysis_dispatches_extra_corners_to_the_shared_runner(tmp_path, monkeypatch):
+def test_power_analysis_dispatches_extra_corners_to_the_shared_runner(
+    tmp_path, monkeypatch, capsys
+):
     case = _Case(tmp_path, monkeypatch)
     dispatched: list[dict] = []
     inline = inline_corner_runner(case.module)
 
-    def run_corners(tasks, workers, check):
+    def run_corners(target, tasks, workers, check, *, completed_offset, total_corners):
+        assert target is power_multicorner._power_corner_worker
+        assert (completed_offset, total_corners) == (1, 5)
         check()
         assert workers == 1
         for db_config, snapshot, job, log_path in tasks:
+            assert job["corner_label"] == "/".join(job["output_dir"].parts[-2:])
             dispatched.append(
                 {
                     "db_config": db_config,
@@ -265,9 +270,15 @@ def test_power_analysis_dispatches_extra_corners_to_the_shared_runner(tmp_path, 
             )
         inline(tasks, workers, check)
 
-    monkeypatch.setattr(ecc_runner, "run_power_corner_processes", run_corners)
+    monkeypatch.setattr(
+        ecc_runner, "run_power_corner_processes", power_multicorner.run_power_corner_processes
+    )
+    monkeypatch.setattr(power_multicorner, "run_corner_processes", run_corners)
 
     assert case.run() is True
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("[progress]")]
+    assert lines[0] == "[progress] corners 0/5 completed (active: TYP_25/TYPICAL)"
+    assert lines[1].startswith("[progress] corners 1/5 completed (latest: TYP_25/TYPICAL ")
     assert [entry["output_dir"].parts[-2:] for entry in dispatched] == [
         ("MAX_125", "Cworst"),
         ("WCL_m40", "RCworst"),

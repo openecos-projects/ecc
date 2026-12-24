@@ -4,7 +4,7 @@ Parallel STA applies to every workspace's `sta` step. The generated STA
 configuration supplies the upper bound; memory headroom limits dispatch.
 """
 
-import shutil
+import time
 from contextlib import suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,11 +15,11 @@ from chipcompiler.tools.ecc import runner
 from chipcompiler.tools.ecc.corner_runner import (
     check_cancelled,
     corner_workers,
+    emit_corner_progress,
     isolated_corner_module,
     run_corner_processes,
 )
-from chipcompiler.tools.ecc.sta_artifacts import copy_sta_artifact, discard_sta_outputs
-from chipcompiler.tools.ecc.sta_qor import sta_artifact_directory
+from chipcompiler.tools.ecc.sta_artifacts import copy_sta_artifact, run_sta_attempt
 from chipcompiler.utility.path import MissingPathError, require_path
 
 
@@ -37,6 +37,21 @@ def run_timing_corner(module, context, **job):
     anchor_native_capture()
     module.run_timing(**job)
     analysis_event("corner_completed", "run sta", context)
+
+
+def serial_timing_runner(module, total: int):
+    completed = 0
+
+    def execute(context, **job):
+        nonlocal completed
+        label = job["corner"]
+        emit_corner_progress(completed, total, active=[label])
+        started = time.monotonic()
+        run_timing_corner(module, context, **job)
+        completed += 1
+        emit_corner_progress(completed, total, latest=label, elapsed_s=time.monotonic() - started)
+
+    return execute
 
 
 def _run_corner(db_config, snapshot, job, log_path):
@@ -115,27 +130,10 @@ class _ParallelTiming:
 
 
 def run_parallel_sta(workspace, step, ecc_module, workers):
-    items = runner.collect_sta_signoff_items(workspace, step)
-    destinations = []
-    for item in items:
-        for root in (step.report.dir, step.feature.dir):
-            path = sta_artifact_directory(
-                root or "", item["corner"], item["temperature"], item["rcx_corner"]
-            )
-            if path is not None:
-                destinations.append(path)
-                discard_sta_outputs(path)
-    # A failed rerun must not expose old aggregate metrics as current evidence.
-    try:
-        analysis = require_path(step.analysis.dir, "STA analysis directory")
-    except MissingPathError:
-        return False
-    if analysis.is_dir():
-        for path in analysis.iterdir():
-            if path.is_file():
-                path.unlink()
-    succeeded = False
-    try:
+    def execute() -> bool:
+        items = runner.collect_sta_signoff_items(workspace, step)
+        if not step.analysis.dir:
+            return False
         module = runner.get_eda_instance(workspace, step, ecc_module)
         if module is None:
             return False
@@ -146,13 +144,8 @@ def run_parallel_sta(workspace, step, ecc_module, workers):
                 proxy = _ParallelTiming(
                     module, workspace, step, workers, len(items), Path(directory)
                 )
-                succeeded = runner.run_prepared_sta(workspace, step, module, proxy.run_timing)
-                return succeeded
+                return runner.run_prepared_sta(workspace, step, module, proxy.run_timing)
         except MissingPathError:
             return False
-    finally:
-        if not succeeded:
-            for path in destinations:
-                discard_sta_outputs(path)
-            if analysis.is_dir():
-                shutil.rmtree(analysis)
+
+    return run_sta_attempt(step, execute)

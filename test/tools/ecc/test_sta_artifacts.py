@@ -4,10 +4,76 @@ from pathlib import Path
 
 import pytest
 
+from chipcompiler.data import Workspace
+from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.sta_artifacts import (
     discard_sta_run_outputs,
+    discard_sta_step_artifacts,
     publish_sta_artifacts,
 )
+
+
+@pytest.mark.parametrize("startup", [True, False])
+def test_discard_sta_step_artifacts_preserves_diagnostics_on_failure(tmp_path, startup):
+    step = build_step(Workspace(directory=tmp_path), "sta", None, None)
+    build_step_space(step)
+    root = step.directory
+    assert root is not None
+    for folder in ("report", "feature"):
+        corner = root / folder / "REMOVED_125" / "RCworst"
+        corner.mkdir(parents=True)
+        (corner / "qor_summary.json").touch()
+    for filename in (
+        "report/sta.rpt",
+        "report/gcd.sdf.gz",
+        "feature/sta.step.json",
+        "feature/sta.db.json",
+        "feature/paths.gdisplay",
+        "analysis/qor_metrics.json",
+        "analysis/qor_summary.json",
+        "analysis/qor_hotspots.json",
+        "analysis/sta_timing_issues.json",
+        "analysis/sta_statis.csv",
+        "checklist.json",
+        "log/sta-corner-12.log",
+        "log/sta.log",
+        "log/pw-corner-1.log",
+        "report/notes.txt",
+    ):
+        (root / filename).write_text("diagnostic")
+
+    discard_sta_step_artifacts(step, clear_corner_logs=startup)
+
+    assert list((root / "report").iterdir()) == [root / "report/notes.txt"]
+    assert not any((root / "feature").iterdir())
+    assert not any((root / "analysis").iterdir())
+    assert not (root / "checklist.json").exists()
+    logs = {"sta.log", "pw-corner-1.log"}
+    if not startup:
+        logs.add("sta-corner-12.log")
+    assert {p.name: p.read_text() for p in (root / "log").iterdir()} == dict.fromkeys(
+        logs, "diagnostic"
+    )
+
+
+def test_sta_cleanup_does_not_follow_linked_directories(tmp_path):
+    step = build_step(Workspace(directory=tmp_path), "sta", None, None)
+    root = step.directory
+    assert root is not None
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    for name in ("report", "feature", "analysis", "log"):
+        (root / name).symlink_to(outside)
+    files = {"sta.db.json", "sta.step.json", "sta.rpt", "qor_summary.json", "sta-corner-1.log"}
+    for name in files:
+        (outside / name).touch()
+    (root / "checklist.json").symlink_to(outside / "sta.step.json")
+
+    discard_sta_step_artifacts(step, clear_corner_logs=True)
+
+    assert {p.name for p in outside.iterdir()} == files
+    assert (root / "checklist.json").is_symlink()
 
 
 def _seed_sta_temp_outputs(work_dir: Path) -> None:

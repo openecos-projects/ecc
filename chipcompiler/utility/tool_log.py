@@ -22,7 +22,7 @@ import os
 import re
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
-from typing import NamedTuple
+from typing import BinaryIO, NamedTuple
 
 TRACEBACK_HEADER = "Traceback (most recent call last):"
 
@@ -33,7 +33,7 @@ EXCEPTION_RE = re.compile(
     r"|^(?:KeyboardInterrupt|SystemExit|StopIteration|GeneratorExit)$"
 )
 
-_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\[[0-9;?]*$")
 # ECC-Tools prefix: [<MODULE> <yyyymmdd> <hh:mm:ss> <id> <file:line> <Level> <func>]
 _GLOG = r"^\[[A-Za-z]+ \d{8} [\d:.]+ \S+ \S+ "
 
@@ -144,10 +144,44 @@ class LogMark(NamedTuple):
         try:
             with open(log_file, "rb") as handle:
                 stat = os.fstat(handle.fileno())
-                handle.seek(max(0, stat.st_size - _MARK_BYTES))
-                return cls(stat.st_size, stat.st_mtime_ns, handle.read(_MARK_BYTES))
+                length = min(stat.st_size, _MARK_BYTES)
+                handle.seek(stat.st_size - length)
+                return cls(stat.st_size, stat.st_mtime_ns, handle.read(length))
         except OSError:
             return None
+
+    def offset_in(self, handle: BinaryIO, stat: os.stat_result) -> int:
+        """Start after the mark for an untouched or appended log, at zero for a rewrite."""
+        if stat.st_size == self.size and stat.st_mtime_ns == self.mtime_ns:
+            return self.size
+        if stat.st_size > self.size:
+            handle.seek(self.size - len(self.tail))
+            if handle.read(len(self.tail)) == self.tail:
+                return self.size
+        return 0
+
+
+def read_log_tail_since(
+    log_file: str | os.PathLike | None, since: LogMark | None, max_bytes: int = 8192
+) -> tuple[list[str], tuple[int, int] | None]:
+    """Non-empty lines in the bounded tail of this attempt, and the log's size and mtime."""
+    if not log_file:
+        return [], None
+    try:
+        with open(log_file, "rb") as handle:
+            stat = os.fstat(handle.fileno())
+            offset = since.offset_in(handle, stat) if since else 0
+            if offset == stat.st_size:
+                return [], None
+            start = max(offset, stat.st_size - max_bytes)
+            handle.seek(start)
+            tail = handle.read(stat.st_size - start).decode("utf-8", errors="replace")
+    except OSError:
+        return [], None
+    if not tail.endswith(("\n", "\r")):
+        tail = tail.rpartition("\n")[0]
+    lines = [line for text in tail.splitlines() if (line := strip_ansi(text).strip())]
+    return lines, (stat.st_size, stat.st_mtime_ns)
 
 
 def read_log_lines(
@@ -161,18 +195,16 @@ def read_log_lines(
         return None
     try:
         with open(log_file, "rb") as handle:
-            mtime_ns = os.fstat(handle.fileno()).st_mtime_ns
-            data = handle.read()
+            offset = since.offset_in(handle, os.fstat(handle.fileno())) if since else 0
+            handle.seek(0)
+            before = handle.read(offset).decode("utf-8", errors="replace")
+            lines = handle.read().decode("utf-8", errors="replace").splitlines()
     except OSError:
         return None
-    earlier = 0
-    if since is not None:
-        before = data[: since.size]
-        untouched = len(data) == since.size and mtime_ns == since.mtime_ns
-        if untouched or (len(data) > since.size and before.endswith(since.tail)):
-            earlier = len(before.decode("utf-8", errors="replace").splitlines())
-    lines = data.decode("utf-8", errors="replace").splitlines()
-    return [""] * earlier + lines[earlier:]
+    earlier = len(before.splitlines())
+    if lines and before and not before.endswith(("\n", "\r")):
+        earlier -= 1
+    return [""] * earlier + lines
 
 
 #: Lines that may separate the errors a tool stopped on from each other and from
@@ -235,11 +267,15 @@ def _message_shape(text: str) -> str:
 _PLACEMENT_ITERATION = re.compile(
     r"\biteration\s+(\d+),.*?\bHPWL ([-+.\dEe]+),\s*Overflow ([-+.\dEe]+)"
 )
+_CORNER_PROGRESS = re.compile(r"\[progress\]\s+corners\s+(\d+)/(\d+)\s+completed\b")
 
 
 def progress_fields(line: str) -> dict[str, int | float] | None:
     """How far a tool is, read from one of its progress lines; None for other lines."""
-    match = _PLACEMENT_ITERATION.search(strip_ansi(line))
+    text = strip_ansi(line)
+    if match := _CORNER_PROGRESS.search(text):
+        return {"completed_corners": int(match[1]), "total_corners": int(match[2])}
+    match = _PLACEMENT_ITERATION.search(text)
     if match is None:
         return None
     return {

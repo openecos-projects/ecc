@@ -192,6 +192,65 @@ class TestSelectedStepNames:
 
 
 class TestRunFrom:
+    @pytest.mark.parametrize("name", ["placement", "sta"])
+    def test_prepare_resets_only_the_executing_step_before_dispatch(
+        self, tmp_path, monkeypatch, name
+    ):
+        from chipcompiler.tools.ecc.builder import build_step, build_step_space
+
+        flow = _make_run_flow(tmp_path, [(name, "Success"), ("harden", "Success")])
+        step = build_step(flow.workspace, name, None, None)
+        flow.workspace_steps[0] = step
+        build_step_space(step)
+        root = step.directory
+        assert root is not None
+        subflow = root / "subflow.json"
+        step.subflow.steps = [{"name": "load data", "state": "Success", "runtime": "1s"}]
+        subflow.write_text(json.dumps({"steps": step.subflow.steps}))
+        stale = [root / "analysis/qor_metrics.json", root / "checklist.json"]
+        if name == "sta":
+            stale.extend([root / "feature/sta.step.json", root / "log/sta-corner-1.log"])
+            stale.append(root / "report/OLD_125/RCworst/qor_summary.rpt")
+        for path in stale:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        stale.append(_write_output(flow, name))
+        downstream = _write_output(flow, "harden")
+
+        def run_step(current, **kwargs):
+            assert not any(path.exists() for path in stale)
+            expected = {
+                "name": "load data",
+                "state": "Unstart",
+                "runtime": "",
+                "peak memory (mb)": 0,
+                "info": {},
+            }
+            assert current.subflow.steps == json.loads(subflow.read_text())["steps"] == [expected]
+            flow.set_state(name, "ecc", StateEnum.Ongoing)
+            flow.set_state(name, "ecc", StateEnum.Imcomplete)
+            return StateEnum.Imcomplete
+
+        monkeypatch.setattr(flow, "run_step", run_step)
+        assert rerun.run_from(flow, name).failed == name
+        assert _flow_states(flow) == ["Incomplete", "Unstart"]
+        assert downstream.read_text() == "old"
+
+    def test_prepare_skips_links_and_noncanonical_subflow(self, tmp_path, monkeypatch):
+        flow = _make_run_flow(tmp_path, [("placement", "Success")])
+        step = flow.workspace_steps[0]
+        step.directory.mkdir()
+        external = tmp_path / "subflow.json"
+        external.write_text('{"steps": [{"state": "Success"}]}')
+        step.subflow.path = external
+        (step.directory / "analysis").symlink_to(tmp_path)
+        checklist = step.directory / "checklist.json"
+        checklist.symlink_to(external)
+        _fake_execution(flow, monkeypatch)
+        assert rerun.run_from(flow, "placement").ok
+        assert json.loads(external.read_text()) == {"steps": [{"state": "Success"}]}
+        assert checklist.is_symlink()
+
     def test_reexecutes_suffix_and_clears_only_executed_outputs(self, monkeypatch, tmp_path):
         flow = _make_run_flow(
             tmp_path,

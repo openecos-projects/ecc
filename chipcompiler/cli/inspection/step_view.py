@@ -18,6 +18,7 @@ from chipcompiler.utility.json import JsonObject, json_read
 
 SECTIONS = ("feature", "analysis", "checklist", "outputs")
 
+_NO_CURRENT_RESULT_STATES = frozenset({"unstart", "pending", "ongoing", "skipped"})
 _HOME_CHECKLIST_PATH = ("home", "checklist.json")
 _MAX_FLATTEN_DEPTH = 3
 
@@ -44,6 +45,9 @@ class _StepEntry:
         if self.flow is not None:
             return flow_step_status(self.flow.get("state", ""))
         return "unknown"  # dir-discovered step with no flow record
+
+    def has_result_artifacts(self) -> bool:
+        return self.state() not in _NO_CURRENT_RESULT_STATES
 
     def runtime(self) -> str | None:
         runtime = (self.flow or {}).get("runtime", "")
@@ -264,6 +268,8 @@ def _checklist_records(entry: _StepEntry, workspace_dir: str) -> list[dict]:
     if isinstance(step_data, dict) and isinstance(step_data.get("checklist"), list):
         data, source = step_data, "step"
     else:
+        if entry.state() not in {"success", "unknown"}:
+            return []
         home = json_read(os.path.join(workspace_dir, *_HOME_CHECKLIST_PATH))
         names = entry.selectors | {entry.display}
         items = [
@@ -364,7 +370,7 @@ def build_step_overview_records(workspace_dir: str, project=None, run_id=None) -
     for entry in entries:
         metrics = quality = checklist_status = None
         blocked = 0
-        if entry.directory is not None:
+        if entry.directory is not None and entry.has_result_artifacts():
             summary = json_read(os.path.join(entry.directory, "analysis", "qor_summary.json"))
             metrics = summary.get("metric_count") if isinstance(summary, dict) else None
             quality = summary.get("quality_status") if isinstance(summary, dict) else None
@@ -423,12 +429,14 @@ def build_step_detail_records(
             from chipcompiler.cli.inspection.step_outputs import output_records
 
             section_records = output_records(workspace_dir, entry.token, entry.state())
+        elif not entry.has_result_artifacts():
+            section_records = []
         elif section == "feature":
-            section_records = _feature_records(entry, workspace_dir) if entry.directory else []
+            section_records = _feature_records(entry, workspace_dir)
         elif section == "analysis":
-            section_records = _analysis_records(entry, workspace_dir) if entry.directory else []
+            section_records = _analysis_records(entry, workspace_dir)
         else:
-            section_records = _checklist_records(entry, workspace_dir) if entry.directory else []
+            section_records = _checklist_records(entry, workspace_dir)
         if not section_records:
             records.append(
                 {"step": entry.token, "section": section, "section_status": "unavailable"}

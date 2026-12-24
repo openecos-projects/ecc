@@ -30,6 +30,7 @@ from chipcompiler.cli.rendering.progress import (
 from chipcompiler.data import LogPaths, StateEnum
 from chipcompiler.engine import ExecutionPlan, execute
 from chipcompiler.utility.log import redirect_stdio_to_file
+from chipcompiler.utility.tool_log import LogMark
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
 
@@ -260,6 +261,22 @@ class TestLatestLogLine:
 
 
 class TestIncrementalLogTail:
+    def test_first_poll_includes_immediate_output_but_not_the_previous_attempt(self, tmp_path):
+        log = tmp_path / "sta.log"
+        log.write_text("old result without a newline")
+        mark = LogMark.take(log)
+        with log.open("a") as stream:
+            stream.write("new result\n")
+        tail = progress._IncrementalLogTail(log, "sta", since=mark)
+        assert tail.poll() == "new result"
+
+    def test_first_poll_detects_overwrite_beyond_previous_end(self, tmp_path):
+        log = tmp_path / "sta.log"
+        log.write_text("old\n")
+        tail = progress._IncrementalLogTail(log, "sta", since=LogMark.take(log))
+        log.write_text("new longer result\n")
+        assert tail.poll() == "new longer result"
+
     def test_reads_only_appended_complete_lines(self, tmp_path):
         log = tmp_path / "step.log"
         log.write_text("first\n")
@@ -1158,7 +1175,13 @@ class TestFailureContextIntegration:
 
     def _failing_flow(self, tmp_path):
         log_file = tmp_path / "synth.log"
-        log_file.write_text("line 1\nline 2\nError: something failed\nline 4\n")
+        log_file.write_text("Error: previous attempt\n")
+
+        def fail(_flow, _step):
+            with log_file.open("a") as stream:
+                stream.write("line 2\nError: something failed\nline 4\n")
+            return StateEnum.Imcomplete
+
         workspace: Any = _make_ws(str(tmp_path))
         workspace.flow.data["steps"] = [
             {"name": "synthesis", "tool": "yosys", "failure": SYNTHESIS_FAILURE}
@@ -1166,7 +1189,7 @@ class TestFailureContextIntegration:
         return _make_flow(
             workspace,
             [_make_step("synthesis", "yosys", str(log_file))],
-            lambda self, s: StateEnum.Imcomplete,
+            fail,
         )
 
     def test_failed_step_prints_why_it_failed(self, tmp_path):
@@ -1190,7 +1213,27 @@ class TestFailureContextIntegration:
         plain = _strip_ansi("".join(buf.written))
         assert "reason: Error: something failed (tool_error)" in plain
         assert "error: synth.log" in plain
+        assert "previous attempt" not in plain
+        assert "line 4" in plain
         assert "For more log info:" in plain
+
+    def test_verbose_gate_block_shows_reason_without_previous_attempt_log(self, tmp_path):
+        log_file = tmp_path / "floorplan.log"
+        log_file.write_text("Error: previous attempt\n")
+        step = _make_step("floorplan", "ecc", log_file)
+        workspace: Any = _make_ws(str(tmp_path))
+        failure = {"kind": "gate_blocked", "summary": "Synthesis checklist blocked floorplan"}
+        workspace.flow.data["steps"] = [{"name": "floorplan", "tool": "ecc", "failure": failure}]
+        stream = io.StringIO()
+        sink = progress.RunProgressEventSink(
+            RunProgressRenderer(stream), workspace, project=None, run_id=None, verbose=True
+        )
+
+        sink.on_step_completed(step, StateEnum.Invalid)
+
+        output = stream.getvalue()
+        assert "reason: Synthesis checklist blocked floorplan (gate_blocked)" in output
+        assert "previous attempt" not in output
 
     def test_successful_step_no_context_block(self, tmp_path):
         log_file = tmp_path / "synth.log"
@@ -1260,12 +1303,15 @@ class TestFailureContextIntegration:
 
     def test_context_block_no_blank_lines_between_rows(self, tmp_path):
         log_file = tmp_path / "synth.log"
-        log_file.write_text("line one\nline two\nError: boom\nline four\n")
+
+        def fail(_flow, _step):
+            log_file.write_text("line one\nline two\nError: boom\nline four\n")
+            return StateEnum.Imcomplete
 
         flow = _make_flow(
             _make_ws(str(tmp_path)),
             [_make_step("synthesis", "yosys", str(log_file))],
-            lambda self, s: StateEnum.Imcomplete,
+            fail,
         )
 
         buf = FakeTTYStderr(isatty_value=True)
@@ -1439,6 +1485,30 @@ class TestRunProgressEventSinkInterleaving:
         ]
         assert stages == (["  - run drc success 0:01:05"] if verbose else [])
         assert monitors[-1] == ("monitor", "drc")
+
+    def test_resume_uses_the_original_attempt_boundary(self, tmp_path, monkeypatch):
+        log = tmp_path / "sta.log"
+        log.write_text("Error: previous attempt\n")
+        samples = []
+
+        def start(renderer, log_path, step_name, *, since, **_kwargs):
+            tail = progress._IncrementalLogTail(log_path, step_name, since=since)
+            samples.append(tail.poll(now=0))
+            return None, None
+
+        monkeypatch.setattr(progress, "_start_log_monitor", start)
+        sink, stream = self._sink(tmp_path, verbose=True)
+        step = _make_step("sta", "ecc", str(log))
+        sink.on_step_started(step)
+        with log.open("a") as handle:
+            handle.write("Error: current attempt\n")
+        sink.on_subflow_stage(step, {"name": "load data", "state": "Success"})
+        sink.on_step_completed(step, StateEnum.Imcomplete)
+
+        assert samples == ["running sta, waiting for step log 0s...", "Error: current attempt"]
+        output = "".join(stream.written)
+        assert "previous attempt" not in output
+        assert "current attempt" in output
 
     def test_live_log_follows_most_recent_running_step(self, tmp_path, monitors):
         sink, stream = self._sink(tmp_path)

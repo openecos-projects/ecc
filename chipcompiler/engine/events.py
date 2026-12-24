@@ -21,9 +21,10 @@ reads. The events:
   the stage record (``name``, ``state``, ``runtime``, ``peak memory (mb)``);
 * ``step.skipped``: the step already succeeded or is marked Skipped;
   ``data.status``;
-* ``step.progress``: every 30 seconds while a step runs: ``data.elapsed_s``
-  and ``data.line`` (the last line of the step log); for a DreamPlace placement
-  also ``iteration``, ``hpwl`` and ``overflow``;
+* ``step.progress``: sampled every 30 seconds, emitted on the first sample and
+  on change: ``data.elapsed_s`` and ``data.line`` (last line of this attempt),
+  with ``iteration``, ``hpwl`` and ``overflow`` for DreamPlace or
+  ``completed_corners`` and ``total_corners`` for multi-corner analysis;
 * ``step.finished``: ``data.status``, ``runtime``, ``peak_memory_mb``,
   ``checklist_status`` and, for a step that did not finish, ``failure`` (the
   ledger's failure record, see ``chipcompiler.data.step.failure``);
@@ -53,18 +54,19 @@ import logging
 import os
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from chipcompiler.data import ADVISORY_FLOW_STEPS, StateEnum, is_finished_step_state
 from chipcompiler.engine.step.outcome import changed_parameters, step_metrics
-from chipcompiler.utility.tool_log import progress_fields, strip_ansi
+from chipcompiler.utility.tool_log import LogMark, progress_fields, read_log_tail_since
 
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
-#: Seconds between two ``step.progress`` events of a running step.
+#: Seconds between progress samples of a running step.
 PROGRESS_INTERVAL = 30.0
 #: Metrics every physical step records; the message of ``step.metrics`` names
 #: only the others, which are what the step itself measured.
@@ -99,6 +101,15 @@ def events_path(workspace_dir: str | os.PathLike, run_id: str) -> Path:
     return Path(workspace_dir) / "log" / f"{run_id}.events.jsonl"
 
 
+@dataclass
+class _RunningStep:
+    step: Any
+    started_monotonic: float
+    log_file: str | os.PathLike | None
+    log_mark: LogMark | None
+    last_emitted_key: tuple[str, tuple[tuple[str, int | float], ...]] | None = None
+
+
 class RunEventLog:
     """Translates the engine's execution callbacks into events of one run."""
 
@@ -112,7 +123,7 @@ class RunEventLog:
         self._failed: list[str] = []
         # Callbacks and the progress thread both write events.
         self._lock = threading.Lock()
-        self._running: dict[str, tuple[Any, float]] = {}
+        self._running: dict[str, _RunningStep] = {}
         self._stop = threading.Event()
         self._progress: threading.Thread | None = None
 
@@ -132,13 +143,15 @@ class RunEventLog:
         self._progress.start()
 
     def on_step_started(self, step: Any) -> None:
+        log_file = getattr(getattr(step, "log", None), "file", None)
+        running = _RunningStep(step, time.monotonic(), log_file, LogMark.take(log_file))
         with self._lock:
-            self._running[step.name] = (step, time.monotonic())
+            self._running[step.name] = running
         self._emit(
             "step.started",
             f"{_tag(step)} started",
             step=step,
-            data={"log": self._relative(getattr(getattr(step, "log", None), "file", None))},
+            data={"log": self._relative(log_file)},
         )
 
     def on_subflow_stage(self, step: Any, stage: dict) -> None:
@@ -235,28 +248,35 @@ class RunEventLog:
             )
 
     def _report_progress(self) -> None:
-        """Every PROGRESS_INTERVAL seconds, where each running step is."""
+        """Report the first sample and subsequent changes, not just elapsed time."""
         while not self._stop.wait(PROGRESS_INTERVAL):
             with self._lock:
-                running = list(self._running.values())
-            for step, started in running:
-                elapsed = int(time.monotonic() - started)
-                lines = _log_tail(getattr(getattr(step, "log", None), "file", None))
+                steps = list(self._running.values())
+            for running in steps:
+                step = running.step
+                lines, _ = read_log_tail_since(running.log_file, running.log_mark)
                 line = _clip(lines[-1]) if lines else ""
-                # The latest progress line of the tool, wherever it is in the tail.
                 fields = next(filter(None, map(progress_fields, reversed(lines))), {})
-                where = (
-                    f"iteration {fields['iteration']}, overflow {fields['overflow']:.3g}"
-                    if fields
-                    else line
-                )
+                where = line
+                if "iteration" in fields:
+                    where = f"iteration {fields['iteration']}, overflow {fields['overflow']:.3g}"
+                elif "completed_corners" in fields:
+                    where = line.split("[progress] ", 1)[-1]
+                key = (where, tuple(sorted(fields.items())))
+                if key == running.last_emitted_key:
+                    continue
+                running.last_emitted_key = key
+                elapsed = int(time.monotonic() - running.started_monotonic)
                 message = f"{_tag(step)} running {_clock(elapsed)}"
-                self._emit(
-                    "step.progress",
-                    f"{message}: {where}" if where else message,
-                    step=step,
-                    data={"elapsed_s": elapsed, "line": line, **fields},
-                )
+                with self._lock:
+                    if self._running.get(step.name) is running:
+                        self._write(
+                            "step.progress",
+                            f"{message}: {where}" if where else message,
+                            level="info",
+                            step=step,
+                            data={"elapsed_s": elapsed, "line": line, **fields},
+                        )
 
     def on_execution_finished(self, state: str, error: str | None) -> None:
         self._stop.set()
@@ -382,23 +402,7 @@ def _clock(seconds: int) -> str:
     return f"{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}"
 
 
-#: Bytes read from the end of a step log for its last line.
-_TAIL_BYTES = 8192
 _MAX_LINE = 200
-
-
-def _log_tail(log_file: str | None) -> list[str]:
-    """The non-empty lines at the end of a step log."""
-    if not log_file:
-        return []
-    try:
-        with open(log_file, "rb") as handle:
-            handle.seek(0, os.SEEK_END)
-            handle.seek(max(0, handle.tell() - _TAIL_BYTES))
-            tail = handle.read().decode("utf-8", errors="replace")
-    except OSError:
-        return []
-    return [line for line in (strip_ansi(text).strip() for text in tail.splitlines()) if line]
 
 
 def _clip(line: str) -> str:

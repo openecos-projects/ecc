@@ -2,6 +2,7 @@
 
 import logging
 import os
+import time
 from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
@@ -11,6 +12,7 @@ from chipcompiler.data import EccStep, StateEnum, StepEnum, Workspace
 from chipcompiler.tools.ecc.corner_runner import (
     check_cancelled,
     corner_workers,
+    emit_corner_progress,
     isolated_corner_module,
     run_corner_processes,
 )
@@ -42,6 +44,10 @@ CornerRunner = Callable[[list[tuple], int, Callable[[], None]], None]
 
 def _corner_key(item: dict) -> tuple[str, str]:
     return (str(item["corner"]), str(item["rcx_corner"]))
+
+
+def _corner_label(item: dict) -> str:
+    return f"{item['corner']}_{temperature_token(item['temperature'])}/{item['rcx_corner']}"
 
 
 def _mark_incomplete(sub_flow) -> bool:
@@ -124,7 +130,12 @@ def _power_corner_worker(db_config: str, snapshot: Path, job: dict, log_path: Pa
 
 def run_power_corner_processes(jobs: list[tuple], workers: int, check: Callable[[], None]) -> None:
     """Run power corner jobs through the shared isolated corner runner."""
-    run_corner_processes(_power_corner_worker, jobs, workers, check)
+    if not jobs:
+        check()
+        return
+    run_corner_processes(
+        _power_corner_worker, jobs, workers, check, completed_offset=1, total_corners=len(jobs) + 1
+    )
 
 
 def _publish_corner_outputs(
@@ -165,6 +176,7 @@ def _corner_job(
     for directory in (work_dir, feature_dir, log_path.parent):
         directory.mkdir(parents=True, exist_ok=True)
     job = {
+        "corner_label": _corner_label(item),
         "work_dir": work_dir,
         "feature_dir": feature_dir,
         "output_dir": data_dir,
@@ -217,6 +229,10 @@ def _run_corner_analyses(
                 tasks.append((db_config, snapshot, job, log_path))
 
         check()
+        total = len(tasks) + 1
+        label = _corner_label(nominal_item)
+        emit_corner_progress(0, total, active=[label])
+        started = time.monotonic()
         nominal_dataset = _run_ipw_once(
             workspace.logger.error,
             ecc_module,
@@ -228,6 +244,7 @@ def _run_corner_analyses(
         )
         if nominal_dataset is None:
             return None
+        emit_corner_progress(1, total, latest=label, elapsed_s=time.monotonic() - started)
         run_corners_fn(tasks, corner_workers(workspace), check)
     return nominal_dataset
 
