@@ -534,6 +534,8 @@ def edit_routes(
                     workspace_id=snapshot["workspaceId"],
                     cause=cause,
                     first_invalidated_step=invalidated[0],
+                    # Restoring a route does not republish invalidated upstream results.
+                    preserve_pending=True,
                 )
             else:
                 updated = refresh_engineering_snapshot(

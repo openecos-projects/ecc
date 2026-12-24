@@ -230,6 +230,7 @@ def invalidate_engineering_snapshot(
     workspace_id: str,
     cause: str,
     first_invalidated_step: str | None = None,
+    preserve_pending: bool = False,
 ) -> dict[str, Any]:
     current = read_engineering_snapshot(workspace)
     if current["schemaVersion"] != SNAPSHOT_SCHEMA_VERSION:
@@ -267,16 +268,18 @@ def invalidate_engineering_snapshot(
 
         flow[STEP_RESULTS_DIGEST_FIELD] = results_digest(steps)
     stale_path = _stale_snapshot_path(workspace)
-    predecessor = (
-        read_stale_engineering_snapshot(workspace) if current.get("stalePredecessor") else None
-    )
+    stale = current.get("stalePredecessor")
+    predecessor = read_stale_engineering_snapshot(workspace) if stale else None
     if not predecessor or predecessor["workspaceId"] != workspace_id:
         predecessor = current
         _write_snapshot(stale_path, current)
+    pending = set(stale["invalidatedStepIds"]) if preserve_pending and stale else set()
     invalidated = [
         str(step["name"])
-        for step in steps[invalidated_index:]
-        if isinstance(step, dict) and step.get("name")
+        for index, step in enumerate(steps)
+        if isinstance(step, dict)
+        and step.get("name")
+        and (index >= invalidated_index or str(step["name"]) in pending)
     ]
     snapshot = _build_snapshot(
         workspace,
