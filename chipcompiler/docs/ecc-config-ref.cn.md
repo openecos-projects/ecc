@@ -1037,6 +1037,8 @@ Timing optimization 是多阶段子流程：先用 `workspace.pdk.libs` 运行 s
 
 双 corner hold pass 同时加载主 corner（`-lib`）与 `sta_ecc.json` 的 `MIN` Liberty 组（`-minlib`），在保护 setup 余量的前提下修复 hold。默认 `global_routing` 模式通过 `-setRCFile` 为 `min` corner 加载分层/via RC 映射（主 corner 保留 Tech LEF 单位 RC），再在配置的布线层范围内执行 GR；`placement` 保留为显式 scalar-RC 对照模式。它不是最终 STA 的多 corner signoff，也不等价于 `MIN/RCbest` SPEF 评估。最终签核仍由 STA 按完整 `sta_ecc.json` 的 corner/SPEF 组合执行。
 
+对于 `ics55-v2`，如果 `pdk.overrides.libs` 中的双电源 IO 库在所选 `MIN` 组里没有同系列模型，ECC 会在主库所在目录查找匹配的 FF 文件，并将其加入 `hold.env_file` 的 `-minlib`。匹配依据是 PDK 文件名中的系列、所选 MIN 标准单元的核心电压和温度，以及主库的 IO 与核心电压比。显式配置的 `path` 和 `min_path` 优先，`min_path` 始终最后加载。如果无法唯一匹配，请在 `sta.liberty` 的对应 MIN 组中指定 IO 库。自动补库只作用于 Sizer hold，最终 STA 仍按 §13 配置。
+
 运行时根目录必须含 `src/sizer_os.tcl`；ECC 从 `CHIPCOMPILER_ECC_SIZER_ROOT`，或从 `PATH` 上的 `Sizer` 二进制逐级向上查找。`ecc doctor` 同时要求此 runtime root 与 Sizer 可执行文件。完整 `rtl2gds` 链需要 Sizer；对新建或 `--overwrite` 的 `rtl2gds` 目标，`ecc run` 环境预检也会检查它，缺失时会在创建 workspace 前以 `env_not_ready` 失败。已有 workspace 或 `--workspace` 重跑不执行该预检，仍可能在 Timing optimization 执行时失败。
 
 ## 7. cts（ecc-tools）
@@ -1165,8 +1167,9 @@ Harden 导出所有选中的组合，并保留 TYP/TYPICAL 作为默认模型入
 
 ics55 的 corner 命名：`Cworst/Cbest`=电容最差/最好，`RCworst/RCbest`=RC 均最差/最好，`TYPICAL`=典型。
 
-默认 `sta.liberty` 不包含 IO 库。设计使用 IO cell 时，需在 `sta.liberty` 中为每个
-corner 加入 PDK `IP/IO/ICsprout_55LLULP1233_IO_251013/liberty/` 下的 IO 库。只有三种
+默认 `sta.liberty` 不包含 IO 库。设计使用 IO cell 时，需为最终 STA 的每个角配置对应的 IO 库。
+`ics55-v2` 的库位于 `IP/IO/liberty/`。对于 `ics55-v1`，PDK 的
+`IP/IO/ICsprout_55LLULP1233_IO_251013/liberty/` 目录下只有三种
 表征可用：MAX/WCL 使用 `ss_1p08_2p97_125c`，TYP 使用 `tt_1p2_3p3_25c`，MIN/ML 使用
 `ff_1p32_3p63v_0c`。其余三个 IO 库（`ss_1p08_2p97_m40c`、`ff_1p32_3p63_125c`、
 `ff_1p32_3p63_m40c`）时序表有误，配置刷新时直接报错。IO 库表征温度可以与 corner
