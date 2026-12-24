@@ -3,6 +3,7 @@
 
 from dataclasses import asdict, fields
 from pathlib import Path
+from types import SimpleNamespace
 
 from chipcompiler.cli.core.output import disclosure_cmd
 from chipcompiler.cli.core.records import error_record, warning_record
@@ -10,6 +11,7 @@ from chipcompiler.cli.core.types import CommandResult
 
 _PDK_GDS_STEPS = frozenset({"harden", "gds", "drc", "lvs", "antenna_check"})
 _PDK_MAPPING_STEPS = frozenset({"filler", "harden"})
+_PDK_RCX_STEPS = frozenset({"rcx"})
 _PDK_SDC_STEPS = frozenset({"sta", "power_analysis", "harden"})
 
 
@@ -86,7 +88,9 @@ def pdk_issues_for_config(cfg, step_names, *, warnings=None) -> list[dict]:
     return issues
 
 
-def pdk_problem_for_project(cfg, flow_config=None, *, warnings=None) -> str | None:
+def pdk_problem_for_project(
+    cfg, flow_config=None, *, warnings=None, missing_files: list[Path] | None = None
+) -> str | None:
     """Name what the PDK lacks for a fresh run of the project's flow; None when ready.
 
     Commands that judge a PDK without running it answer with the checks
@@ -100,6 +104,13 @@ def pdk_problem_for_project(cfg, flow_config=None, *, warnings=None) -> str | No
         # Config validation reports an invalid step policy.
         plan = None
     issues = pdk_issues_for_config(cfg, plan.enabled_steps if plan else (), warnings=warnings)
+    if missing_files is not None:
+        # Reuse the selected flow's file checks rather than scanning the PDK again.
+        missing_files.extend(
+            Path(issue["path"])
+            for issue in issues
+            if issue.get("kind") in {"missing", "wrong_path"}
+        )
     failure = preflight_failure({"issues": issues})
     return failure["reason"] if failure else None
 
@@ -133,7 +144,55 @@ def whitespace_path_problem(cfg, flow_config, path: str, *, selected_steps=None)
     )
 
 
-def pdk_issues(pdk, step_names, *, check_sdc: bool = True) -> list[dict]:
+def missing_rcx_pdk_files(pdk, *, config_path: Path | None = None) -> tuple[list[dict], list[str]]:
+    """Report missing inputs; a basename match elsewhere is a hint, never a substitute."""
+    from chipcompiler.data.workspace.rcx_config import rcx_required_files
+
+    required, errors = rcx_required_files(pdk, config_path=config_path)
+    missing = [(role, path) for role, path in required if not path.is_file()]
+    matches: dict[str, list[str]] = {path.name: [] for _, path in missing}
+    if matches and pdk.root is not None:
+        for candidate in pdk.root.rglob("*"):
+            if candidate.name in matches and candidate.is_file():
+                matches[candidate.name].append(str(candidate.relative_to(pdk.root)))
+    return [
+        {
+            "role": role,
+            "path": str(path),
+            "kind": "wrong_path" if matches[path.name] else "missing",
+            "found_at": sorted(matches[path.name]),
+        }
+        for role, path in missing
+    ], errors
+
+
+def _rcx_issues(pdk, config_path: Path | None) -> list[dict]:
+    from chipcompiler.utility import JsonReadError
+
+    if config_path is not None and not config_path.is_file():
+        return []  # config_issues reports missing or corrupt workspace JSON.
+    try:
+        missing, errors = missing_rcx_pdk_files(pdk, config_path=config_path)
+    except JsonReadError:
+        return []
+    except (OSError, ValueError) as exc:
+        return [_issue("pdk-rcx", "rcx_ecc.json", str(exc))]
+
+    issues = [_issue("pdk-rcx", "rcx_ecc.json", error) for error in errors]
+    for item in missing:
+        role, path = item["role"], item["path"]
+        if item["kind"] == "wrong_path":
+            found = ", ".join(item["found_at"])
+            reason = f"RCX {role} wrong_path: expected {path}, found {found} under the PDK root."
+        else:
+            reason = f"Restore missing RCX {role}: {path}."
+        issues.append(_issue("pdk-rcx", path, reason) | item)
+    return issues
+
+
+def pdk_issues(
+    pdk, step_names, *, check_sdc: bool = True, rcx_config_path: Path | None = None
+) -> list[dict]:
     """Validate PDK files and step-specific PDK resources without mutating state."""
     if pdk is None:
         return [_issue("pdk", "", "The workspace has no loaded PDK.")]
@@ -179,6 +238,9 @@ def pdk_issues(pdk, step_names, *, check_sdc: bool = True) -> list[dict]:
                     "Restore pdk.mapping_file or reinstall the PDK with its layer map.",
                 )
             )
+
+    if selected & _PDK_RCX_STEPS:
+        issues.extend(_rcx_issues(pdk, rcx_config_path))
 
     sdc_steps = sorted(selected & _PDK_SDC_STEPS) if check_sdc else []
     if sdc_steps:
@@ -329,9 +391,23 @@ def build_run_preflight(
     step_facts, missing = planned_input_facts(steps_by_name, selected, states)
     tool_problems = tool_issues(selected_steps)
     pdk_problems = (
-        pdk_issues(getattr(workspace, "pdk", None), selected) if workspace is not None else []
+        pdk_issues(
+            getattr(workspace, "pdk", None),
+            selected,
+            rcx_config_path=getattr(workspace, "config", {}).get("rcx"),
+        )
+        if workspace is not None
+        else []
     )
-    config_problems = config_issues(workspace, selected_steps) if workspace is not None else []
+    # Existing runs preflight before EngineFlow builds the workspace steps.
+    tools = {s["name"]: s.get("tool") for s in records}
+    config_steps = [
+        steps_by_name[name]
+        if name in steps_by_name
+        else SimpleNamespace(name=name, tool=tools.get(name))
+        for name in selected
+    ]
+    config_problems = config_issues(workspace, config_steps) if workspace is not None else []
     issues = [*tool_problems, *pdk_problems, *config_problems]
     if not issues and warnings is not None:
         warnings.extend(streamout_warnings(getattr(workspace, "pdk", None), selected))
@@ -414,6 +490,7 @@ def pdk_consumers(component: str) -> frozenset[str]:
         "pdk-gds": _PDK_GDS_STEPS,
         "pdk-sdc": _PDK_SDC_STEPS,
         "pdk-layermap": _PDK_MAPPING_STEPS,
+        "pdk-rcx": _PDK_RCX_STEPS,
     }.get(component, frozenset())
 
 

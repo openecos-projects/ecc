@@ -13,8 +13,11 @@ from chipcompiler.cli.inspection.discovery import (
 from chipcompiler.cli.inspection.evidence_summary import flow_status
 from chipcompiler.cli.inspection.project_checkers import checker_evidence
 from chipcompiler.cli.inspection.qor_evidence import read_workspace_qor
-from chipcompiler.data import CheckState, SkippableStepEnum, StateEnum, StepEnum
+from chipcompiler.data import CheckState, StateEnum, StepEnum
+from chipcompiler.data.flow.policy import FlowInputStepError
 from chipcompiler.data.step import StepDirectories, recorded_step_directory
+from chipcompiler.engine.signoff.lec_evidence import PostRouteLecVerdict, evaluate_post_route_lec
+from chipcompiler.project.import_journal import read_without_recovery
 from chipcompiler.utility import JsonObject
 
 _PROFILES = {
@@ -56,6 +59,7 @@ _REQUIRED_GATES = {
 }
 
 
+@read_without_recovery()
 def check(command_input, ctx: CommandContext) -> CommandResult:
     if command_input.profile not in _PROFILES:
         return CommandResult.err(
@@ -96,12 +100,14 @@ def check(command_input, ctx: CommandContext) -> CommandResult:
         from chipcompiler.engine.signoff.lineage import resolve_signoff_lineage
 
         lineage = resolve_signoff_lineage(workspace, resolve_lineage=resolve_lineage)
-        review = (
-            inspect_signoff_package(workspace)
-            if resolve_lineage
-            else inspect_signoff_package(workspace, resolve_lineage=False)
-        )
-    harden_dir = _step_directories(root, flow_data=selected_flow).name(StepEnum.HARDEN.value)
+        try:
+            review = (
+                inspect_signoff_package(workspace)
+                if resolve_lineage
+                else inspect_signoff_package(workspace, resolve_lineage=False)
+            )
+        except (FlowInputStepError, ImportError, ValueError):
+            review = {}
 
     gates = {
         "flow_complete": _flow_gate(root, flow_data=selected_flow),
@@ -115,17 +121,34 @@ def check(command_input, ctx: CommandContext) -> CommandResult:
         "sta_hold_clean": _metric_checker_gate(
             root, "sta", "sta_hold_violation_count", flow_data=selected_flow, lineage=lineage
         ),
-        "lec_proven": _lec_gate(root, flow_data=selected_flow, lineage=lineage),
-        "final_gds_available": _artifact_gate(
-            root,
-            "Harden GDS",
-            f"{harden_dir}/checklist.json",
-        ),
-        "final_netlist_available": _netlist_artifact_gate(
-            root, flow_data=selected_flow, lineage=lineage
-        ),
     }
-    status = _overall(gates, _REQUIRED_GATES[command_input.profile])
+    required = _REQUIRED_GATES[command_input.profile]
+    if "lec_proven" in required:
+        lec = evaluate_post_route_lec(
+            root, workspace=workspace, flow_data=selected_flow, lineage=lineage
+        )
+        directories = _step_directories(root, flow_data=selected_flow)
+        harden_dir = directories.name(StepEnum.HARDEN.value)
+        gates["final_gds_available"] = _artifact_gate(
+            root, "Harden GDS", f"{harden_dir}/checklist.json"
+        )
+        if lec.status == "not_required" and workspace is not None and lineage is not None:
+            # Skipping LEC waives the proof, not the final netlist deliverable.
+            from chipcompiler.engine.signoff.discovery import filler_netlist_path
+
+            required = tuple(name for name in required if name != "lec_proven")
+            gates["lec_proven"] = {"status": "unknown", "reason": "lec_not_required"}
+            filler = lineage.resolved_steps.get(StepEnum.FILLER.value)
+            directory = filler.step_dir if filler else directories.path(StepEnum.FILLER.value)
+            gates["final_netlist_available"] = _netlist_file_gate(
+                filler.workspace_dir if filler else root,
+                filler_netlist_path(directory, workspace.design.name),
+                f"{filler.workspace_id}/" if filler else "",
+            )
+        else:
+            gates["lec_proven"] = _lec_gate(lec)
+            gates["final_netlist_available"] = _netlist_artifact_gate(lec)
+    status = _overall(gates, required)
     records = [
         {
             "signoff": "check",
@@ -137,7 +160,7 @@ def check(command_input, ctx: CommandContext) -> CommandResult:
     records.extend(
         {
             "gate": name,
-            "required": name in _REQUIRED_GATES[command_input.profile],
+            "required": name in required,
             **_contract_gate(gate),
         }
         for name in _PROFILES[command_input.profile]
@@ -415,74 +438,14 @@ def _sta_gate(root: Path, analysis: str) -> dict:
     }
 
 
-def _lec_gate(root: Path, *, flow_data: dict | None = None, lineage=None) -> dict:
-    from chipcompiler.cli.core.output import flow_step_status
-
-    lec_name = SkippableStepEnum.POST_ROUTE_LEC.value
-    flow = _read(root / "home" / "flow.json") if flow_data is None else flow_data
-    steps = flow.get("steps", []) if isinstance(flow, dict) else []
-    lec_steps = (
-        [
-            item
-            for item in steps
-            if isinstance(item, dict)
-            and isinstance(item.get("name"), str)
-            and item["name"].lower() == lec_name
-        ]
-        if isinstance(steps, list)
-        else []
-    )
-    if not lec_steps and lineage is not None:
-        resolved = getattr(lineage, "resolved_steps", {}).get(lec_name)
-        if resolved is not None:
-            ancestor_flow = _read_reconciled_flow(resolved.workspace_dir)
-            result = _lec_gate(resolved.workspace_dir, flow_data=ancestor_flow)
-            if result.get("source"):
-                result["source"] = f"{resolved.workspace_id}/{result['source']}"
-            return result
-    lec_step = lec_steps[0] if len(lec_steps) == 1 else None
-    lec_state = lec_step.get("state") if isinstance(lec_step, dict) else None
-    if not isinstance(lec_state, str) or flow_step_status(lec_state) != "success":
-        return {
-            "status": "unknown",
-            "reason": "lec_evidence_unavailable",
-            "source": None,
-        }
-    assert isinstance(lec_step, dict)
-    try:
-        lec_dir = recorded_step_directory(lec_step)
-    except ValueError:
-        return {
-            "status": "unknown",
-            "reason": "lec_evidence_unavailable",
-            "source": None,
-        }
-    result_path = root / lec_dir / "output"
-    candidates = list(result_path.glob("*_result.json")) if result_path.is_dir() else []
-    if len(candidates) != 1:
-        return {
-            "status": "unknown",
-            "reason": "lec_evidence_unavailable",
-            "source": str(result_path.relative_to(root)),
-        }
-    data = _read(candidates[0])
-    if data.get("status") == "proven":
-        return {
-            "status": "pass",
-            "reason": "lec_proven",
-            "source": str(candidates[0].relative_to(root)),
-        }
-    if data:
-        return {
-            "status": "fail",
-            "reason": "lec_not_proven",
-            "source": str(candidates[0].relative_to(root)),
-        }
-    return {
-        "status": "unknown",
-        "reason": "lec_evidence_invalid",
-        "source": str(candidates[0].relative_to(root)),
-    }
+def _lec_gate(verdict: PostRouteLecVerdict) -> dict:
+    status, reason = {
+        "proven": ("pass", "lec_proven"),
+        "stale": ("fail", "lec_stale"),
+        "not_proven": ("fail", "lec_not_proven"),
+        "invalid": ("unknown", "lec_evidence_invalid"),
+    }.get(verdict.status, ("unknown", "lec_evidence_unavailable"))
+    return {"status": status, "reason": reason, "source": verdict.source, "stale": verdict.stale}
 
 
 def _artifact_gate(root: Path, label: str, checklist: str) -> dict:
@@ -515,45 +478,33 @@ def _artifact_gate(root: Path, label: str, checklist: str) -> dict:
     }
 
 
-def _netlist_artifact_gate(root: Path, *, flow_data: dict | None = None, lineage=None) -> dict:
-    lec_name = SkippableStepEnum.POST_ROUTE_LEC.value
-    lec_dir = _step_directories(root, flow_data=flow_data).name(lec_name)
-    result_path = root / lec_dir / "output"
-    candidates = list(result_path.glob("*_result.json")) if result_path.is_dir() else []
-    if not candidates and lineage is not None:
-        resolved = getattr(lineage, "resolved_steps", {}).get(lec_name)
-        if resolved is not None:
-            ancestor_flow = _read_reconciled_flow(resolved.workspace_dir)
-            result = _netlist_artifact_gate(resolved.workspace_dir, flow_data=ancestor_flow)
-            if result.get("source"):
-                result["source"] = f"{resolved.workspace_id}/{result['source']}"
-            return result
-    if len(candidates) != 1:
+def _netlist_artifact_gate(verdict: PostRouteLecVerdict) -> dict:
+    if verdict.result_json is None:
         return {
             "status": "unknown",
             "reason": "artifact_evidence_unavailable",
-            "source": f"{lec_dir}/output",
+            "source": verdict.source,
         }
-    result = _read(candidates[0])
-    relative = result.get("gate_verilog")
+    relative = _read(verdict.result_json).get("gate_verilog")
     if not isinstance(relative, str):
-        return {
-            "status": "unknown",
-            "reason": "artifact_path_invalid",
-            "source": str(candidates[0].relative_to(root)),
-        }
-    evidence = inspect_artifact(root, relative, include_hash=True)
+        return {"status": "unknown", "reason": "artifact_path_invalid", "source": verdict.source}
+    return _netlist_file_gate(verdict.proof_root, relative, verdict.source_prefix)
+
+
+def _netlist_file_gate(root: Path, path: str | Path, prefix: str) -> dict:
+    evidence = inspect_artifact(root, path, include_hash=True)
+    source = prefix + evidence["path"]
     if evidence["availability"] != "available" or evidence["bytes"] == 0:
         reason = (
             "artifact_outside_workspace"
             if evidence["availability"] == "outside_workspace"
             else "artifact_unavailable"
         )
-        return {"status": "unknown", "reason": reason, "source": str(relative)}
+        return {"status": "unknown", "reason": reason, "source": source}
     return {
         "status": "pass",
         "reason": "artifact_available",
-        "source": evidence["path"],
+        "source": source,
         "bytes": evidence["bytes"],
         "sha256": evidence["sha256"],
     }

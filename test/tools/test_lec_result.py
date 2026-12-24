@@ -135,6 +135,20 @@ def test_rtl_whose_inputs_cannot_be_identified_is_never_proven(tmp_path, option)
     assert lec_result_status(result, golden_verilog=golden, gate_verilog=gate) == "stale"
 
 
+def test_relative_recorded_and_expected_paths_share_the_proof_root(tmp_path, monkeypatch):
+    from chipcompiler.tools.lec_result import lec_result_is_proven
+
+    root = tmp_path / "workspace"
+    _tree(root, {"golden.v": "design", "gate.v": "gate", "copy.v": "gate"})
+    monkeypatch.chdir(root)
+    result = _proven_result(root, "golden.v", "gate.v", golden_kind="netlist")
+    monkeypatch.chdir(tmp_path)
+    assert lec_result_is_proven(
+        result, golden_verilog="golden.v", gate_verilog="gate.v", base_dir=root
+    )
+    assert lec_result_status(result, gate_verilog="copy.v", base_dir=root) == "stale"
+
+
 @pytest.mark.parametrize("suffix", [".v", ".v.gz"])
 def test_golden_name_keeps_entire_netlist_suffix(tmp_path, suffix):
     from chipcompiler.tools.lec_result import derive_golden_path

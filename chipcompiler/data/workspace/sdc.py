@@ -265,29 +265,24 @@ def signoff_sdc_path(
 def _clock_limits(
     clocks: tuple[PrimaryClock, ...], inputs: SdcInputs, *, has_io_cells: bool | None
 ) -> list[str]:
-    lines = []
-    if inputs.has_generated_clocks:
-        loop = [
-            "foreach_in_collection timing_clock [all_clocks] {",
-            "    set timing_period [get_attribute $timing_clock period]",
-        ]
-    else:
-        lines.append("set timing_clock_periods {}")
-        for clock in clocks:
-            period = clock.period
-            lines.append(f"lappend timing_clock_periods {_tcl_word(clock.name)} {period}")
-            if has_io_cells is False and clock.source_kind != "pin":
-                lines.extend(
-                    [
-                        f"if {{[llength [get_ports -quiet {_tcl_word(clock.target)}]]}} {{",
-                        f"    lappend timing_clock_periods {_tcl_word('V' + clock.name)} {period}",
-                        "}",
-                    ]
-                )
-        loop = [
-            "foreach {timing_name timing_period} $timing_clock_periods {",
-            "    set timing_clock [get_clocks $timing_name]",
-        ]
+    lines = ["set timing_clock_periods {}"]
+    for clock in clocks:
+        period = clock.period
+        lines.append(f"lappend timing_clock_periods {_tcl_word(clock.name)} {period}")
+        if has_io_cells is False and clock.source_kind != "pin":
+            lines.extend(
+                [
+                    f"if {{[llength [get_ports -quiet {_tcl_word(clock.target)}]]}} {{",
+                    f"    lappend timing_clock_periods {_tcl_word('V' + clock.name)} {period}",
+                    "}",
+                ]
+            )
+    for name, period in inputs.generated_clocks(clocks):
+        lines.append(f"lappend timing_clock_periods {_tcl_word(name)} {period}")
+    loop = [
+        "foreach {timing_name timing_period} $timing_clock_periods {",
+        "    set timing_clock [get_clocks $timing_name]",
+    ]
     return [
         *lines,
         *_section("6. Clock uncertainty - setup and hold margins"),

@@ -9,6 +9,10 @@
 
 ## 0. 配置体系总览
 
+STA 文本报告默认展开中间单元的输入引脚（`sta.input_pins=1`），输入行显示连线延迟，输出行显示单元延迟。
+运行 `ecc param set sta.input_pins 0 --workspace baseline` 可将两段延迟合并到输出行。
+刷新配置后，参数写入 `sta_ecc.json` 的 `-input_pins` 字段。切换显示方式不影响到达时间和松弛量。
+
 STA 并行调度参数：`sta.max_parallel_corners` 为正整数，默认 1。实际最大值由生成的
 STA JSON 中 `signoff` 的工艺/RC corner 组合数决定（`ics55-v2` 默认 13 个组合，`ics55-v1` 默认 5 个）。
 参数目录中的范围为 `[1, null]`，`null` 表示没有固定数值上限。
@@ -361,7 +365,7 @@ timing_exceptions = '''
 - 填写 `primary_clocks`，不再填写 `design.clock_port` / `frequency_mhz`。第一条命令的对象和 `1000 / 周期(ns)` MHz 用作流程所需的单主时钟参数。留空或仅注释会在新运行开始前报错。这不代表每个原生工具都已支持多时钟优化。
 - 每个 `get_ports` 对象（以及旧式 `clock_list` 中不含 `/` 的对象）必须是顶层模块的端口：综合会用其网表（后续所有步骤读取的就是它）逐一核对，不存在时综合失败，报 `clock target '<name>' of the timing constraints is not a port of top module '<top>'` 并给出最接近的端口名。`get_pins` 对象和用户提供的完整 SDC 不做此检查。
 - 对这类 workspace，`ecc param set design.frequency_mhz VALUE --workspace NAME` 和批量调参会拒绝与第一条主时钟不同的频率。要调频，请修改项目时序输入文件中的 `-period` 并创建新 workspace；旧 `clock_list` 格式的 workspace 仍支持频率覆盖。
-- 仅主时钟的周期可由 ECC 直接计算；有派生时钟 Tcl 时，脚本用 `get_attribute` 和 `foreach_in_collection` 查询各时钟实际周期。**当前测试的 iSTA 不提供这两个命令，派生时钟模式尚不能据此宣称原生全流程通过**；不要用主时钟周期代替派生时钟周期。用户 Tcl 使用的其他命令也须由具体工具支持。
+- 主时钟和派生时钟的周期都由 ECC 计算，因为各时序引擎没有共同的命令可以查询派生时钟周期。因此 `generated_clocks` 每个逻辑行只接受一条字面量 `create_generated_clock -name NAME -source SOURCE ... TARGET`，并从 `-divide_by`、`-multiply_by`、`-edges`、`-combinational` 中选用一个；Tcl 变量、表达式和其他命令会被拒绝。主时钟依次取 `-master_clock`、`-source` 上唯一的时钟、整个设计唯一的时钟；三者都不适用时（例如 `-source` 上有多个时钟），请用 `-master_clock` 指明。在同一对象上再定义时钟须加 `-add` 和 `-master_clock`。`-source` 和 `TARGET` 可用 `get_ports`、`get_pins` 或直接写名称，不支持通配符；同名的端口和引脚是不同对象，因此若两者上都有时钟，直接写名称会被拒绝，除非用 `-master_clock` 指明主时钟。用户 Tcl 使用的其他命令须由具体工具支持。
 - 创建时，原输入文件按原字节复制到 `origin/`，解析出的五组值保存在 workspace 的 `home/params.toml`。修改项目输入文件后，使用新 workspace 读取新约束；单纯 `--resume` 不会重新导入。复制的原文件只是输入数据，不是交给时序工具的入口。
 - 迁移旧 `[params.sdc]` 配置：把 `clock_list` 的行转换成 `create_clock` 命令，并把其余四个键改成上面的名称；删除 `ecc.toml` 中该表，让 `design.sdc` 指向新文件。不再通过 `ecc param set sdc.*` 填写约束。创建 workspace、`ecc check` 和 `--resume` 都会拒绝项目中的废弃参数；这不改变 workspace 已冻结的时序输入。
 - 使用完整 SDC/Tcl 创建的旧 workspace 仍保留该冻结文件。阶段入口原样 `source` 它，再于 CTS 之前及 CTS 本身关闭传播时钟、CTS 之后开启传播时钟。这项兼容不允许新项目或新 workspace 输入完整 SDC。
@@ -1235,10 +1239,8 @@ ecc param set emir.supply_ground_nets '{"VDD":"VSS","VDDIO":"VSSIO"}' --workspac
 
 iEMIR 读取前序流程产生的已布线数据库、post-floorplan 的 PDN 位置文件
 （`NN_post_floorplan_ecc/output/power.ploc`）以及 `power_analysis`
-生成的逐实例功耗。当 PDK 同时提供 GDS 库（`pdk.gds` 或按 LEF 推导的 GDS）和
-`pdk.mapping_file` 时，ECC 会一并透传给 iEMIR，用于带 IO 环设计的运行时 GDS
-IO 单元提取；若未配置 `pdk.mapping_file`，则记录告警并跳过 GDS 提取，不影响
-无层映射文件的纯核 PDK。`ploc_file_path` 留空时沿用上述上游查找；非空时优先使用
+生成的逐实例功耗。对于带 IO 环的设计，iEMIR 直接基于 LEF PG 引脚几何与 DEF
+连接关系建立 IO 环等效电阻网络，不依赖 GDS。`ploc_file_path` 留空时沿用上述上游查找；非空时优先使用
 指定文件，可将原 floorplan 的 PLOC 接入单独创建的续跑 workspace。请使用
 EMIR 输出目录之外的绝对路径；ECC 原样传递，不复制或重新生成文件，PLOC
 必须与输入电源网格匹配。只修改项目参数不会更新已有 workspace，需要指定

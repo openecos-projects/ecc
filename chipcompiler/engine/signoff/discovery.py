@@ -21,6 +21,11 @@ from chipcompiler.data.flow.document import FlowStepEntry
 from chipcompiler.data.step import StepDirectories
 
 
+def filler_netlist_path(step_dir: Path, design: str) -> Path:
+    """The final netlist delivered independently of the LEC proof."""
+    return step_dir / "output" / f"{design}_filler.v.gz"
+
+
 class CollectorDiscoveryMixin:
     if TYPE_CHECKING:
         workspace: Workspace
@@ -155,12 +160,3 @@ class CollectorDiscoveryMixin:
             else:
                 states[step] = ""
         return states
-
-    def _requires_post_route_lec(
-        self,
-        golden_verilog: Path | None,
-        gate_verilog: Path | None,
-    ) -> bool:
-        if golden_verilog is None or not Path(golden_verilog).is_file():
-            return False
-        return bool(gate_verilog and Path(gate_verilog).is_file())

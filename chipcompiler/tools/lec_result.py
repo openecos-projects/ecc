@@ -154,15 +154,17 @@ def lec_result_status(
     *,
     golden_verilog: Path | str | None = None,
     gate_verilog: Path | str | None = None,
+    base_dir: Path | str | None = None,
 ) -> str:
     if not path or not Path(path).is_file():
         return "missing"
     data = json_read(path)
     if not isinstance(data, dict) or data.get("status") != "proven":
         return "incomplete"
-    if not _netlist_is_current(data, "golden", golden_verilog):
+    root = Path(base_dir or ".")
+    if not _netlist_is_current(data, "golden", golden_verilog, root):
         return "stale"
-    if not _netlist_is_current(data, "gate", gate_verilog):
+    if not _netlist_is_current(data, "gate", gate_verilog, root):
         return "stale"
     return "proven"
 
@@ -172,12 +174,14 @@ def lec_result_is_proven(
     *,
     golden_verilog: Path | str | None = None,
     gate_verilog: Path | str | None = None,
+    base_dir: Path | str | None = None,
 ) -> bool:
     return (
         lec_result_status(
             path,
             golden_verilog=golden_verilog,
             gate_verilog=gate_verilog,
+            base_dir=base_dir,
         )
         == "proven"
     )
@@ -187,24 +191,24 @@ def _netlist_is_current(
     data: dict,
     role: str,
     expected_path: Path | str | None,
+    root: Path,
 ) -> bool:
     recorded_path = data.get(f"{role}_verilog")
     recorded_sha = data.get(f"{role}_sha256")
     recorded_size = data.get(f"{role}_size_bytes")
-    if not recorded_path or not recorded_sha or type(recorded_size) is not int:
+    if not isinstance(recorded_path, str) or not isinstance(recorded_sha, str):
         return False
-    if expected_path and not _same_path(recorded_path, expected_path):
+    if type(recorded_size) is not int:
+        return False
+    path = root / recorded_path
+    try:
+        if not path.is_file():
+            return False
+        if expected_path:
+            expected = root / expected_path
+            if path.resolve(strict=True) != expected.resolve(strict=True):
+                return False
+    except (OSError, ValueError):
         return False
     kind = str(data.get("golden_kind", "netlist")) if role == "golden" else "netlist"
-    digest = input_digest(recorded_path, kind=kind)
-    if digest is None:
-        return False
-    sha256, size_bytes = digest
-    return sha256 == recorded_sha and recorded_size == size_bytes
-
-
-def _same_path(left: Path | str, right: Path | str) -> bool:
-    try:
-        return Path(left).resolve() == Path(right).resolve()
-    except OSError:
-        return False
+    return input_digest(path, kind=kind) == (recorded_sha, recorded_size)

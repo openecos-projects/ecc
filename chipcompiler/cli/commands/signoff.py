@@ -58,7 +58,7 @@ def inspect_cmd(
     help=(
         "Evaluate signoff quality gates. Exit code mirrors the payload status: "
         "0 = pass, 6 = a required gate failed, 7 = a required gate is unknown "
-        "(missing or stale evidence). The records are printed in every case."
+        "(missing or ambiguous evidence). Stale LEC proofs fail the physical gate."
     ),
 )
 def check_cmd(
@@ -83,7 +83,10 @@ def check_cmd(
         profile=profile,
         resolve_lineage=resolve_lineage,
     )
-    _finish("check", command_input, signoff_check.check)
+    from chipcompiler.project.import_journal import read_without_recovery
+
+    with read_without_recovery():
+        _finish("check", command_input, signoff_check.check)
 
 
 @signoff_app.command("export", help="Export the signoff package as a tar.gz archive")

@@ -9,6 +9,12 @@ This document consolidates **the tool configuration files actually used by each 
 
 ## 0. Configuration System Overview
 
+STA text reports show intermediate input pins by default (`sta.input_pins=1`).
+Each input row shows net delay and each output row shows cell delay.
+Run `ecc param set sta.input_pins 0 --workspace baseline` to combine both
+delays on the output row. Refreshing the configuration writes `-input_pins`
+to `sta_ecc.json`. This setting leaves arrival times and slack unchanged.
+
 `sta.max_parallel_corners` is a positive integer (default 1). Its effective maximum
 is the number of process/RC corner combinations in the generated STA JSON's
 `signoff` list (13 combinations by default for `ics55-v2`, 5 for `ics55-v1`).
@@ -367,7 +373,7 @@ timing_exceptions = '''
 - Fill `primary_clocks` rather than `design.clock_port` / `frequency_mhz`. The first declaration supplies the target and `1000 / period_ns` MHz for single-primary-clock flow metadata. Empty/comment-only primary inputs fail before a new run. This does not add multi-clock optimization to every native tool.
 - Every `get_ports` target (and every legacy `clock_list` target without a `/`) must be a port of the top module: synthesis checks them against its netlist, which every later step reads, and fails with `clock target '<name>' of the timing constraints is not a port of top module '<top>'` and the closest port names. `get_pins` targets and a complete user SDC are not checked.
 - For these workspaces, `ecc param set design.frequency_mhz VALUE --workspace NAME` and batch edits reject values that differ from the first primary clock. Edit its `-period` in the project's timing input file and create a new workspace to change the frequency; legacy clock-list workspaces still support frequency overrides.
-- ECC can calculate declared primary-clock periods directly. With generated-clock Tcl, constraints use `get_attribute` and `foreach_in_collection` to obtain each clock's actual period. **The currently tested iSTA lacks these commands: generated-clock mode is not native end-to-end validated.** Do not substitute a primary period for derived periods. Other commands in user Tcl also require support in the consuming tool.
+- ECC calculates primary and generated clock periods itself, because the timing engines share no command that reports a generated clock's period. `generated_clocks` therefore takes one literal `create_generated_clock -name NAME -source SOURCE ... TARGET` per logical line, with one of `-divide_by`, `-multiply_by`, `-edges` or `-combinational`; Tcl variables, expressions and other commands are rejected. The master is `-master_clock`, else the only clock declared on `-source`, else the only clock; name it with `-master_clock` when none of these applies, such as a source with several clocks. A second clock on the same target needs `-add` and `-master_clock`. `-source` and `TARGET` take `get_ports`, `get_pins` or a bare name, without wildcards; a port and a pin with the same name are different objects, so a bare name that has clocks on both is rejected unless `-master_clock` names the master. Other commands in user Tcl require support in the consuming tool.
 - Creation copies the input file unchanged into `origin/` and stores the parsed values in the workspace's `home/params.toml`. Edit the project input file and create a new workspace to use new constraints; `--resume` does not re-import them. The copied input is data, not a timing-tool entry point.
 - To migrate old `[params.sdc]` settings, convert `clock_list` rows to `create_clock` commands and rename the four remaining keys to the names above. Remove that table from `ecc.toml` and set `design.sdc` to the standalone file. `ecc param set sdc.*` is no longer an input interface. Obsolete project parameters are rejected by creation, `ecc check`, and `--resume`; this does not change the workspace's frozen timing inputs.
 - Existing workspaces created with a complete SDC/Tcl retain that frozen file. Their phase wrappers source it unchanged, then remove propagated clocks before/at CTS or enable them after CTS. This compatibility does not allow complete SDC inputs for new projects/workspaces.
@@ -1333,11 +1339,9 @@ ecc param set emir.supply_ground_nets '{"VDD":"VSS","VDDIO":"VSSIO"}' --workspac
 
 iEMIR consumes the routed database from the preceding flow, the post-floorplan
 PDN location file (`NN_post_floorplan_ecc/output/power.ploc`), and
-the per-instance power from `power_analysis`. When the PDK provides GDS
-libraries (`pdk.gds` or LEF-derived GDS) together with `pdk.mapping_file`, ECC
-forwards both to iEMIR for runtime GDS IO-master extraction on IO-ring designs;
-if `pdk.mapping_file` is unset, GDS IO extraction is skipped with a warning so
-core-only PDKs without a layer map remain unaffected. An empty `ploc_file_path` keeps
+the per-instance power from `power_analysis`. On designs with an IO ring, iEMIR
+models IO-ring abutment and terminal sheet resistance directly from LEF PG pin
+geometry and DEF connectivity without reading GDS. An empty `ploc_file_path` keeps
 this upstream lookup. A nonempty value overrides it, allowing an imported
 floorplan's PLOC to be used in a separate continuation workspace. Use an
 absolute path outside EMIR's output directory; ECC passes it unchanged and

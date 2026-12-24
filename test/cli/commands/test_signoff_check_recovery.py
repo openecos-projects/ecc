@@ -271,6 +271,19 @@ def test_public_signoff_check_ignores_stale_metrics_and_lec_when_reconciled_skip
     assert gates["lec_proven"] == "unknown"
 
 
+def test_signoff_check_leaves_pending_import_for_recovery(
+    tmp_path, create_cli_project, minimal_ics55_pdk_factory
+):
+    from chipcompiler.project.import_journal import IMPORT_JOURNAL_FILENAME
+
+    project_dir, _ = _create_real_workspace(tmp_path, create_cli_project, minimal_ics55_pdk_factory)
+    journal = Path(project_dir) / IMPORT_JOURNAL_FILENAME
+    pending = json.dumps({"version": 1, "entries": [], "created_dirs": []})
+    journal.write_text(pending)
+    cli_main.run(["signoff", "check", "--project", project_dir, "--json"])
+    assert journal.read_text() == pending
+
+
 def test_public_signoff_check_rejects_unsupported_flow_schema_version(
     tmp_path, create_cli_project, minimal_ics55_pdk_factory, capsys, plain_records
 ):
