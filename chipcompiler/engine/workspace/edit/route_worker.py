@@ -58,10 +58,8 @@ def _restore(request, stage, db_type):
                 raise ValueError("Route patch does not reproduce the saved design")
             applied = result["applied_count"]
         else:
-            # Validate the restored coordinates, not just the ones being undone.
-            applied = validate_translation(
-                db_type.open_binary(after), after, before, request["step"]
-            )
+            # Reversing a valid move can break a contact that the move created.
+            applied = validate_translation(database, before, after, request["step"])
         if applied != record["applied_count"]:
             raise ValueError("Unexpected route change count")
         count += applied

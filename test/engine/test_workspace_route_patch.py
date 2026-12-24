@@ -59,12 +59,45 @@ def test_verify_apply_query_and_undo(route_case, edit_workspace):
     assert source.read_bytes() == original
 
 
-def test_reset_across_native_and_cli(route_case, edit_workspace):
-    publish, source, *_ = route_case(dx=200)
+@pytest.fixture
+def joining_route(route_case, route_database):
+    publish, source, staged, _, request = route_case(dx=500)
+    # Only the translated segment reaches this second segment on the same net.
+    segment = {**add_wire()["ops"][0], "points": [[4500, 1000], [5500, 1000]]}
+    for path, key in ((source, "source_sha256"), (staged, "staged_sha256")):
+        database = route_database.open_binary(path)
+        database.apply_route_patch([segment])
+        database.write_binary(path, codec="none")
+        request[key] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return publish, source, staged, request
+
+
+def test_undo_new_contact_without_allowing_disconnecting_edits(joining_route, edit_workspace):
+    publish, source, staged, request = joining_route
+    original = source.read_bytes()
+    receipt = publish()
+    assert receipt["applied_count"] == 1
+
+    # A fresh edit cannot break the new contact. Undo can restore the saved gap.
+    staged.with_name("routes-8.edb").write_bytes(original)
+    request.update(
+        command_id=8, source_sha256=receipt["sha256"], staged_sha256=request["source_sha256"]
+    )
+    with pytest.raises(RuntimeError, match="disconnect"):
+        publish(command_id="bridge-1:8", expected_revision=2)
+
+    result = mutate(edit_workspace, "routing", action="undo", expected_revision=2)
+    assert result["applied_count"] == 1
+    assert source.read_bytes() == original
+
+
+def test_reset_across_native_and_cli(joining_route, edit_workspace):
+    publish, source, *_ = joining_route
     original = source.read_bytes()
     publish()
     mutate(edit_workspace, "routing", action="apply", patch=add_wire())
-    mutate(edit_workspace, "routing", action="reset")
+    result = mutate(edit_workspace, "routing", action="reset")
+    assert result["applied_count"] == 2
     assert source.read_bytes() == original
     assert not list(source.parent.glob("route-before-*"))
 
