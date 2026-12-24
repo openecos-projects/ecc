@@ -13,6 +13,7 @@ from chipcompiler.data.flow.document import load_flow_document
 from chipcompiler.data.step import StepDirectories, is_step_directory_name
 from chipcompiler.engine.workspace.provenance import (
     _accepted_attempt_id,
+    bounded_origin,
     read_upstream_provenance,
     upstream_provenance_path,
     verify_inherited_layout_integrity,
@@ -24,6 +25,7 @@ from chipcompiler.utility.filelist import resolve_initial_rtl
 from chipcompiler.utility.path import path_is_within
 
 _MAX_LINEAGE_DEPTH = 16
+_LEC = SkippableStepEnum.POST_ROUTE_LEC.value
 
 _DESIGN_PRODUCING_STEPS = (
     StepEnum.SYNTHESIS.value,
@@ -50,7 +52,7 @@ _RESOLVABLE_SIGNOFF_STEPS = (
     StepEnum.DRC.value,
     StepEnum.LVS.value,
     StepEnum.ANTENNA_CHECK.value,
-    SkippableStepEnum.POST_ROUTE_LEC.value,
+    _LEC,
     StepEnum.RCX.value,
     StepEnum.STA.value,
     StepEnum.POWER_ANALYSIS.value,
@@ -104,6 +106,7 @@ class SignoffLineageContext:
     lineage_chain: tuple[dict[str, str], ...] = ()
     inherited_steps: dict[str, dict[str, Any]] = field(default_factory=dict)
     resolved_steps: dict[str, ResolvedLineageStep] = field(default_factory=dict)
+    lec_ownership_unresolved: bool = False
     resolved_origin_rtl: Path | None = None
     resolved_origin_workspace_id: str | None = None
     resolved_synthesis_verilog: Path | None = None
@@ -337,18 +340,20 @@ def _origin_entry_files(
         raw_def = getattr(design_obj, "origin_def", None)
         if raw_def and Path(raw_def).is_file():
             entry_def = Path(raw_def)
-    if entry_v is None and isinstance(provenance, Mapping):
-        recorded = provenance.get("entry_inputs", {}).get("verilog", {})
-        if isinstance(recorded, Mapping) and isinstance(recorded.get("path"), str):
-            candidate = workspace_dir / recorded["path"]
-            if candidate.is_file():
-                entry_v = candidate
-    if entry_def is None and isinstance(provenance, Mapping):
-        recorded = provenance.get("entry_inputs", {}).get("def", {})
-        if isinstance(recorded, Mapping) and isinstance(recorded.get("path"), str):
-            candidate = workspace_dir / recorded["path"]
-            if candidate.is_file():
-                entry_def = candidate
+    inputs = provenance.get("entry_inputs") if provenance else None
+
+    def recorded_file(role: str) -> Path | None:
+        record = inputs.get(role) if isinstance(inputs, Mapping) else None
+        path = record.get("path") if isinstance(record, Mapping) else None
+        if not isinstance(path, str) or Path(path).is_absolute():
+            return None
+        candidate = workspace_dir / path
+        if path_is_within(candidate, workspace_dir) and candidate.is_file():
+            return candidate
+        return None
+
+    entry_v = entry_v or recorded_file("verilog")
+    entry_def = entry_def or recorded_file("def")
     if entry_v is None and origin_dir.is_dir():
         for pattern in ("*.v.gz", "*.v"):
             matches = sorted(
@@ -449,7 +454,7 @@ def _origin_rtl_for_workspace(workspace_dir: Path) -> Path | None:
     if not origin_dir.is_dir():
         return None
     with suppress(Exception):
-        loaded = load_workspace(workspace_dir)
+        loaded = load_workspace(workspace_dir, read_only=True)
         if loaded is not None:
             return resolve_initial_rtl(
                 getattr(loaded.design, "input_filelist", None),
@@ -498,6 +503,8 @@ def resolve_signoff_lineage(
     )
     manifest_source_id, manifest_branch_step = _manifest_branch_info(manifest_entry)
 
+    if provenance and not has_synthesis and provenance.get("mode") == "continuation":
+        provenance = bounded_origin(provenance) or provenance
     if isinstance(provenance, Mapping) and provenance.get("mode") == "continuation":
         source_id = str(provenance.get("source_workspace_id") or manifest_source_id or "") or None
         branch_step = str(provenance.get("branch_step") or manifest_branch_step or "") or None
@@ -524,9 +531,10 @@ def resolve_signoff_lineage(
             issues=tuple(_inherited_layout_issues(workspace, provenance)),
         )
 
-    is_bounded_derived = (
-        isinstance(provenance, Mapping) and provenance.get("mode") == "bounded"
-    ) or (not has_synthesis and manifest_source_id is not None)
+    is_bounded_derived = not has_synthesis and (
+        (isinstance(provenance, Mapping) and provenance.get("mode") == "bounded")
+        or manifest_source_id is not None
+    )
 
     if is_bounded_derived:
         return _resolve_bounded_lineage(
@@ -569,6 +577,11 @@ def _retained_step_dir(workspace_dir: Path, record: Mapping[str, Any]) -> Path |
     return path if not path.is_symlink() and path.is_dir() else None
 
 
+def _resolvable_state(name: str, state: str) -> bool:
+    # Unfinished LEC is a blocking declaration, not an absent proof obligation.
+    return state == StateEnum.Success.value or (name == _LEC and state != StateEnum.Skipped.value)
+
+
 def _signoff_sources(
     workspace_dir: Path, step_set: set[str], inherited: Mapping[str, Any]
 ) -> Iterator[tuple[str, str, Path | None]]:
@@ -579,9 +592,19 @@ def _signoff_sources(
         entry = inherited.get(name)
         if not isinstance(entry, Mapping):
             yield name, "", None
-        elif entry.get("state") == StateEnum.Success.value:
-            producer = str(entry.get("source_workspace_id") or "")
-            yield name, producer, _retained_step_dir(workspace_dir, entry)
+            continue
+        state = str(entry.get("state", ""))
+        if not _resolvable_state(name, state):
+            continue
+        producer = str(entry.get("source_workspace_id") or "")
+        # Inherited LEC proofs are always verified against their producer's ledger
+        # and inputs, never through an unpruned local directory copy.
+        local = (
+            _retained_step_dir(workspace_dir, entry)
+            if name != _LEC and state == StateEnum.Success.value
+            else None
+        )
+        yield name, producer, local
 
 
 def _resolve_step_sources(
@@ -598,7 +621,7 @@ def _resolve_step_sources(
     """Resolve evidence only after the physical handoff has been verified.
 
     An explicit producer owns its step exclusively. Only older provenance with
-    no producer may search the physical chain for the nearest successful step.
+    no producer may search the physical chain, stopping at the first declaration.
     """
     workspace_dir = Path(workspace.directory).resolve()
     resolved: dict[str, ResolvedLineageStep] = {}
@@ -632,10 +655,14 @@ def _resolve_step_sources(
             pending.setdefault((producer, owner), []).append(name)
             continue
         for parent_id, (root, records) in parents.items():
-            if any(r.get("name") == name and r.get("state") == success for r in records):
+            row = next((r for r in records if r.get("name") == name), None)
+            if row is None:
+                continue
+            state = str(row.get("state", ""))
+            if _resolvable_state(name, state):
                 directory = StepDirectories.from_records(root, records).path(name)
-                resolved[name] = ResolvedLineageStep(name, parent_id, root, directory, success)
-                break
+                resolved[name] = ResolvedLineageStep(name, parent_id, root, directory, state)
+            break
 
     for (producer, owner), names in pending.items():
         if owner in parents:
@@ -682,6 +709,13 @@ def _resolve_step_sources(
         by_name = {row.get("name"): row for row in records}
         for name in names:
             row = by_name.get(name, {})
+            inherited_entry = inherited_steps[name]
+            state = str(inherited_entry.get("state", ""))
+            if state != success and row:
+                # A later successful rerun cannot upgrade the state frozen at fork time.
+                directory = StepDirectories.from_records(root, records).path(name)
+                resolved[name] = ResolvedLineageStep(name, producer, root, directory, state)
+                continue
             directory = _retained_step_dir(root, row)
             if row.get("state") != success or directory is None:
                 issues.append(
@@ -693,10 +727,7 @@ def _resolve_step_sources(
                     )
                 )
                 continue
-            inherited_entry = inherited_steps.get(name)
-            expected_attempt_id = (
-                inherited_entry.get("attempt_id") if isinstance(inherited_entry, Mapping) else None
-            )
+            expected_attempt_id = inherited_entry.get("attempt_id")
             if (
                 isinstance(expected_attempt_id, str)
                 and expected_attempt_id
@@ -752,6 +783,7 @@ def _resolve_bounded_lineage(
             branch_step=branch_step,
             resolve_lineage=resolve_lineage,
             inherited_steps=inherited_steps,
+            lec_ownership_unresolved=_LEC not in step_set,
             issues=tuple(issues),
         )
 
@@ -892,7 +924,8 @@ def _resolve_bounded_lineage(
             design,
             issues,
         )
-    elif not missing_physical and not any(issue.blocking for issue in issues):
+    blocking = any(issue.blocking for issue in issues)
+    if not parents and not missing_physical and not blocking:
         scope = "def_handoff" if has_origin_def else "post_synthesis_handoff"
 
     return SignoffLineageContext(
@@ -904,6 +937,7 @@ def _resolve_bounded_lineage(
         lineage_chain=tuple(chain),
         inherited_steps=inherited_steps,
         resolved_steps=resolved_steps,
+        lec_ownership_unresolved=_LEC not in step_set and _LEC not in resolved_steps and blocking,
         resolved_origin_rtl=resolved_origin_rtl,
         resolved_origin_workspace_id=resolved_origin_ws,
         resolved_synthesis_verilog=resolved_syn_v,
@@ -1029,28 +1063,22 @@ def lineage_checklist_items(
     qor_step_gate_ids: Mapping[str, tuple[str, ...]],
 ) -> tuple[list[dict[str, Any]], set[str]]:
     """Build checklist items from verified lineage steps, scope, and integrity checks."""
+    from chipcompiler.engine.signoff.lec_evidence import evaluate_post_route_lec
     from chipcompiler.tools.ecc.signoff_checklist import (
         _item,
-        _lec_artifact_items,
+        _lec_result_items,
         _quality_gate_items_from_summary,
     )
 
     items: list[dict[str, Any]] = []
     resolved_names: set[str] = set()
-    design = getattr(getattr(workspace, "design", None), "name", "") or ""
-
+    if lineage.lec_ownership_unresolved:
+        items.extend(_lec_result_items(_LEC, "unavailable", None))
     for step_name, resolved in sorted(lineage.resolved_steps.items()):
         resolved_names.add(step_name)
-        if step_name == SkippableStepEnum.POST_ROUTE_LEC.value:
-            result_dir = resolved.step_dir / "output"
-            preferred = result_dir / f"{design}_{step_name}_result.json" if design else None
-            if preferred is not None and preferred.is_file():
-                result_json: Path | None = preferred
-            else:
-                matches = sorted(result_dir.glob("*_result.json")) if result_dir.is_dir() else []
-                result_json = matches[0] if len(matches) == 1 else None
-            ancestor_proxy = Workspace(directory=resolved.workspace_dir)
-            lec_items = _lec_artifact_items(ancestor_proxy, step_name, result_json, None, None)
+        if step_name == _LEC:
+            lec = evaluate_post_route_lec(workspace.directory, workspace=workspace, lineage=lineage)
+            lec_items = _lec_result_items(step_name, lec.status, lec.source)
             items.extend(_tag_inherited_item(entry, resolved.workspace_id) for entry in lec_items)
         else:
             step_checklist = json_read(resolved.step_dir / CHECKLIST_FILENAME)
@@ -1075,10 +1103,7 @@ def lineage_checklist_items(
                     _tag_inherited_item(entry, resolved.workspace_id) for entry in backfilled
                 )
 
-        if (
-            step_name in _REQUIRED_PHYSICAL_SIGNOFF_STEPS
-            or step_name == SkippableStepEnum.POST_ROUTE_LEC.value
-        ):
+        if step_name in _REQUIRED_PHYSICAL_SIGNOFF_STEPS or step_name == _LEC:
             items.append(
                 _item(
                     item_id=f"flow.{step_name.lower()}.completed",
@@ -1086,7 +1111,7 @@ def lineage_checklist_items(
                     category="flow",
                     owner="checklist",
                     policy="block",
-                    state="pass",
+                    state="pass" if resolved.state == StateEnum.Success.value else "failed",
                     title=f"{step_name} flow completed",
                     summary=f"Inherited from hash-verified ancestor '{resolved.workspace_id}'.",
                     source={

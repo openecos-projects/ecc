@@ -927,7 +927,7 @@ def create_workspace(
 
 
 def _persisted_golden_verilogs(workspace_dir: Path) -> list[Path]:
-    """Existing golden netlists in ledger order, with repeated references collapsed."""
+    """Declared golden netlists in ledger order, including missing proof inputs."""
     from chipcompiler.data.flow.document import load_flow_document
 
     goldens: dict[Path, None] = {}
@@ -935,9 +935,11 @@ def _persisted_golden_verilogs(workspace_dir: Path) -> list[Path]:
         info = step.get("info") or {}
         if not isinstance(info, dict):
             raise ValueError("flow step info must be an object; create a new workspace")
-        golden = info.get("golden_verilog")
-        if golden and (path := Path(golden)).is_file():
-            goldens[path] = None
+        golden = info.get("golden_verilog", "")
+        if not isinstance(golden, str):
+            raise ValueError("flow step info.golden_verilog must be a string")
+        if golden:
+            goldens[workspace_dir / golden] = None
     return list(goldens)
 
 

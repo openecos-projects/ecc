@@ -543,10 +543,10 @@ def test_an_unregistered_step_fails_loudly(tmp_path):
 
 
 def _post_route_gate_source(workspace, ledger) -> str:
-    from chipcompiler.tools.ecc.lec_gates import _post_route_gate
+    from chipcompiler.tools.ecc.lec_gates import post_route_lec_netlists
 
     workspace.flow.data = ledger
-    gate = _post_route_gate(workspace)
+    _golden, gate = post_route_lec_netlists(workspace)
     return _source_name(None, gate, _output_paths(workspace, ledger), workspace)
 
 

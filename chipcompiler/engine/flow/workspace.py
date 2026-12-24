@@ -272,6 +272,7 @@ class FlowWorkspace:
                 output.json,
                 golden_verilog=getattr(step_input, "golden_verilog", None),
                 gate_verilog=getattr(step_input, "gate_verilog", None),
+                base_dir=self.workspace.directory if self.workspace is not None else None,
             )
         match workspace_step.name:
             case StepEnum.SYNTHESIS.value:

@@ -1789,7 +1789,7 @@ ecc signoff check --json
 
 `check` 不刷新分析、不启动 EDA、不写入 workspace，只读取当前 flow、QoR、checklist
 和 DRC/LVS/STA 证据，返回统一 gate 状态：`pass`、`fail` 或 `unknown`。缺少证据不会
-被当作通过；总体状态只在全部 gate 为 `pass` 时为 `pass`，任一 gate 失败为 `fail`，
+被当作通过；总体状态只在全部必需 gate 为 `pass` 时为 `pass`，任一必需 gate 失败为 `fail`，
 其余情况为 `unknown`。首版 `rtl2gds` profile 包含 `flow_complete`、`qor_available`、
 `checklist_ready`、`drc_clean`、`lvs_clean`、`sta_setup_clean` 和 `sta_hold_clean`。
 
@@ -1802,8 +1802,16 @@ ecc signoff check --json
 ecc signoff check --profile physical_signoff --json
 ```
 
-该 profile 读取 post_route_lec 的 proven result 和 Harden/filler 的最终输出，不验证文件
-内容 hash；缺少或无法唯一定位的 artifact 返回 `unknown`。`physical_signoff` 的总体
+`lec_proven` 通过 `lec_result_status()` 重新核验 `post_route_lec` 证明。以证明所在的
+workspace 为相对路径基准，按执行链确定 golden 和 gate 网表，逐一核对路径、字节数和
+SHA-256。缺少身份字段、输入变更或被删除都会导致门禁失败（`lec_stale`、`stale=true`，
+退出码 `6`）。继承证明时，当前物理网表和本地指定或综合的 golden 还必须与证明中的
+对应网表内容一致。缺少或无法唯一定位证明时返回 `unknown`。两个 artifact 门禁独立
+检查 Harden GDS 和 gate 网表文件是否存在且非空，文件可用不代表等价性成立。
+若无需执行 LEC（例如最近的声明为 `Skipped`），`lec_proven` 显示为 `unknown`、
+`reason=lec_not_required`、`required=false`。此时仍检查最终 filler 网表，不读取旧证明。
+
+`physical_signoff` 的总体
 结果只由物理签核必需 gate 决定；QoR 和 checklist 作为信息 gate 输出，字段
 `required=false`，不会因缺少 QoR 单独阻断物理签核判断。
 
@@ -2406,7 +2414,7 @@ ecc report project --project /path/to/project --plain
 | DRC | schema-v3 metrics 的 drc_count | 单个明确非负整数 count |
 | LVS | schema-v3 metrics 的 lvs_count | 单个明确非负整数 count |
 | STA | setup/hold violation count | 分项保留，不跨 corner 相加，不给混合总数 |
-| post_route_lec | 已有 result.json 的 proven 状态 | proven_saved；不验证 netlist 内容，数量和当前 has_violations 均为 null |
+| post_route_lec | `report project` 只展示 result.json 中已保存的 proven 状态 | `proven_saved`；数量和当前 `has_violations` 均为 null。用 `signoff check --profile physical_signoff` 重新核验网表内容 |
 | rcx / power_analysis / 自定义 checker | 执行状态 | 无通用违例计数则 not_applicable，count=null |
 
 计数必须与 step/tool、success 状态和 count 单位匹配；布尔、负数、分数、非有限数、
@@ -2651,8 +2659,9 @@ ecc macro show --workspace default
 ### 16.3 自动化契约：退出码与打包 smoke
 
 `ecc signoff check` 即使门禁不通过也会输出完整 JSON 记录。自动化脚本应同时检查
-汇总记录和进程退出码：`0` 表示通过，`6` 表示必需门禁失败，`7` 表示由于证据缺失、
-过期或不明确而无法评级。参数错误仍为 `2`；已有 workspace/process 退出码（`20`–`23`）
+汇总记录和进程退出码：`0` 表示通过；`6` 表示必需门禁失败，包括 `physical_signoff`
+下的 `lec_stale`；`7` 表示没有必需门禁失败，但至少一项为 `unknown`（例如证明缺失或
+无法唯一定位）。参数错误仍为 `2`；已有 workspace/process 退出码（`20`–`23`）
 保持不变。
 
 可以使用真实项目验证打包后的可执行文件，不需要导入源码树：

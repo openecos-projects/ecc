@@ -123,6 +123,10 @@ def _staged_input(path: Path, source: Path, staging: Path) -> Path:
         local = staging / path.relative_to(source)
         if local.is_file():
             return local
+    elif path.is_relative_to(staging) and not path.is_file():
+        candidate = source / path.relative_to(staging)
+        if candidate.is_file():
+            return candidate
     return path
 
 
@@ -133,7 +137,11 @@ def _resolve_golden_verilog(
     golden = workspace.design.golden_verilog
     if golden is not None:
         golden = _staged_input(golden, source, workspace.directory)
-    if golden is None or not golden.is_file():
+        if not golden.is_file():
+            raise WorkspaceLifecycleError(
+                "step_input_missing", f"declared golden netlist is missing: {golden}"
+            )
+    else:
         for index, step in enumerate(flow.workspace_steps):
             if step.name == StepEnum.SYNTHESIS.value:
                 golden = step.output.verilog if index < start else None
@@ -160,7 +168,7 @@ def _freeze_entry_inputs(
     for row in selected:
         info = row.get("info", {})
         if path := info.get("golden_verilog"):
-            original = _staged_input(Path(path), source, workspace.directory)
+            original = _staged_input(workspace.directory / path, source, workspace.directory)
             overrides.append((row["name"], info, original))
     origin.rename(backup)
     origin.mkdir()
