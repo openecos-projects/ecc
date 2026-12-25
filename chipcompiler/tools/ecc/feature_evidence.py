@@ -1,5 +1,6 @@
 """Select measurements and their JSON pointers together for feature reports."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
@@ -38,6 +39,36 @@ def count(value: object) -> int | None:
     if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
         return value
     return None
+
+
+def buffer_commit_count(
+    commit: Mapping[str, object],
+    canonical_key: str,
+    legacy_key: str,
+    *,
+    default: int | None = None,
+) -> int | None:
+    """Parse one nonnegative buffer commit count with strict canonical precedence."""
+    if canonical_key in commit:
+        return count(commit[canonical_key])
+    if legacy_key in commit:
+        return count(commit[legacy_key])
+    return default
+
+
+def is_clean_skipped_buffer_commit(commit: Mapping[str, object]) -> bool:
+    """Return True iff a skipped buffer commit carries no failure, counts, or mutation."""
+    if commit.get("status") != "skipped":
+        return False
+    if commit.get("ok") is False:
+        return False
+    if bool(commit.get("topology_mutated", False)):
+        return False
+    requested = buffer_commit_count(commit, "requested_action_count", "action_count", default=0)
+    accepted = buffer_commit_count(commit, "accepted_action_count", "accepted_count", default=0)
+    rejected = buffer_commit_count(commit, "rejected_action_count", "rejected_count", default=0)
+    failed = buffer_commit_count(commit, "failed_action_count", "failed_count", default=0)
+    return requested == 0 and accepted == 0 and rejected == 0 and failed == 0
 
 
 def lvs_count(data: dict) -> tuple[int, str] | None:
