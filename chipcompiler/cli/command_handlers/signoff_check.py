@@ -11,12 +11,19 @@ from chipcompiler.cli.inspection.discovery import (
     workspace_display,
 )
 from chipcompiler.cli.inspection.evidence_summary import flow_status
-from chipcompiler.cli.inspection.project_checkers import checker_evidence
 from chipcompiler.cli.inspection.qor_evidence import read_workspace_qor
-from chipcompiler.data import CheckState, StateEnum, StepEnum
+from chipcompiler.data import CheckState, StepEnum
 from chipcompiler.data.flow.policy import FlowInputStepError
 from chipcompiler.data.step import StepDirectories, recorded_step_directory
 from chipcompiler.engine.signoff.lec_evidence import PostRouteLecVerdict, evaluate_post_route_lec
+from chipcompiler.engine.signoff.lineage import SignoffLineageContext, resolve_signoff_lineage
+from chipcompiler.engine.signoff.models import CLOSURE_GATES
+from chipcompiler.engine.signoff.readiness import (
+    check_harden_timing_models,
+    evaluate_workspace_freshness,
+    reconcile_checker_qor,
+    resolve_final_gds,
+)
 from chipcompiler.project.import_journal import read_without_recovery
 from chipcompiler.utility import JsonObject
 
@@ -78,7 +85,11 @@ def check(command_input, ctx: CommandContext) -> CommandResult:
         ):
             root = Path(ctx.run_dir)
             candidate_flow = _read_reconciled_flow(root)
-            if _flow_gate(root, flow_data=candidate_flow)["status"] == "fail":
+            if (
+                flow_status(candidate_flow)
+                in {"failed", "blocked", "ongoing", "running", "unstart", "not_started", "partial"}
+                and _flow_gate(root, flow_data=candidate_flow)["status"] == "fail"
+            ):
                 selected_flow = candidate_flow
                 from chipcompiler.engine.signoff.assessment import build_signoff_assessment
 
@@ -97,7 +108,6 @@ def check(command_input, ctx: CommandContext) -> CommandResult:
         if isinstance(raw_flow, dict):
             selected_flow = raw_flow
         from chipcompiler.engine.signoff.export import inspect_signoff_package
-        from chipcompiler.engine.signoff.lineage import resolve_signoff_lineage
 
         lineage = resolve_signoff_lineage(workspace, resolve_lineage=resolve_lineage)
         try:
@@ -109,8 +119,13 @@ def check(command_input, ctx: CommandContext) -> CommandResult:
         except (FlowInputStepError, ImportError, ValueError):
             review = {}
 
+    workspace_design = getattr(workspace, "design", None)
+    design = getattr(workspace_design, "name", "")
+    top_module = getattr(workspace_design, "top_module", "") or design
     gates = {
-        "flow_complete": _flow_gate(root, flow_data=selected_flow),
+        "flow_complete": _flow_gate(
+            root, flow_data=selected_flow, design=design, top_module=top_module, lineage=lineage
+        ),
         "qor_available": _qor_gate(root),
         "checklist_ready": _checklist_gate(review),
         "drc_clean": _metric_checker_gate(root, "drc", flow_data=selected_flow, lineage=lineage),
@@ -128,10 +143,17 @@ def check(command_input, ctx: CommandContext) -> CommandResult:
             root, workspace=workspace, flow_data=selected_flow, lineage=lineage
         )
         directories = _step_directories(root, flow_data=selected_flow)
-        harden_dir = directories.name(StepEnum.HARDEN.value)
-        gates["final_gds_available"] = _artifact_gate(
-            root, "Harden GDS", f"{harden_dir}/checklist.json"
-        )
+        if lineage is None:
+            gates["final_gds_available"] = {"status": "unknown", "reason": "final_gds_unavailable"}
+        else:
+            gds = resolve_final_gds(
+                directories, (selected_flow or {}).get("steps", []), design, lineage
+            )
+            gate = {"status": gds.status, "reason": gds.reason}
+            if gds.status == "pass":
+                prefix = f"{gds.workspace_id}/" if gds.inherited else ""
+                gate = _file_gate(gds.workspace_dir, gds.path, prefix)
+            gates["final_gds_available"] = {**gate, "source_step": gds.source_step}
         if lec.status == "not_required" and workspace is not None and lineage is not None:
             # Skipping LEC waives the proof, not the final netlist deliverable.
             from chipcompiler.engine.signoff.discovery import filler_netlist_path
@@ -140,7 +162,7 @@ def check(command_input, ctx: CommandContext) -> CommandResult:
             gates["lec_proven"] = {"status": "unknown", "reason": "lec_not_required"}
             filler = lineage.resolved_steps.get(StepEnum.FILLER.value)
             directory = filler.step_dir if filler else directories.path(StepEnum.FILLER.value)
-            gates["final_netlist_available"] = _netlist_file_gate(
+            gates["final_netlist_available"] = _file_gate(
                 filler.workspace_dir if filler else root,
                 filler_netlist_path(directory, workspace.design.name),
                 f"{filler.workspace_id}/" if filler else "",
@@ -185,19 +207,49 @@ def _contract_gate(gate: dict) -> dict:
         "stale": bool(gate.get("stale", False)),
         "provisional": bool(gate.get("provisional", False)),
     }
-    for key in ("bytes", "sha256"):
+    for key in ("bytes", "sha256", "source_step", "rerun_cmd"):
         if key in gate:
             result[key] = gate[key]
     return result
 
 
-def _flow_gate(root: Path, *, flow_data: dict | None = None) -> dict:
+def _flow_gate(
+    root: Path,
+    *,
+    flow_data: dict | None = None,
+    design: str = "",
+    top_module: str = "",
+    lineage: SignoffLineageContext | None = None,
+) -> dict:
     data = _read(root / "home" / "flow.json") if flow_data is None else flow_data
     steps = data.get("steps") if isinstance(data, dict) else None
     if not isinstance(steps, list) or not steps:
         return {"status": "unknown", "reason": "flow_unavailable", "source": "home/flow.json"}
     status = flow_status(data)
     if status in {"passed", "success"}:
+        freshness = evaluate_workspace_freshness(root, steps, lineage=lineage)
+        if freshness.stale_steps:
+            return {
+                "status": "fail",
+                "reason": "flow_stale",
+                "source": "home/flow.json",
+                "stale": True,
+                "failed_items": list(freshness.stale_steps),
+                "rerun_cmd": freshness.rerun_cmd,
+            }
+        harden = next((s for s in steps if s.get("name") == "harden"), None)
+        if harden and harden.get("state") == "Success":
+            design = design or str(data.get("design", ""))
+            directory = _step_directories(root, flow_data=data).path("harden")
+            timing = check_harden_timing_models(
+                directory, root / "config/sta_ecc.json", design=design, top_module=top_module
+            )
+            if timing == "timing_models_incomplete":
+                return {
+                    "status": "fail",
+                    "reason": timing,
+                    "source": f"{directory.name}/output/timing_models",
+                }
         return {"status": "pass", "reason": "flow_state", "source": "home/flow.json"}
     if status in {"failed", "blocked", "ongoing", "running", "unstart", "not_started", "partial"}:
         return {"status": "fail", "reason": "flow_not_complete", "source": "home/flow.json"}
@@ -325,7 +377,7 @@ def _metric_checker_gate(
     metric_id: str | None = None,
     *,
     flow_data: dict | None = None,
-    lineage=None,
+    lineage: SignoffLineageContext | None = None,
 ) -> dict:
     """Build a signoff gate from the canonical checker metric evidence."""
     flow = _read(root / "home" / "flow.json") if flow_data is None else flow_data
@@ -339,70 +391,29 @@ def _metric_checker_gate(
         and isinstance(item.get("name"), str)
         and item["name"].lower() == checker
     ]
-    if not matching and lineage is not None:
-        resolved = getattr(lineage, "resolved_steps", {}).get(checker)
-        if resolved is not None:
-            ancestor_flow = _read_reconciled_flow(resolved.workspace_dir)
-            result = _metric_checker_gate(
-                resolved.workspace_dir, checker, metric_id, flow_data=ancestor_flow
-            )
-            if result.get("source"):
-                result["source"] = f"{resolved.workspace_id}/{result['source']}"
-            return result
+    resolved = lineage.resolved_steps.get(checker) if not matching and lineage else None
+    if resolved:
+        root = resolved.workspace_dir
+        matching = [resolved.checker_record()]
     # A checker without a single unambiguous recorded step row (empty snapshot,
     # skipped, duplicated, or outside a derived range) has no valid evidence,
     # whatever a step directory still holds.
-    step = (
-        matching[0]
-        if len(matching) == 1
-        else {
-            "name": checker,
-            "tool": "ecc",
-            "state": StateEnum.Unstart.value,
-        }
-    )
-    if not isinstance(step.get("state"), str) or not isinstance(step.get("tool"), str):
-        return {
-            "source": None,
-            "violation_count": None,
-            "failed_items": [],
-            "stale": False,
-            "provisional": True,
-            "status": "unknown",
-            "reason": f"{checker}_evidence_unavailable",
-        }
-    try:
-        evidence = checker_evidence(root, step, str(flow.get("design", "design")))
-    except (KeyError, ValueError):
-        return {
-            "source": None,
-            "violation_count": None,
-            "failed_items": [],
-            "stale": False,
-            "provisional": True,
-            "status": "unknown",
-            "reason": f"{checker}_evidence_unavailable",
-        }
-    counts = evidence.get("counts", {})
-    selected = counts.get(metric_id) if metric_id else evidence.get("violation_count")
-    source = evidence.get("source")
-    base = {
+    gates = reconcile_checker_qor(root, matching[0]) if len(matching) == 1 else {}
+    gate = gates.get(CLOSURE_GATES[metric_id or f"{checker}_count"], {})
+    source = gate.get("source")
+    if resolved and source:
+        source = f"{resolved.workspace_id}/{Path(source).relative_to(root)}"
+    count = gate.get("violation_count")
+    status = {"pass": "pass", "failed": "fail"}.get(gate.get("state", ""), "unknown")
+    return {
+        "status": status,
+        "reason": gate.get("reason", f"{checker}_evidence_unavailable"),
         "source": source,
-        "violation_count": selected,
-        "failed_items": [],
-        "stale": evidence.get("availability") in {"missing", "corrupt", "invalid"},
-        "provisional": evidence.get("availability") != "available",
+        "violation_count": count,
+        "failed_items": [f"{metric_id or checker}={count}"] if count else [],
+        "stale": status == "unknown" and gate.get("availability") in {"missing", "invalid"},
+        "provisional": status == "unknown" or gate.get("availability") == "partial",
     }
-    if evidence.get("availability") in {"available", "partial"} and selected is not None:
-        base.update(
-            status="pass" if selected == 0 else "fail",
-            reason=f"{checker}_clean" if selected == 0 else f"{checker}_violations",
-        )
-        if selected:
-            base["failed_items"] = [f"{metric_id or checker}={selected}"]
-        return base
-    base.update(status="unknown", reason=f"{checker}_evidence_unavailable")
-    return base
 
 
 def _sta_gate(root: Path, analysis: str) -> dict:
@@ -488,10 +499,10 @@ def _netlist_artifact_gate(verdict: PostRouteLecVerdict) -> dict:
     relative = _read(verdict.result_json).get("gate_verilog")
     if not isinstance(relative, str):
         return {"status": "unknown", "reason": "artifact_path_invalid", "source": verdict.source}
-    return _netlist_file_gate(verdict.proof_root, relative, verdict.source_prefix)
+    return _file_gate(verdict.proof_root, relative, verdict.source_prefix)
 
 
-def _netlist_file_gate(root: Path, path: str | Path, prefix: str) -> dict:
+def _file_gate(root: Path, path: str | Path, prefix: str) -> dict:
     evidence = inspect_artifact(root, path, include_hash=True)
     source = prefix + evidence["path"]
     if evidence["availability"] != "available" or evidence["bytes"] == 0:

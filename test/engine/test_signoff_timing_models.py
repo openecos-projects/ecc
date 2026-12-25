@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -6,14 +7,30 @@ from chipcompiler.engine.signoff import SignoffPackageOptions
 from test.test_signoff_package import _make_engine_flow, _make_signoff_workspace, _write
 
 
+def _timing_models(stem: str = "gcd") -> dict[str, str]:
+    files = {}
+    models = []
+    for corner, temperature, rc in [("TYP", 25, "TYPICAL"), ("MAX", 125, "RCworst")]:
+        directory = f"{corner}_{temperature}/{rc}"
+        path, min_path = f"{directory}/{stem}.lib", f"{directory}/{stem}_min.lib"
+        files[path], files[min_path] = f"{corner} max", f"{corner} min"
+        models.append(
+            {
+                "corner": corner,
+                "temperature": temperature,
+                "rc_corner": rc,
+                "path": path,
+                "min_path": min_path,
+            }
+        )
+    files["manifest.json"] = json.dumps({"schema_version": 2, "models": models})
+    return files
+
+
 @pytest.mark.parametrize("materialize", [False, True])
 def test_signoff_package_includes_per_scenario_macro_models(tmp_path, materialize):
     workspace = _make_signoff_workspace(tmp_path)
-    models = {
-        "TYP_25/TYPICAL/gcd.lib": "tt model",
-        "MIN_m40/Cbest/gcd.lib": "ff cbest model",
-        "manifest.json": '{"schema_version":1,"models":[]}',
-    }
+    models = _timing_models()
     for relative, content in models.items():
         _write(workspace / "harden_ecc/output/timing_models" / relative, content)
     result = _make_engine_flow(workspace).collect_signoff_package(

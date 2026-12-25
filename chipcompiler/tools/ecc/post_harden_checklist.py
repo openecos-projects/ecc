@@ -22,6 +22,7 @@ from chipcompiler.data import (
 )
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.utility import JsonReadError, json_read_strict
+from chipcompiler.utility.path import resolve_relative_child
 
 #: (gate_id, title, report_payload_key, artifact_kind) per post-harden checker step.
 POST_HARDEN_CHECKER_SPECS: Final[dict[str, tuple[str, str, str, str]]] = {
@@ -250,9 +251,11 @@ def _evaluate_gds_step(workspace: Workspace, step_name: str, step_dir: Path) -> 
     payload, error = _load_step_summary(summary_path)
     design = getattr(getattr(workspace, "design", None), "name", "") or ""
     gds_path: Path | None = None
-    if payload is not None:
-        gds_path = _resolve_report_path(step_dir, payload.get("output_gds"))
-    if gds_path is None and design:
+    if payload is not None and payload.get("output_gds") is not None:
+        gds_path = resolve_relative_child(step_dir, step_dir / "output", payload["output_gds"])
+        if gds_path is None:
+            error = f"Invalid output GDS path in {summary_path.name}"
+    if gds_path is None and error is None and design:
         for candidate in (
             step_dir / "output" / f"{design}_{step_name}.gds",
             step_dir / "output" / f"{design}.gds",

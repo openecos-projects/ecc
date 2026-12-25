@@ -203,7 +203,13 @@ def _make_signoff_workspace(
         _write(sta_dir / report_name, f"{report_name}\n")
     _write_json(
         workspace_dir / "sta_ecc" / "feature" / "MAX_125" / "RCworst" / "qor_summary.json",
-        {"path_groups": [], "summary": {"setup": {}, "hold": {}}},
+        {
+            "path_groups": [],
+            "summary": {
+                "setup": {"wns": 0, "tns": 0, "nvp": 0, "frequency_mhz": 100},
+                "hold": {"wns": 0, "tns": 0, "nvp": 0},
+            },
+        },
     )
     _write_json(
         workspace_dir / "sta_ecc" / "feature" / "MAX_125" / "RCworst" / "timing_paths.json",
@@ -231,6 +237,9 @@ def _make_signoff_workspace(
         workspace_dir / "drc_ecc" / "analysis" / "qor_metrics.json",
         {
             "schema_version": 3,
+            "step": "drc",
+            "tool": "ecc",
+            "status": "success",
             "metrics": [
                 {
                     "id": "drc_count",

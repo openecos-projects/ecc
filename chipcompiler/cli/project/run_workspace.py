@@ -13,8 +13,14 @@ lock. Imported lazily by the run handler; keep module-level imports cheap.
 
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from chipcompiler.cli.core.types import CommandResult
+
+if TYPE_CHECKING:
+    from chipcompiler.cli.core.inputs import RunInput
+    from chipcompiler.cli.project.run_process import RunOutcome
+    from chipcompiler.engine.reconcile import ReconcileResult
 
 
 def execute_workspace_run(
@@ -56,6 +62,63 @@ def execute_workspace_run(
             workspace_id=workspace_id or "default",
             workspace=workspace_path,
         )
+
+
+def stale_resume_error(
+    command_input: "RunInput",
+    workspace_path: str,
+    workspace_id: str,
+    reconciliation: "ReconcileResult",
+    warnings: list[dict],
+    outcome: "RunOutcome | None",
+) -> CommandResult | None:
+    """Reject reuse of stale successes, never an explicit recovery or a suffix being rerun."""
+    if command_input.from_step is not None or command_input.only is not None:
+        return None
+
+    from chipcompiler.cli.core.records import error_record
+    from chipcompiler.data import is_finished_step_state
+    from chipcompiler.data.flow.document import load_flow_document
+    from chipcompiler.engine.rerun import _through_name_index
+    from chipcompiler.engine.signoff.readiness import evaluate_workspace_freshness
+
+    root = Path(workspace_path)
+    steps = load_flow_document(root / "home/flow.json").get("steps", [])
+    step_names = [step["name"] for step in steps]
+    end = (
+        _through_name_index(step_names, command_input.to_step)
+        if command_input.to_step is not None and command_input.to_step in step_names
+        else len(steps) - 1
+    )
+    target = reconciliation.target
+    skipped_success_targets: set[str] = set()
+    for step in steps[: end + 1]:
+        # run_resume re-executes the entire suffix from the first unfinished step.
+        if reconciliation.outcome != "no_op" and not is_finished_step_state(step["state"]):
+            break
+        name = step["name"]
+        if step["state"] == "Success" and (not target or name in target):
+            skipped_success_targets.add(name)
+    if not skipped_success_targets:
+        return None
+    freshness = evaluate_workspace_freshness(root, steps, target_steps=skipped_success_targets)
+    if not freshness.stale_steps:
+        return None
+    reason = (
+        f"upstream runs changed for {', '.join(freshness.stale_steps)}; run {freshness.rerun_cmd}"
+    )
+    if outcome is not None:
+        outcome.error = {"code": "flow_stale", "message": reason}
+    error = error_record(
+        "flow_stale",
+        workspace_id=workspace_id,
+        workspace=workspace_path,
+        reason=reason,
+        stale_steps=list(freshness.stale_steps),
+        earliest_step=freshness.earliest_step,
+        rerun_cmd=freshness.rerun_cmd,
+    )
+    return CommandResult.err([*warnings, error])
 
 
 def _execute_workspace_run(
@@ -224,6 +287,16 @@ def _execute_workspace_run(
             else:
                 process_context = nullcontext()
             with process_context as outcome:
+                stale = stale_resume_error(
+                    command_input,
+                    workspace_path,
+                    workspace_id or "default",
+                    reconcile_result,
+                    warnings,
+                    outcome,
+                )
+                if stale is not None:
+                    return stale
                 if (
                     reconcile_result.outcome == "no_op"
                     and reconcile_result.persisted

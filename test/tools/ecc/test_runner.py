@@ -1310,6 +1310,57 @@ def test_run_sta_uses_matched_report_and_feature_corner_directories(
         assert sdc.read_bytes() == original_sdc
 
 
+def test_sta_scenario_facts_follow_completed_corners_and_survive_flow_save(tmp_path, monkeypatch):
+    root = tmp_path / "workspace"
+    root.mkdir()
+    source = tmp_path / "external.sdc"
+    source.touch()
+    workspace = Workspace(directory=root, pdk=PDK(sdc=source))
+    feature = root / "sta.step.json"
+    db = root / "sta.db.json"
+    db.write_text(json.dumps({"Instances": {"iopads": {"num": 0}}}))
+    step = EccStep(
+        name="sta",
+        report=EccReport(dir=root / "report"),
+        feature=EccFeature(dir=root / "feature", db=db, step=feature),
+    )
+    local = root / "origin/post_CTS/MAX_125_RCworst.tcl"
+    paths = {"MAX": local, "MIN": source}
+    items = [
+        dict(
+            corner=corner, temperature=temp, rcx_corner=rc, liberty_files=[source], spef_file=source
+        )
+        for corner, temp, rc in [("MAX", 125, "RCworst"), ("MIN", -40, "Cbest")]
+    ]
+    monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
+    monkeypatch.setattr(ecc_runner, "collect_sta_signoff_items", lambda *_: items)
+    monkeypatch.setattr(ecc_runner, "_workspace_sta_config_path", lambda _: "sta.json")
+    monkeypatch.setattr(ecc_runner, "generate_timing_scripts", Mock())
+    monkeypatch.setattr(ecc_runner, "step_tcl_path", lambda *args, corner, rc: paths[corner])
+    monkeypatch.setattr(ecc_runner, "save_data", lambda **kwargs: True)
+    monkeypatch.setattr(ecc_runner, "run_analysis", lambda **kwargs: None)
+    flow = EngineFlow(workspace)
+    timing = {"availability": "available"}
+
+    def check_run(expected):
+        execute = Mock()
+        assert ecc_runner.run_prepared_sta(workspace, step, Mock(), execute)
+        assert {c.kwargs["corner"]: c.kwargs["sdc_path"] for c in execute.call_args_list} == {
+            corner: root / path for corner, path in expected.items()
+        }
+        assert json.loads(feature.read_text())["constraints"]["scenarios"] == expected
+        assert flow.save_step_flow_facts(step, StateEnum.Success, 1, 2, timing)
+        assert json.loads(feature.read_text())["constraints"] == {
+            "sdc": timing,
+            "scenarios": expected,
+        }
+
+    maximum = {"MAX_125/RCworst": "origin/post_CTS/MAX_125_RCworst.tcl"}
+    check_run({**maximum, "MIN_m40/Cbest": str(source)})
+    items.pop()
+    check_run(maximum)
+
+
 def test_run_sta_does_not_reuse_io_count_after_failed_export(tmp_path, monkeypatch):
     sdc = tmp_path / "gcd.sdc"
     sdc.write_text("# ECC-generated SDC file\n")
