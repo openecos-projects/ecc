@@ -1,11 +1,13 @@
 import errno
+import gzip
+import json
 import shutil
 from pathlib import Path
 
 import pytest
 
 from chipcompiler.data import EccData, EccOutput, EccStep, StepEnum, Workspace
-from chipcompiler.tools.ecc import rcx_artifacts
+from chipcompiler.tools.ecc import rcx_artifacts, spef_io
 from chipcompiler.utility import Logger
 
 
@@ -23,6 +25,200 @@ class FakeLogger(Logger):
 
     def error(self, message, *args):
         self.errors.append((message, args))
+
+
+@pytest.fixture
+def staged_rcx(tmp_path):
+    workspace = Workspace(directory=tmp_path, logger=FakeLogger())
+    step = EccStep(
+        name=StepEnum.RCX.value,
+        data=EccData(dir=tmp_path / "data"),
+        output=EccOutput(dir=tmp_path / "output"),
+    )
+    writer = tmp_path / "data/spef_writer"
+    writer.mkdir(parents=True)
+    corners = []
+    for corner, compressed in [("best", False), ("worst", True)]:
+        stem = f"gcd_{corner}"
+        path = writer / (stem + (".spef.gz" if compressed else ".spef"))
+        content = b"*SPEF header\n*C_UNIT 1 FF\n*R_UNIT 1 OHM\n*D_NET n 1\n*CAP\n1 n 1\n*END\n"
+        path.write_bytes(gzip.compress(content) if compressed else content)
+        electrical = spef_io.read_spef_electrical_summary(path)
+        assert electrical is not None
+        corners.append(
+            {
+                "corner": corner,
+                "stem": stem,
+                "file": path.name,
+                "compressed": compressed,
+                "size_bytes": path.stat().st_size,
+                **electrical,
+            }
+        )
+    summary = writer / "rcx_summary.json"
+    summary.write_text(json.dumps({"schema_version": 1, "design": "gcd", "corners": corners}))
+    return workspace, step, summary
+
+
+def test_publish_rcx_summary_without_gzip_scan(staged_rcx, previous_rcx, monkeypatch):
+    workspace, step, staged = staged_rcx
+    published, previous = previous_rcx
+    summary = staged.read_bytes()
+    monkeypatch.setattr(rcx_artifacts, "verify_gzip_file", lambda _: pytest.fail("gzip scan"))
+
+    assert rcx_artifacts.copy_rcx_spef_outputs(workspace, step)
+    assert published.read_bytes() == summary
+    assert list(published.parent.iterdir()) == [published]
+    assert not list(staged.parent.iterdir())
+    output = previous.parent
+    expected = [output / "gcd_best.spef", output / "gcd_worst.spef.gz"]
+    assert sorted(output.iterdir()) == step.output.spef == expected
+
+
+@pytest.fixture
+def previous_rcx(tmp_path):
+    published = tmp_path / "feature/rcx_summary.json"
+    previous = tmp_path / "output/gcd_best.spef"
+    published.parent.mkdir()
+    previous.parent.mkdir()
+    published.write_bytes(b"previous summary")
+    previous.write_bytes(b"previous SPEF")
+    return published, previous
+
+
+def _assert_previous_rcx(published, previous):
+    assert list(published.parent.iterdir()) == [published]
+    assert list(previous.parent.iterdir()) == [previous]
+    assert published.read_bytes() == b"previous summary"
+    assert previous.read_bytes() == b"previous SPEF"
+
+
+@pytest.mark.parametrize("damage", ["truncated", "magic", "json", "symlink", "missing", "extra"])
+def test_invalid_rcx_set_fails_before_publication(staged_rcx, previous_rcx, monkeypatch, damage):
+    workspace, step, staged = staged_rcx
+    gzip_path = staged.parent / "gcd_worst.spef.gz"
+    if damage == "truncated":
+        gzip_path.write_bytes(gzip_path.read_bytes()[:-1])
+    elif damage == "magic":
+        gzip_path.write_bytes(b"XX" + gzip_path.read_bytes()[2:])
+    elif damage == "json":
+        staged.write_text("{")
+    elif damage == "symlink":
+        staged.unlink()
+        staged.symlink_to("missing.json")
+    elif damage == "missing":
+        payload = json.loads(staged.read_text())
+        payload["corners"].pop()
+        staged.write_text(json.dumps(payload))
+    elif damage == "extra":
+        gzip_path.unlink()
+    monkeypatch.setattr(rcx_artifacts, "link_or_copy_atomic", lambda *_: pytest.fail("published"))
+    monkeypatch.setattr(rcx_artifacts, "verify_gzip_file", lambda _: pytest.fail("legacy scan"))
+    assert not rcx_artifacts.copy_rcx_spef_outputs(workspace, step)
+    _assert_previous_rcx(*previous_rcx)
+    assert staged.exists() or staged.is_symlink()
+
+
+def test_incomplete_summary_copy_restores_previous_rcx(staged_rcx, previous_rcx, monkeypatch):
+    workspace, step, staged = staged_rcx
+
+    def truncate_summary(source, target):
+        if source != staged:
+            pytest.fail("SPEF publication after failed summary copy")
+        target.touch()
+
+    monkeypatch.setattr(rcx_artifacts, "link_or_copy_atomic", truncate_summary)
+    assert not rcx_artifacts.copy_rcx_spef_outputs(workspace, step)
+    _assert_previous_rcx(*previous_rcx)
+    assert staged.exists()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_rcx_copy_failure_rolls_back_summary_and_spefs(
+    staged_rcx, previous_rcx, monkeypatch, legacy
+):
+    workspace, step, staged = staged_rcx
+    published, previous = previous_rcx
+    if legacy:
+        staged.unlink()
+    copy = rcx_artifacts.link_or_copy_atomic
+    copied = []
+
+    def fail_last_copy(source, target):
+        if source.name == "gcd_worst.spef.gz":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        copy(source, target)
+        copied.append(target)
+
+    monkeypatch.setattr(rcx_artifacts, "link_or_copy_atomic", fail_last_copy)
+    assert not rcx_artifacts.copy_rcx_spef_outputs(workspace, step)
+    assert copied == ([previous] if legacy else [published, previous])
+    _assert_previous_rcx(*previous_rcx)
+    assert staged.exists() == (not legacy)
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"schema_version": True},
+        {"schema_version": 1.0},
+        {"schema_version": 2},
+        {"design": ""},
+        {"design": "other"},
+        {"corners": {}},
+        {"corners": [None]},
+        {"corner": ""},
+        {"stem": "wrong"},
+        {"file": "../gcd_best.spef"},
+        {"file": "gcd_best.txt"},
+        {"compressed": 0},
+        {"compressed": True},
+        {"size_bytes": True},
+        {"size_bytes": 0},
+        {"net_count": True},
+        {"ground_capacitance_count": 1.5},
+        {"coupling_capacitance_count": -1},
+        {"resistance_count": None},
+        {"ground_capacitance_ff": True},
+        {"coupling_capacitance_ff": float("nan")},
+        {"total_capacitance_ff": 1.1},
+        {"total_resistance_ohm": float("inf")},
+        {"total_resistance_ohm": -1},
+    ],
+)
+def test_load_rcx_summary_rejects_invalid_fields(staged_rcx, override):
+    _, _, staged = staged_rcx
+    payload = json.loads(staged.read_text())
+    target = payload if override.keys() & payload.keys() else payload["corners"][0]
+    target.update(override)
+    staged.write_text(json.dumps(payload))
+    with pytest.raises(ValueError):
+        spef_io.load_rcx_summary(staged)
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_load_rcx_summary_rejects_duplicate_logical_corner(staged_rcx, compressed):
+    _, _, staged = staged_rcx
+    payload = json.loads(staged.read_text())
+    duplicate = payload["corners"][0].copy()
+    if compressed:
+        duplicate.update(file=duplicate["file"] + ".gz", compressed=True)
+    payload["corners"].append(duplicate)
+    staged.write_text(json.dumps(payload))
+    with pytest.raises(ValueError, match="Duplicate"):
+        spef_io.load_rcx_summary(staged)
+
+
+def test_verify_spef_against_summary_rejects_missing_and_symlinked_files(staged_rcx):
+    _, _, staged = staged_rcx
+    entries = spef_io.load_rcx_summary(staged)
+    path = staged.parent / "gcd_best.spef"
+    original = path.rename(path.with_suffix(".orig"))
+    with pytest.raises(ValueError):
+        spef_io.verify_spef_against_summary(path, entries)
+    path.symlink_to(original)
+    with pytest.raises(ValueError):
+        spef_io.verify_spef_against_summary(path, entries)
 
 
 def test_copy_rcx_spef_outputs_publishes_to_step_output_dir(tmp_path):
@@ -284,6 +480,13 @@ def test_resolve_rcx_dirs_anchors_step_directories_at_the_workspace(tmp_path):
 
     assert data_dir == tmp_path / "rcx_ecc" / "data"
     assert output_dir == tmp_path / "rcx_ecc" / "output"
+    assert rcx_artifacts.published_rcx_summary_path(workspace, step) == (
+        tmp_path / "rcx_ecc/feature/rcx_summary.json"
+    )
+    step.feature.dir = Path("/rcx_ecc/custom_feature")
+    assert rcx_artifacts.published_rcx_summary_path(workspace, step) == (
+        tmp_path / "rcx_ecc/custom_feature/rcx_summary.json"
+    )
 
 
 def test_resolve_rcx_dirs_keeps_the_legacy_lowercase_prefix(tmp_path):

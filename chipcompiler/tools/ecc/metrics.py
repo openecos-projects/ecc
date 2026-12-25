@@ -1487,22 +1487,48 @@ def _rcx_signoff_metrics(
     }
 
 
-def save_rcx_spef_feature_facts(workspace: Workspace, step: WorkspaceStep) -> bool:
+def save_rcx_spef_feature_facts(workspace: Workspace, step: EccStep) -> bool:
     """Persist bounded RCX electrical summaries before QoR analysis reads them."""
-    output_dir = step.output.dir or ""
-    from .spef_io import find_spef_files, read_spef_electrical_summary, spef_logical_stem
+    from .rcx_artifacts import published_rcx_summary_path
+    from .spef_io import (
+        find_spef_files,
+        load_rcx_summary,
+        read_spef_electrical_summary,
+        spef_candidates,
+        spef_logical_stem,
+        verify_spef_against_summary,
+    )
 
-    actual_spef_paths = find_spef_files(Path(output_dir)) if output_dir else []
-    expected_spef_paths = [
-        Path(spef_path) for spef_path in getattr(step.output, "spef", []) or [] if spef_path
-    ]
+    output_dir = step.output.dir or ""
+    summary_path = published_rcx_summary_path(workspace, step)
+    entries = None
+    invalid_summary = False
+    try:
+        if summary_path is not None and (summary_path.exists() or summary_path.is_symlink()):
+            entries = load_rcx_summary(summary_path)
+    except (ValueError, OSError):
+        invalid_summary = True
+
+    # Keep invalid files visible for per-corner verification against a native summary.
+    discover = spef_candidates if invalid_summary or entries is not None else find_spef_files
+    actual_spef_paths = discover(Path(output_dir)) if output_dir else []
+    expected_spef_paths = [Path(p) for p in step.output.spef if p]
     present = {spef_logical_stem(path) for path in actual_spef_paths}
     missing_spef_paths = [p for p in expected_spef_paths if spef_logical_stem(p) not in present]
     corner_summaries = []
     parse_failures = []
     for spef_path in actual_spef_paths:
-        summary = read_spef_electrical_summary(spef_path)
         corner = _rcx_spef_corner_name(workspace, spef_path)
+        if invalid_summary:
+            parse_failures.append({"corner": corner, "reason": "invalid_rcx_summary"})
+            continue
+        if entries is None:
+            summary = read_spef_electrical_summary(spef_path)
+        else:
+            try:
+                summary = verify_spef_against_summary(spef_path, entries).electrical
+            except (ValueError, OSError):
+                summary = None
         if summary is None:
             parse_failures.append({"corner": corner, "reason": "invalid_spef"})
             continue

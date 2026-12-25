@@ -1,5 +1,6 @@
 import json
 import re
+import shutil
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,7 @@ from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
 from chipcompiler.engine.flow.runner import EngineFlow
 from chipcompiler.tools.ecc import runner as ecc_runner
+from chipcompiler.tools.ecc import spef_io
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.checklist import EccRcxChecklist
 from chipcompiler.tools.ecc.metrics import build_metrics_cts
@@ -1109,11 +1111,58 @@ def test_run_rcx_publishes_fresh_spef_and_releases_extractor_once(tmp_path, monk
     } in sub_flow.updates
 
 
+@pytest.mark.parametrize("failure", ["extraction", "publication"])
+def test_rcx_rerun_keeps_published_set_after_native_data_wipe(tmp_path, monkeypatch, failure):
+    workspace = Workspace(directory=tmp_path, logger=_fake_logger())
+    step = _make_rcx_step(tmp_path)
+    assert step.data.dir and step.output.dir
+    data_dir = step.data.dir
+    writer = data_dir / "spef_writer"
+    writer.mkdir(parents=True)
+    source = writer / "gcd_best.spef"
+    content = b"*SPEF header\n*C_UNIT 1 FF\n*R_UNIT 1 OHM\n"
+    source.write_bytes(content)
+    electrical = spef_io.read_spef_electrical_summary(source)
+    assert electrical is not None
+    entry = {
+        "file": source.name,
+        "stem": source.stem,
+        "corner": "best",
+        "size_bytes": len(content),
+        "compressed": False,
+        **electrical,
+    }
+    summary = json.dumps({"schema_version": 1, "design": "gcd", "corners": [entry]})
+    staged = writer / "rcx_summary.json"
+    staged.write_text(summary)
+    assert ecc_runner.copy_rcx_spef_outputs(workspace, step)
+
+    def init_rcx(**kwargs):
+        shutil.rmtree(data_dir)
+        writer.mkdir(parents=True)
+        return True
+
+    def run_rcx():
+        source.write_bytes(b"truncated")
+        staged.write_text(summary)
+        return failure != "extraction"
+
+    module: Any = FakeRcxModule()
+    module.init_rcx = init_rcx
+    module.run_rcx = run_rcx
+    monkeypatch.setattr(ecc_runner, "EccSubFlow", lambda **kwargs: _fake_subflow())
+    assert not ecc_runner.run_rcx(workspace, step, module)
+    assert (step.output.dir / source.name).read_bytes() == content
+    assert (step.output.dir.parent / "feature/rcx_summary.json").read_text() == summary
+
+
 def test_run_rcx_wipes_stale_spef_and_fails_when_extraction_produces_nothing(tmp_path, monkeypatch):
     workspace = Workspace(directory=tmp_path, logger=_fake_logger())
     step = _make_rcx_step(tmp_path)
     spef_writer = tmp_path / "rcx_ecc" / "data" / "spef_writer"
     spef_writer.mkdir(parents=True)
+    stale_summary = spef_writer / "rcx_summary.json"
+    stale_summary.write_text("stale summary")
     stale_spef = spef_writer / "stale.spef"
     stale_spef.write_text("*SPEF\nstale\n", encoding="utf-8")
     module: Any = FakeRcxModule()
@@ -1123,6 +1172,7 @@ def test_run_rcx_wipes_stale_spef_and_fails_when_extraction_produces_nothing(tmp
     assert ecc_runner.run_rcx(workspace, step, module) is False
 
     assert not stale_spef.exists()
+    assert not stale_summary.exists()
     assert not (tmp_path / "rcx_ecc" / "output" / "stale.spef").exists()
     assert {
         "step_name": EccSubFlowEnum.run_rcx.value,

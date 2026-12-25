@@ -1,9 +1,23 @@
 """SPEF identity is independent of transport compression."""
 
 import zlib
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
+from chipcompiler.utility import JsonObject, JsonReadError, json_read_strict
 from chipcompiler.utility.compressed_io import open_text_maybe_gzip
+
+RCX_SUMMARY_FILENAME = "rcx_summary.json"
+
+
+@dataclass(frozen=True)
+class RcxSummaryEntry:
+    file: str
+    stem: str
+    compressed: bool
+    size_bytes: int
+    electrical: dict[str, int | float]
 
 
 def is_spef_path(path: str | Path) -> bool:
@@ -14,10 +28,95 @@ def spef_logical_stem(path: str | Path) -> str:
     return Path(path).name.removesuffix(".gz").removesuffix(".spef")
 
 
+def _rcx_electrical_summary(row: JsonObject) -> dict[str, int | float]:
+    electrical: dict[str, int | float] = {}
+    for key in (
+        "net_count",
+        "ground_capacitance_count",
+        "coupling_capacitance_count",
+        "resistance_count",
+    ):
+        count = row.get(key)
+        if type(count) is not int or count < 0:
+            raise ValueError(f"Invalid RCX {key}: {count}")
+        electrical[key] = count
+    for key in (
+        "ground_capacitance_ff",
+        "coupling_capacitance_ff",
+        "total_capacitance_ff",
+        "total_resistance_ohm",
+    ):
+        value = row.get_number(key)
+        if value is None or value < 0:
+            raise ValueError(f"Invalid RCX {key}: {row.get(key)}")
+        electrical[key] = float(value) if value else 0.0
+    total = electrical["ground_capacitance_ff"] + electrical["coupling_capacitance_ff"]
+    if abs(total - electrical["total_capacitance_ff"]) > 1e-5:
+        raise ValueError("Inconsistent RCX total capacitance")
+    return electrical
+
+
+def load_rcx_summary(path: Path) -> dict[str, RcxSummaryEntry]:
+    """Validate the native v1 summary and index its corners by exact SPEF basename."""
+    if path.is_symlink():
+        raise ValueError(f"Symlinked RCX summary: {path}")
+    try:
+        summary = JsonObject(json_read_strict(path))
+    except JsonReadError as exc:
+        raise ValueError(f"Invalid RCX summary: {path}") from exc
+    version = summary.get("schema_version")
+    design = summary.get_str("design")
+    corners = summary.get("corners")
+    if type(version) is not int or version != 1:
+        raise ValueError(f"Unsupported RCX summary version: {version}")
+    if not design.strip() or not isinstance(corners, list):
+        raise ValueError(f"Invalid RCX summary header: {path}")
+
+    entries = {}
+    stems = set()
+    for raw in corners:
+        row = JsonObject(raw)
+        corner = row.get_str("corner")
+        stem = row.get_str("stem")
+        file = row.get_str("file")
+        if not is_spef_path(file) or Path(file).name != file:
+            raise ValueError(f"Invalid RCX SPEF basename: {file}")
+        if not corner.strip() or stem != f"{design}_{corner}" or stem != spef_logical_stem(file):
+            raise ValueError(f"Invalid RCX corner for {file}")
+        if file in entries or stem in stems:
+            raise ValueError(f"Duplicate RCX SPEF corner: {stem}")
+        compressed = file.endswith(".gz")
+        size = row.get("size_bytes")
+        if row.get("compressed") is not compressed or type(size) is not int or size <= 0:
+            raise ValueError(f"Invalid RCX SPEF metadata for {file}")
+        entries[file] = RcxSummaryEntry(file, stem, compressed, size, _rcx_electrical_summary(row))
+        stems.add(stem)
+    return entries
+
+
+def verify_spef_against_summary(
+    path: Path, entries: Mapping[str, RcxSummaryEntry]
+) -> RcxSummaryEntry:
+    """Check writer metadata without scanning or decompressing the SPEF payload."""
+    entry = entries.get(path.name)
+    if entry is None or path.is_symlink() or not path.is_file():
+        raise ValueError(f"Missing or invalid RCX SPEF: {path}")
+    if path.stat().st_size != entry.size_bytes:
+        raise ValueError(f"RCX SPEF size mismatch: {path}")
+    if path.suffix == ".gz":
+        with path.open("rb", buffering=0) as stream:
+            if stream.read(2) != b"\x1f\x8b":
+                raise ValueError(f"Invalid gzip header: {path}")
+    return entry
+
+
+def spef_candidates(directory: Path) -> list[Path]:
+    """Keep invalid paths visible for per-corner validation against a writer summary."""
+    return sorted(path for path in directory.glob("*.spef*") if is_spef_path(path))
+
+
 def find_spef_files(directory: Path, *, accepted: tuple[Path, ...] = ()) -> list[Path]:
-    paths = accepted or tuple(
-        sorted(p for p in directory.glob("*.spef*") if is_spef_path(p) and p.is_file())
-    )
+    paths = accepted or tuple(p for p in spef_candidates(directory) if p.is_file())
     stems = set()
     for path in paths:
         stem = spef_logical_stem(path)
