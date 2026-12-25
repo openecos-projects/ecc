@@ -12,6 +12,7 @@ import pytest
 from chipcompiler.data import OriginDesign, SkippableStepEnum, StepEnum, Workspace
 from chipcompiler.tools.ecc import metrics as ecc_metrics
 from chipcompiler.tools.ecc import plot as ecc_plot
+from chipcompiler.tools.ecc import spef_io
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.metrics import (
     build_metrics_cts,
@@ -1563,6 +1564,66 @@ def test_ecc_metrics_extract_rcx_output_completeness(tmp_path):
         "worst_coupling_capacitance_ff": 500,
         "worst_total_resistance_ohm": 2000,
     }
+
+
+@pytest.mark.parametrize(
+    "case", ["valid", "corrupt", "symlink", "size", "missing_entry", "spef_symlink"]
+)
+def test_rcx_feature_facts_never_rescan_when_summary_present(tmp_path, monkeypatch, case):
+    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd", top_module="gcd"))
+    step = build_step(workspace, StepEnum.RCX.value, None, None)
+    build_step_space(step)
+    assert step.output.dir and step.feature.dir and step.feature.step
+    paths = [step.output.dir / f"gcd_{corner}.spef" for corner in ("best", "worst")]
+    for index, path in enumerate(paths, 1):
+        path.write_text(
+            "*SPEF header\n*C_UNIT 1 FF\n*R_UNIT 1 OHM\n"
+            f"*D_NET n {index}\n*CAP\n1 n {index}\n*RES\n1 n m 3.123456\n*END\n"
+        )
+    step.output.spef = paths
+    assert ecc_metrics.save_rcx_spef_feature_facts(workspace, step)
+    legacy = json.loads(step.feature.step.read_text())["rcx"]
+    step.feature.step.unlink()
+    corners = [
+        {
+            **values,
+            "file": p.name,
+            "stem": p.stem,
+            "compressed": False,
+            "size_bytes": p.stat().st_size,
+        }
+        for p, values in zip(paths, legacy["electrical_summary"]["corners"], strict=True)
+    ]
+    summary = step.feature.dir / "rcx_summary.json"
+    if case == "missing_entry":
+        corners.pop()
+    summary.write_text(json.dumps({"schema_version": 1, "design": "gcd", "corners": corners}))
+    if case == "corrupt":
+        summary.write_text("{")
+    elif case == "symlink":
+        original = summary.rename(summary.with_suffix(".orig"))
+        summary.symlink_to(original)
+    elif case == "spef_symlink":
+        original = paths[-1].rename(paths[-1].with_suffix(".orig"))
+        paths[-1].symlink_to(original)
+    elif case == "size":
+        paths[-1].write_text("truncated")
+
+    monkeypatch.setattr(spef_io, "read_spef_electrical_summary", lambda _: pytest.fail("SPEF scan"))
+    assert ecc_metrics.save_rcx_spef_feature_facts(workspace, step)
+    actual = json.loads(step.feature.step.read_text())["rcx"]
+    if case == "valid":
+        assert actual == legacy
+        return
+    failures = (
+        [{"corner": c, "reason": "invalid_rcx_summary"} for c in ("best", "worst")]
+        if case in ("corrupt", "symlink")
+        else [{"corner": "worst", "reason": "invalid_spef"}]
+    )
+    assert actual["electrical_summary"]["parse_failures"] == failures
+    assert actual["signoff_metrics"]["coverage"]["unparseable_count"] == len(failures)
+    expected_corners = legacy["electrical_summary"]["corners"][: -len(failures)]
+    assert actual["electrical_summary"]["corners"] == expected_corners
 
 
 def test_ecc_metrics_blocks_invalid_rcx_spef_electrical_data(tmp_path):
