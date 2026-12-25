@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from chipcompiler.analysis.signoff.gates import checklist_item, file_state, path_text
+from chipcompiler.analysis.signoff.gates import checklist_item, path_text
 from chipcompiler.data.artifacts.names import output_verilog_path
 from chipcompiler.data.flow.chain import input_verilog_source
 from chipcompiler.data.flow.policy import (
@@ -50,7 +50,7 @@ def post_route_lec_netlists(workspace: Workspace) -> tuple[Path | None, Path | N
     for record in workspace.flow.steps():
         if step_name(record) == SkippableStepEnum.POST_ROUTE_LEC.value:
             if explicit := (record.get("info") or {}).get("golden_verilog"):
-                return Path(explicit), gate
+                return workspace.directory / explicit, gate
             break
     golden = getattr(getattr(workspace, "design", None), "golden_verilog", None)
     if golden is None and workspace.flow.has_step(StepEnum.SYNTHESIS):
@@ -94,19 +94,12 @@ def requires_post_route_lec(workspace: Workspace) -> bool:
     record = workspace.flow.get_step(SkippableStepEnum.POST_ROUTE_LEC.value)
     if not record or record.get("state") == StateEnum.Skipped.value:
         return False
-    # A workspace whose ledger has no post_route_lec (skipped at creation)
-    # never requires it, regardless of the artifacts on disk.
-    if not flow.has_step(SkippableStepEnum.POST_ROUTE_LEC):
-        return False
-    for record in flow.steps():
-        if record.get("name") == SkippableStepEnum.POST_ROUTE_LEC.value:
-            if record.get("state") == StateEnum.Skipped.value:
-                return False
-            if record.get("state") == StateEnum.Success.value:
-                return True
-            break
+    if record.get("state") in (StateEnum.Success.value, StateEnum.Incomplete.value):
+        return True
+    if workspace.design.golden_verilog or (record.get("info") or {}).get("golden_verilog"):
+        return True
     golden, gate = post_route_lec_netlists(workspace)
-    return bool(golden and Path(golden).is_file() and gate and Path(gate).is_file())
+    return all(path and (Path(workspace.directory) / path).is_file() for path in (golden, gate))
 
 
 def lec_artifact_items(
@@ -122,18 +115,21 @@ def lec_artifact_items(
         result_json,
         golden_verilog=golden_verilog,
         gate_verilog=gate_verilog,
+        base_dir=workspace.directory,
     )
+    return lec_result_items(step_name, status, path_text(workspace, result_json))
+
+
+def lec_result_items(step_name: str, status: str, result_path: str | None) -> list[dict]:
     if status == "proven":
         state, summary = "pass", "LEC proved equivalence."
     elif status == "stale":
         state = "failed"
         summary = "LEC proof is stale; golden or gate netlist changed."
-    elif result_json and Path(result_json).is_file():
-        state = "failed"
-        summary = "LEC did not prove equivalence."
+    elif status in ("missing", "unavailable"):
+        state, summary = "failed", "Required LEC evidence is unavailable."
     else:
-        state, summary = file_state(result_json)
-    result_path = path_text(workspace, result_json)
+        state, summary = "failed", "LEC did not prove equivalence."
     return [
         checklist_item(
             item_id=f"artifact.{step_name.lower()}.result",
@@ -145,6 +141,6 @@ def lec_artifact_items(
             title="LEC result",
             summary=summary,
             source={"kind": "output", "path": result_path},
-            evidence=[{"kind": "output", "path": result_path}] if result_json else [],
+            evidence=[{"kind": "output", "path": result_path}] if result_path else [],
         )
     ]

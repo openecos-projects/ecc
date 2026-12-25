@@ -8,6 +8,7 @@ from chipcompiler.data.flow.document import FlowStepEntry
 from chipcompiler.data.parameter import save_parameter
 from chipcompiler.data.types import StepEnum
 from chipcompiler.data.workspace.config import FLOW_POLICY_KEYS, flow_section_from_flow_config
+from chipcompiler.data.workspace.errors import WorkspaceLifecycleError
 from chipcompiler.data.workspace.inputs import origin_timing_parameters, persist_origin_inputs
 from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.data.workspace.range import (

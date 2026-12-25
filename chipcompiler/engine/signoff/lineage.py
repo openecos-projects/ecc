@@ -15,7 +15,7 @@ from chipcompiler.data.signoff.models import (
 )
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.project.records.lineage import find_lineage_dependents, resolve_lineage_records
-from chipcompiler.tools.ecc.lec_gates import lec_artifact_items
+from chipcompiler.tools.ecc.signoff.lec import inherited_lec_items
 from chipcompiler.utility.filelist import resolve_initial_rtl
 
 __all__ = [
@@ -30,7 +30,7 @@ __all__ = [
 
 
 lineage_checklist_items = partial(
-    _lineage_items, qor_summary_filename=QOR_SUMMARY_FILENAME, lec_items=lec_artifact_items
+    _lineage_items, qor_summary_filename=QOR_SUMMARY_FILENAME, lec_items=inherited_lec_items
 )
 
 

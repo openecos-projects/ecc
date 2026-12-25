@@ -17,7 +17,8 @@ from typing import TYPE_CHECKING, NamedTuple
 from chipcompiler.data.flow.policy import is_skipped_record
 from chipcompiler.data.handshake.messages import ResponseStatus
 from chipcompiler.data.step import recorded_step_directory
-from chipcompiler.data.types import StateEnum, is_finished_step_state
+from chipcompiler.data.step.cleanup import discard_step_analysis_and_checklist
+from chipcompiler.data.types import StateEnum, StepEnum, is_finished_step_state
 from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.engine.workspace.provenance import drop_inherited_steps
@@ -31,7 +32,7 @@ from chipcompiler.storage.generation.verify import (
     verify_generation_head_and_manifest,
 )
 from chipcompiler.storage.ledger.writer import reset_step_record
-from chipcompiler.utility.path import path_is_within
+from chipcompiler.utility.path import optional_path, path_is_within
 
 if TYPE_CHECKING:
     from chipcompiler.engine.flow.runner import EngineFlow

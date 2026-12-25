@@ -83,7 +83,7 @@ def check_cmd(
         profile=profile,
         resolve_lineage=resolve_lineage,
     )
-    from chipcompiler.project.import_journal import read_without_recovery
+    from chipcompiler.project.records.journal import read_without_recovery
 
     with read_without_recovery():
         _finish("check", command_input, signoff_check.check)

@@ -236,7 +236,7 @@ def test_workspace_sta_setting_replays_into_config(
         )
         == 0
     )
-    assert json.loads(config_path.read_text()) == {**config, "max_parallel_corners": 13}
+    assert json.loads(config_path.read_text()) == {**config, key: setting}
     assert workspace.flow.data["steps"][-1]["state"] == "Unstart"
     assert workspace.parameters.data["config_overrides"] == {"sta": {key: setting}}
     before = workspace.parameters.path.read_bytes()

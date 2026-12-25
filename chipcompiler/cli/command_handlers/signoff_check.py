@@ -14,8 +14,11 @@ from chipcompiler.cli.inspection.discovery import (
 )
 from chipcompiler.cli.inspection.project_checkers import checker_evidence
 from chipcompiler.data.checklist import CheckState
+from chipcompiler.data.flow.policy import FlowInputStepError
 from chipcompiler.data.step import StepDirectories, recorded_step_directory
-from chipcompiler.data.types import SkippableStepEnum, StateEnum, StepEnum
+from chipcompiler.data.types import StateEnum, StepEnum
+from chipcompiler.engine.signoff.lec_evidence import PostRouteLecVerdict, evaluate_post_route_lec
+from chipcompiler.project.records.journal import read_without_recovery
 from chipcompiler.utility import JsonObject
 
 _PROFILES = {
@@ -190,7 +193,7 @@ def _contract_gate(gate: dict) -> dict:
 
 
 def _flow_gate(root: Path, *, flow_data: dict | None = None) -> dict:
-    data = _read(root / "home" / "flow.json") if flow_data is None else flow_data
+    data = _read_reconciled_flow(root) if flow_data is None else flow_data
     steps = data.get("steps") if isinstance(data, dict) else None
     if not isinstance(steps, list) or not steps:
         return {"status": "unknown", "reason": "flow_unavailable", "source": "home/flow.json"}
@@ -238,7 +241,7 @@ def _step_directories(root: Path, *, flow_data: dict | None = None) -> StepDirec
         try:
             return StepDirectories.at(root)
         except ValueError:
-            flow_data = _read(root / "home" / "flow.json")
+            flow_data = _read_reconciled_flow(root)
     steps = flow_data.get("steps", []) if isinstance(flow_data, dict) else []
     usable = []
     for step in steps if isinstance(steps, list) else ():
@@ -326,7 +329,7 @@ def _metric_checker_gate(
     lineage=None,
 ) -> dict:
     """Build a signoff gate from the canonical checker metric evidence."""
-    flow = _read(root / "home" / "flow.json") if flow_data is None else flow_data
+    flow = _read_reconciled_flow(root) if flow_data is None else flow_data
     steps = flow.get("steps", []) if isinstance(flow, dict) else []
     if not isinstance(steps, list):
         steps = []

@@ -53,6 +53,7 @@ def select_chain_inputs(
     source: WorkspaceStep | None,
     synthesis: WorkspaceStep | None,
     *,
+    workspace_dir: Path,
     synthesis_rtl: Callable[[WorkspaceStep], Path | None],
 ) -> StepChainInputs:
     """Resolve origin and upstream inputs identically for execution and inspection.
@@ -79,7 +80,7 @@ def select_chain_inputs(
     if record["tool"] in LEC_STEP_TOOLS:
         inserted = inserted_step_kind(record["name"]) is not None
         if explicit := (record.get("info") or {}).get("golden_verilog"):
-            db = explicit
+            db = workspace_dir / explicit
         elif source is None and design.golden_verilog:
             db = design.golden_verilog
         elif inserted and source and source.name == StepEnum.SYNTHESIS.value:

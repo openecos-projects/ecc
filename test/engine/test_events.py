@@ -332,3 +332,57 @@ def test_implicit_affinity_and_unknown_checkout_never_use_workspace_settings(tmp
         "explicit_threads": False,
         "parallel_enabled": True,
     }
+
+
+def test_progress_ignores_previous_attempt_and_only_emits_changes(tmp_path, monkeypatch):
+    monkeypatch.setattr(time, "monotonic", lambda: 100.0)
+    path = tmp_path / "sta.log"
+    path.write_text("[progress] corners 13/13 completed (latest: old)\n")
+    events = RunEventLog(SimpleNamespace(directory=tmp_path), RUN_ID)
+    events.on_step_started(_step(tmp_path, "sta", "ecc"))
+    first = "[progress] corners 1/13 completed (latest: MAX_125/Cworst 28.4s)"
+    second = "[progress] corners 2/13 completed (active: MIN_m40/Cbest)"
+
+    def ticks():
+        yield False  # Empty first sample still shows the step is running.
+        yield False
+        for line in (first, first, second):
+            with path.open("a") as stream:
+                print(line, file=stream)
+            yield False
+            yield False
+        path.write_text("new log after truncation\n")
+        yield False
+        yield True
+
+    samples = ticks()
+    monkeypatch.setattr(events._stop, "wait", lambda _: next(samples))
+    events._report_progress()
+
+    progress = [e for e in _events(tmp_path) if e["event"] == "step.progress"]
+    assert [e["message"] for e in progress] == [
+        "sta (ecc) running 0:00:00",
+        "sta (ecc) running 0:00:00: corners 1/13 completed (latest: MAX_125/Cworst 28.4s)",
+        "sta (ecc) running 0:00:00: corners 2/13 completed (active: MIN_m40/Cbest)",
+        "sta (ecc) running 0:00:00: new log after truncation",
+    ]
+    assert [e["data"] for e in progress] == [
+        {"elapsed_s": 0, "line": ""},
+        {"elapsed_s": 0, "line": first, "completed_corners": 1, "total_corners": 13},
+        {"elapsed_s": 0, "line": second, "completed_corners": 2, "total_corners": 13},
+        {"elapsed_s": 0, "line": "new log after truncation"},
+    ]
+
+
+def test_progress_skips_unterminated_4kb_log_fragments_and_strips_partial_ansi(tmp_path):
+    from chipcompiler.utility.tool_log import LogMark, read_log_tail_since
+
+    path = tmp_path / "pw-corner.log"
+    path.write_text("old line\n", encoding="utf-8")
+    mark = LogMark.take(path)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write("[PW] complete line \x1b[1;32mok\x1b[0m\n[PW] partial cut mid-escape \x1b[1;3")
+    assert read_log_tail_since(path, mark)[0] == ["[PW] complete line ok"]
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write("2mdone\n")
+    assert read_log_tail_since(path, mark)[0][-1] == "[PW] partial cut mid-escape done"

@@ -175,6 +175,7 @@ def test_endpoint_coverage_beyond_json_sample(sta, limit, sizes, reported, repor
     }
     assert payload["total_violating_endpoints"] == 54
     assert payload["reported_violating_endpoints"] == reported
+    assert payload["details_truncated"] is True
     assert payload["endpoints_truncated"] is truncated
     assert payload["issues_truncated"] is True
     assert payload["total_issue_count"] == len(payload["issues"]) == 20
@@ -204,7 +205,12 @@ def test_absent_or_conflicting_evidence(sta, nvp, status, reason):
 def test_zero_violations_are_complete_without_reports(sta):
     payload = _payload(sta, paths=[], setup_nvp=0)
     assert payload["reported_violating_endpoints"] == payload["total_violating_endpoints"] == 0
-    assert payload["endpoints_truncated"] is payload["issues_truncated"] is False
+    assert (
+        payload["endpoints_truncated"]
+        is payload["details_truncated"]
+        is payload["issues_truncated"]
+        is False
+    )
     assert [row["analysis_type"] for row in payload["coverage"]] == ["setup", "hold"]
     for row in payload["coverage"]:
         assert row["coverage_status"] == "complete"

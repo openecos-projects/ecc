@@ -52,12 +52,14 @@ def rcx_paths(pdk: PDK) -> list[Path]:
     from chipcompiler.data.workspace.tool_configs import tool_config
 
     rcx = tool_config(_CONFIGS, "rcx_ecc.json", pdk)
-    return [
+    paths = [Path(rcx["mapping_file"])]
+    paths.extend(
         Path(corner[key])
         for corner in rcx["corners"]
         for key in ("process_file", "itf_file", "captab_file")
         if corner.get(key)
-    ]
+    )
+    return paths
 
 
 def _load_release_hashes(root: Path) -> dict[Path, str] | None:
@@ -158,12 +160,15 @@ def missing_signoff(pdk: PDK, sta: dict) -> list[Path]:
 
 
 def inspect_profile(
-    pdk: PDK, profile: str, *, params: dict, check_hashes: bool = False
+    pdk: PDK, profile: str, *, params: dict, check_hashes: bool = False, require_rcx: bool = True
 ) -> ProfileReport:
     """Detect cumulative NLDM coverage and independently installed CCS packages."""
     root = pdk.root
     assert root is not None
-    base = [*pdk.lefs, *pdk.gds, *rcx_paths(pdk)]
+    # A project checks its effective RCX inputs through selected-step readiness.
+    base = [*pdk.lefs, *pdk.gds]
+    if require_rcx:
+        base.extend(rcx_paths(pdk))
     if pdk.tech:
         base.append(pdk.tech)
     base = [path.relative_to(root) if path.is_relative_to(root) else path for path in base]

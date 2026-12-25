@@ -4,7 +4,7 @@ import re
 from decimal import Decimal
 from pathlib import Path
 
-from chipcompiler.data import PDK
+from chipcompiler.data.pdk.model import PDK
 
 _IO = re.compile(
     r"(?P<family>.+)_(?P<process>tt|ss|ff)_v(?P<core>\d+p\d+)_v(?P<io>\d+p\d+)"

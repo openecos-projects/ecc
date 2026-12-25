@@ -77,7 +77,9 @@ def _resolve_root_source(cfg, project_dir: str) -> tuple[str, str]:
     return "", "unbound"
 
 
-def _contents_record(cfg, root: str, name: str, profile: str | None = None) -> dict:
+def _contents_record(
+    cfg, root: str, name: str, profile: str | None = None, *, flow_config=None
+) -> dict:
     from chipcompiler.cli.project.config import resolve_pdk_overrides
     from chipcompiler.cli.project.run_preflight import pdk_problem_for_project
     from chipcompiler.data.pdk import get_pdk
@@ -92,10 +94,15 @@ def _contents_record(cfg, root: str, name: str, profile: str | None = None) -> d
         views = get_pdk(name, root, overrides=overrides, validate=False)
         if profile and views.config_variant == SCHEMA:
             report = inspect_profile(
-                views, profile, params=cfg.params_overrides if cfg else {}, check_hashes=True
+                views,
+                profile,
+                params=cfg.params_overrides if cfg else {},
+                check_hashes=True,
+                require_rcx=cfg is None,
             )
+        missing = views.missing_files(overrides)
+        problem = pdk_problem_for_project(cfg, flow_config, missing_files=missing) if cfg else None
         views.validate(overrides)
-        problem = pdk_problem_for_project(cfg) if cfg else None
     except (JsonReadError, OSError, ValueError) as exc:
         problem = str(exc)
 
@@ -242,7 +249,9 @@ def show(command_input, ctx: CommandContext) -> CommandResult:
             "set_root": "ecc pdk set-root <path>",
         }
     ]
-    records.append(_contents_record(cfg, root, pdk_name, command_input.profile))
+    records.append(
+        _contents_record(cfg, root, pdk_name, command_input.profile, flow_config=flow_config)
+    )
     return CommandResult.ok(records)
 
 

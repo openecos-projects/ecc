@@ -10,13 +10,10 @@ GEOMETRY_MANIFEST_PATH = Path("geometry") / GEOMETRY_MANIFEST_FILENAME
 # (in2out/in2reg/reg2out/reg2reg); hold (timing_min_*) reports stay optional.
 STA_SUMMARY_STEM = "qor_summary"
 STA_QOR_REPORT_FILENAME = f"{STA_SUMMARY_STEM}.rpt"
-STA_REPORT_FILENAMES = (
-    STA_QOR_REPORT_FILENAME,
-    "timing_max_in2out.rpt",
-    "timing_max_in2reg.rpt",
-    "timing_max_reg2out.rpt",
-    "timing_max_reg2reg.rpt",
-)
+_STA_PATH_TYPES = ("in2out", "in2reg", "reg2out", "reg2reg")
+STA_MAX_REPORT_FILENAMES = tuple(f"timing_max_{kind}.rpt" for kind in _STA_PATH_TYPES)
+STA_MIN_REPORT_FILENAMES = tuple(f"timing_min_{kind}.rpt" for kind in _STA_PATH_TYPES)
+STA_REPORT_FILENAMES = (STA_QOR_REPORT_FILENAME, *STA_MAX_REPORT_FILENAMES)
 QOR_SUMMARY_FILENAME = f"{STA_SUMMARY_STEM}.json"
 # Relative to the step directory, independently of the tool or flow preset.
 QOR_SUMMARY_PATH = Path("analysis") / QOR_SUMMARY_FILENAME
@@ -30,13 +27,12 @@ STA_POWER_SUMMARY_FILENAME = "power_summary.json"
 POST_SYNTHESIS_STA_CORNER = "post_synthesis"
 
 
-# The workspace uses this placeholder to verify execution and data handoff
-# when no foundry technology has been supplied for EMIR.
+# Identify the explicit test fixture and historical workspace copies.
 SYNTHETIC_TECHNOLOGY_NAME = "ics55_synthetic.tech"
 
 
 def technology_is_synthetic(technology_file: str | Path | None) -> bool:
-    """Whether *technology_file* is the packaged placeholder, not foundry data."""
+    """Recognize synthetic test data in current and historical evidence."""
     if not technology_file:
         return False
     return Path(technology_file).name == SYNTHETIC_TECHNOLOGY_NAME

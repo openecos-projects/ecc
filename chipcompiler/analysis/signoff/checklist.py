@@ -2,13 +2,12 @@
 
 from collections.abc import Callable, Mapping
 from copy import deepcopy
-from pathlib import Path
 from typing import Any
 
 from chipcompiler.analysis.signoff.gates import checklist_item, quality_gate_items_from_summary
 from chipcompiler.data.checklist import CHECKLIST_FILENAME
 from chipcompiler.data.signoff.models import REQUIRED_PHYSICAL_SIGNOFF_STEPS, SignoffLineageContext
-from chipcompiler.data.types import SkippableStepEnum
+from chipcompiler.data.types import SkippableStepEnum, StateEnum
 from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.data.workspace.provenance import upstream_provenance_path
 from chipcompiler.utility import json_read
@@ -59,25 +58,18 @@ def lineage_checklist_items(
     *,
     qor_step_gate_ids: Mapping[str, tuple[str, ...]],
     qor_summary_filename: str,
-    lec_items: Callable[[Workspace, str, Path | None], list[dict]],
+    lec_items: Callable[[Workspace, SignoffLineageContext], list[dict]],
 ) -> tuple[list[dict[str, Any]], set[str]]:
     """Build checklist items from verified lineage steps, scope, and integrity checks."""
     items: list[dict[str, Any]] = []
     resolved_names: set[str] = set()
-    design = getattr(getattr(workspace, "design", None), "name", "") or ""
+    if lineage.lec_ownership_unresolved:
+        items.extend(lec_items(workspace, lineage))
 
     for step_name, resolved in sorted(lineage.resolved_steps.items()):
         resolved_names.add(step_name)
         if step_name == SkippableStepEnum.POST_ROUTE_LEC.value:
-            result_dir = resolved.step_dir / "output"
-            preferred = result_dir / f"{design}_{step_name}_result.json" if design else None
-            if preferred is not None and preferred.is_file():
-                result_json: Path | None = preferred
-            else:
-                matches = sorted(result_dir.glob("*_result.json")) if result_dir.is_dir() else []
-                result_json = matches[0] if len(matches) == 1 else None
-            ancestor_proxy = Workspace(directory=resolved.workspace_dir)
-            results = lec_items(ancestor_proxy, step_name, result_json)
+            results = lec_items(workspace, lineage)
             items.extend(_tag_inherited_item(entry, resolved.workspace_id) for entry in results)
         else:
             step_checklist = json_read(resolved.step_dir / CHECKLIST_FILENAME)
@@ -113,7 +105,7 @@ def lineage_checklist_items(
                     category="flow",
                     owner="checklist",
                     policy="block",
-                    state="pass",
+                    state="pass" if resolved.state == StateEnum.Success.value else "failed",
                     title=f"{step_name} flow completed",
                     summary=f"Inherited from hash-verified ancestor '{resolved.workspace_id}'.",
                     source={

@@ -38,7 +38,7 @@ from chipcompiler.tools.ecc.rcx_artifacts import (
     copy_rcx_spef_outputs,
     resolve_rcx_dirs,
 )
-from chipcompiler.tools.ecc.sta_artifacts import discard_sta_outputs
+from chipcompiler.tools.ecc.sta_artifacts import discard_sta_outputs, run_sta_attempt
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from chipcompiler.tools.ecc.utility import is_eda_exist
 from chipcompiler.utility import json_read
@@ -522,7 +522,7 @@ def run_rcx(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
     )
 
 
-def run_prepared_sta(workspace, step, ecc_module, execute_corner) -> bool:
+def run_prepared_sta(workspace, step, ecc_module, execute_corner=None) -> bool:
     return timing.run_prepared_sta(
         workspace,
         step,
@@ -599,12 +599,8 @@ def run_harden(
 
 
 def run_sta(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None) -> bool:
-    """
-    run sta
-    """
-    module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
-    if module is None:
-        return False
-    from .execution.parallel import run_timing_corner
+    def execute() -> bool:
+        module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
+        return module is not None and run_prepared_sta(workspace, step, module)
 
-    return run_prepared_sta(workspace, step, module, partial(run_timing_corner, module))
+    return run_sta_attempt(step, execute, workspace=workspace)

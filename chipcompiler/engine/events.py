@@ -58,6 +58,7 @@ import re
 import threading
 import time
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -65,7 +66,7 @@ from typing import Any
 from chipcompiler.data.types import ADVISORY_FLOW_STEPS, StateEnum, is_finished_step_state
 from chipcompiler.engine.step.outcome import changed_parameters, step_metrics
 from chipcompiler.utility import threads, version
-from chipcompiler.utility.tool_log import progress_fields, strip_ansi
+from chipcompiler.utility.tool_log import LogMark, progress_fields, read_log_tail_since
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +125,15 @@ def _execution_facts(workspace: Any, max_parallel_steps: int | None) -> dict:
     if type(max_parallel_steps) is int and max_parallel_steps > 0:
         budget["max_parallel_steps"] = max_parallel_steps
     return facts
+
+
+@dataclass
+class _RunningStep:
+    step: Any
+    started_monotonic: float
+    log_file: str | os.PathLike | None
+    log_mark: LogMark | None
+    last_emitted_key: tuple[str, tuple[tuple[str, int | float], ...]] | None = None
 
 
 class RunEventLog:

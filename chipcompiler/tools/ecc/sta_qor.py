@@ -14,11 +14,13 @@ from chipcompiler.analysis.qor.sta import (
     _nonnegative_int,
     _safe_dir_name,
     configured_sta_artifact_directories,
+    parse_sta_report_violating_endpoints,
     read_sta_qor_summary,
     read_sta_timing_paths,
     sta_artifact_directory,
     sta_qor_summary_paths,
     sta_timing_paths_paths,
+    sta_violation_coverage,
     target_frequency_record,
 )
 from chipcompiler.data.artifacts.names import (
@@ -40,6 +42,8 @@ __all__ = [
     "STA_REPORT_FILENAMES",
     "STA_TIMING_PATHS_FILENAME",
     "StaPowerSummary",
+    "parse_sta_report_violating_endpoints",
+    "sta_violation_coverage",
     "StaQorSummary",
     "StaTimingPaths",
     "_nonnegative_int",

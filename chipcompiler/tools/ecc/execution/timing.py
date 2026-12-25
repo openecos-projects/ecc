@@ -4,6 +4,10 @@ import os
 from chipcompiler.analysis.qor.sta import sta_artifact_directory
 from chipcompiler.data.types import StateEnum, StepEnum
 from chipcompiler.tools.ecc.lifecycle import finalize_save_stage
+from chipcompiler.tools.ecc.sta_artifacts import (
+    record_sta_published_corners,
+    sta_signoff_item_corners,
+)
 from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
 from chipcompiler.utility import json_read
 
@@ -30,6 +34,7 @@ def run_prepared_sta(
         workspace.logger.error("No signoff STA items found")
         sub_flow.update_step(step_name=EccSubFlowEnum.run_sta.value, state=StateEnum.Imcomplete)
         return False
+    record_sta_published_corners(step, sta_signoff_item_corners(signoff_items))
     sta_config = _workspace_sta_config_path(workspace)
     if sta_config is None:
         workspace.logger.error("workspace STA config path is not configured")
@@ -47,6 +52,10 @@ def run_prepared_sta(
     has_io_cells = json_read(step.feature.db or "")["Instances"]["iopads"]["num"] > 0
     generate_timing_scripts(workspace, has_io_cells=has_io_cells)
 
+    if execute_corner is None:
+        from .parallel import serial_timing_runner
+
+        execute_corner = serial_timing_runner(ecc_module, len(signoff_items))
     for signoff_item in signoff_items:
         corner_name = signoff_item["corner"]
         temperature = signoff_item["temperature"]

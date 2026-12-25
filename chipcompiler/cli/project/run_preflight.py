@@ -2,6 +2,7 @@
 """Read-only preflight facts for workspace step execution."""
 
 from dataclasses import asdict
+from types import SimpleNamespace
 
 from chipcompiler.cli.core.output import disclosure_cmd
 from chipcompiler.cli.core.records import error_record
@@ -13,7 +14,9 @@ from chipcompiler.cli.project.readiness import (
     _PDK_SDC_STEPS,
     _issue,
     config_issues,
+    emir_technology_remediation,
     macro_gds_warnings,
+    missing_rcx_pdk_files,
     pdk_consumers,
     pdk_issues,
     pdk_issues_for_config,
@@ -33,6 +36,8 @@ __all__ = [
     "_issue",
     "_step_outputs",
     "config_issues",
+    "emir_technology_remediation",
+    "missing_rcx_pdk_files",
     "macro_gds_warnings",
     "output_paths",
     "pdk_consumers",
@@ -45,9 +50,15 @@ __all__ = [
 ]
 
 
-def pdk_problem_for_project(cfg, flow_config=None, *, warnings=None) -> str | None:
+def pdk_problem_for_project(
+    cfg, flow_config=None, *, warnings=None, missing_files=None
+) -> str | None:
     return readiness.pdk_problem_for_project(
-        cfg, flow_config, warnings=warnings, check=pdk_issues_for_config
+        cfg,
+        flow_config,
+        warnings=warnings,
+        check=pdk_issues_for_config,
+        missing_files=missing_files,
     )
 
 

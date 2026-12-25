@@ -63,6 +63,27 @@ def test_post_route_lec_follows_the_netlist_across_a_gds_only_step(tmp_path):
     )
 
 
+@pytest.mark.parametrize(
+    ("state", "golden", "required"),
+    [
+        (StateEnum.Success, None, True),
+        (StateEnum.Incomplete, None, True),
+        (StateEnum.Unstart, "missing.v", True),
+        (StateEnum.Skipped, "missing.v", False),
+        (StateEnum.Unstart, None, False),
+    ],
+)
+def test_lec_requirement_without_lvs_or_files(tmp_path, state, golden, required):
+    from test.flow_fixture import current_flow_document
+
+    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="design"))
+    record = {"name": "post_route_lec", "tool": "kepler_formal", "state": state.value}
+    if golden:
+        record["info"] = {"golden_verilog": golden}
+    workspace.flow.data = current_flow_document([record])
+    assert requires_post_route_lec(workspace) is required
+
+
 def _write_pnr_outputs(tmp_path, records):
     for record in records:
         output_dir = tmp_path / f"{record['name']}_{record['tool']}" / "output"

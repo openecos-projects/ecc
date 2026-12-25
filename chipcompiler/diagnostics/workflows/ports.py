@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Generic, Protocol, TypeVar
 
 from chipcompiler.data.flow.document import FlowStepEntry
@@ -42,7 +43,9 @@ class ResourceChecks(Protocol):
 
     def config_issues(self, workspace: Workspace, selected_steps: Steps) -> list[dict]: ...
 
-    def pdk_issues(self, pdk: object, step_names: list[str]) -> list[dict]: ...
+    def pdk_issues(
+        self, pdk: object, step_names: list[str], *, rcx_config_path: Path | None = None
+    ) -> list[dict]: ...
 
     def pdk_issues_for_config(
         self, cfg: ProjectConfig | None, step_names: list[str]

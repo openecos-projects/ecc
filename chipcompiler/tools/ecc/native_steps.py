@@ -1,7 +1,6 @@
 """Worker-side native step and reporting methods for the ECC database handle."""
 
 import os
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -329,8 +328,6 @@ class NativeSteps:
         ploc_file_path: PathArg,
         spef_path: PathArg = "",
         supply_ground_nets: dict[str, str] | None = None,
-        gds_files: Sequence[PathArg] | None = None,
-        gds_layer_map: PathArg | None = None,
         *,
         allow_unmapped_pg_pins: bool = False,
     ):
@@ -342,8 +339,6 @@ class NativeSteps:
             temp_directory_path=output_dir,
             technology_file_path=technology_file_path,
             ploc_files=[ploc_file_path],
-            gds_files=[] if gds_files is None else list(gds_files),
-            gds_layer_map=gds_layer_map if gds_layer_map else None,
             supply_ground_nets={} if supply_ground_nets is None else supply_ground_nets,
             allow_unmapped_pg_pins=allow_unmapped_pg_pins,
         )

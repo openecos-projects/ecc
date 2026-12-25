@@ -447,7 +447,13 @@ def _congestion_diagnosis(bundle) -> Diagnosis:
 def _advisories(bundle, inputs) -> list[Diagnosis]:
     hold = inputs.value("sta_hold_wns")
     leak = bundle.features["F_PWR_LEAK_FRAC"].value
-    emir_synthetic = bool(inputs.emir and getattr(inputs.emir, "is_synthetic", False))
+    emir_advisory = bool(inputs.emir and inputs.emir.advisory_only)
+    deviation = "Worst voltage deviation"
+    if bundle.emir_ir_drop_pct is not None:
+        if bundle.emir_vss_worst_bounce_pct == bundle.emir_ir_drop_pct:
+            deviation = "VSS ground bounce"
+        elif bundle.emir_vdd_worst_drop_pct == bundle.emir_ir_drop_pct:
+            deviation = "VDD IR drop"
     watches = (
         (
             not inputs.sta_setup_only
@@ -470,14 +476,13 @@ def _advisories(bundle, inputs) -> list[Diagnosis]:
             5,
         ),
         (
-            not emir_synthetic
+            not emir_advisory
             and bundle.emir_ir_drop_pct is not None
             and bundle.emir_ir_drop_pct > 0.05,
             "diag.emir.ir_drop_elevated",
             "robustness",
             "F_EMIR_IR_DROP_PCT",
-            "Worst power-grid voltage deviation (max of VDD IR drop "
-            "and VSS ground bounce) exceeds 5%.",
+            f"{deviation} exceeds 5%.",
             0.4,
             5,
         ),

@@ -24,7 +24,12 @@ def chain_inputs(
         return synthesis_rtl(workspace, step)
 
     return select_chain_inputs(
-        workspace.design, record, source, synthesis, synthesis_rtl=synthesis_input
+        workspace.design,
+        record,
+        source,
+        synthesis,
+        workspace_dir=workspace.directory,
+        synthesis_rtl=synthesis_input,
     )
 
 

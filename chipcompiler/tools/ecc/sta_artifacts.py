@@ -7,26 +7,31 @@ them to the per-corner report/feature directories.
 """
 
 import os
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
 
-from chipcompiler.data import StepEnum, Workspace, WorkspaceStep, workspace_config_key_path
+from chipcompiler.analysis.qor.sta import (
+    configured_sta_artifact_directories,
+    sta_artifact_directory,
+)
+from chipcompiler.data.artifacts.names import (
+    STA_MIN_REPORT_FILENAMES,
+    STA_POWER_REPORT_FILENAME,
+    STA_POWER_SUMMARY_FILENAME,
+    STA_QOR_SUMMARY_FILENAME,
+    STA_REPORT_FILENAMES,
+    STA_TIMING_PATHS_FILENAME,
+)
 from chipcompiler.data.checklist import CHECKLIST_FILENAME
 from chipcompiler.data.step.cleanup import (
     discard_step_analysis_and_checklist,
     unlink_owned_file,
     validated_step_subdir,
 )
-from chipcompiler.tools.ecc.sta_qor import (
-    STA_POWER_REPORT_FILENAME,
-    STA_POWER_SUMMARY_FILENAME,
-    STA_QOR_SUMMARY_FILENAME,
-    STA_REPORT_FILENAMES,
-    STA_TIMING_PATHS_FILENAME,
-    configured_sta_artifact_directories,
-    sta_artifact_directory,
-)
+from chipcompiler.data.types import StepEnum
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
+from chipcompiler.data.workspace.paths import workspace_config_key_path
 from chipcompiler.utility import JsonObject, json_read_object, json_write
 from chipcompiler.utility.compressed_io import (
     compress_file_atomic,
@@ -42,10 +47,7 @@ _STA_REPORT_FILENAMES = frozenset(
         *STA_REPORT_FILENAMES,
         "timing_max.rpt",
         "timing_min.rpt",
-        "timing_min_in2out.rpt",
-        "timing_min_in2reg.rpt",
-        "timing_min_reg2out.rpt",
-        "timing_min_reg2reg.rpt",
+        *STA_MIN_REPORT_FILENAMES,
         STA_POWER_REPORT_FILENAME,
     }
 )
@@ -241,16 +243,40 @@ def preserve_sta_published_corners(step: WorkspaceStep) -> None:
         record_sta_published_corners(step, _corner_labels(keys))
 
 
+def stage_sta_evidence(step_dir: Path, staging: Path) -> None:
+    """Seal the corner manifest and its owned files with the successful attempt."""
+    from chipcompiler.storage.generation.verify import copy_file_to_staging_nofollow
+
+    feature = step_dir / "feature"
+    corners = read_sta_published_corners(feature)
+    if not corners:
+        raise ValueError("Successful STA requires a published corner manifest")
+    manifest = feature / STA_PUBLISHED_CORNERS_FILENAME
+    copy_file_to_staging_nofollow(staging, manifest.relative_to(step_dir).parts, manifest)
+    for root, owned in (
+        (feature, _is_sta_structured_file),
+        (step_dir / "report", _is_sta_report_file),
+    ):
+        for directory in _corner_directories(root, corners):
+            for path in directory.iterdir():
+                if owned(path):
+                    copy_file_to_staging_nofollow(staging, path.relative_to(step_dir).parts, path)
+
+
+def _corner_directories(root: Path, corners: Iterable[_CornerKey]) -> Iterator[Path]:
+    if root.is_symlink():
+        return
+    for corner, rc in corners:
+        parent = validated_step_subdir(root / corner, root)
+        if parent is not None and (directory := validated_step_subdir(parent / rc, parent)):
+            yield directory
+
+
 def _discard_corner_files(
     root: Path, corners: Iterable[_CornerKey], is_owned: Callable[[Path], bool]
 ) -> None:
-    for corner, rc in corners:
-        corner_dir = validated_step_subdir(root / corner, root)
-        if corner_dir is None:
-            continue
-        rc_dir = validated_step_subdir(corner_dir / rc, corner_dir)
-        if rc_dir is None:
-            continue
+    for rc_dir in _corner_directories(root, corners):
+        corner_dir = rc_dir.parent
         for path in rc_dir.iterdir():
             if is_owned(path):
                 path.unlink()

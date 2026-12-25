@@ -245,7 +245,9 @@ def test_power_analysis_runs_multicorner_signoff_deduplicating_nominal(tmp_path,
     }
 
 
-def test_power_analysis_dispatches_extra_corners_to_the_shared_runner(tmp_path, monkeypatch):
+def test_power_analysis_dispatches_extra_corners_to_the_shared_runner(
+    tmp_path, monkeypatch, capsys
+):
     monkeypatch.setattr("sys.platform", "linux")
     monkeypatch.setenv("ECC_THREADS", "8")
     case = _Case(tmp_path, monkeypatch)

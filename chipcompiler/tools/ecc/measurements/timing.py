@@ -1,5 +1,10 @@
+from collections import defaultdict
+from collections.abc import Sequence
+from operator import itemgetter
 from pathlib import Path
+from typing import Literal
 
+from chipcompiler.analysis.qor.sta import StaQorSummary, sta_violation_coverage
 from chipcompiler.data.artifacts.names import STA_QOR_SUMMARY_FILENAME
 from chipcompiler.data.types import StepEnum
 from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
@@ -96,12 +101,16 @@ def _sta_timing_issue_source_file(step: WorkspaceStep, path: Path) -> str:
         return str(path)
 
 
+def _sta_report_dir(step: WorkspaceStep, corner: str) -> Path | None:
+    report = getattr(step, "report", None)
+    return Path(report.dir) / corner if report and report.dir else None
+
+
 def _sta_timing_artifact_paths_payload(step: WorkspaceStep, timing_artifacts) -> list[dict]:
-    report_root = step.report.dir
     artifact_paths = []
     for artifact in sorted(timing_artifacts, key=lambda artifact: artifact.corner):
         feature_dir = artifact.path.parent
-        report_dir = Path(report_root) / artifact.corner if report_root else None
+        report_dir = _sta_report_dir(step, artifact.corner)
         artifact_paths.append(
             {
                 "corner": artifact.corner,
@@ -130,6 +139,7 @@ def _sta_timing_issues_payload(
     step: WorkspaceStep,
     timing_artifacts,
     expected_paths: list[tuple[str, Path]],
+    summaries: Sequence[StaQorSummary] = (),
 ) -> dict:
     issues = []
     source_files = []
@@ -183,8 +193,8 @@ def _sta_timing_issues_payload(
                 }
             )
 
-    loaded_corners = {artifact.corner for artifact in timing_artifacts}
-    missing_corners = sorted(corner for corner, _ in expected_paths if corner not in loaded_corners)
+    artifacts = {artifact.corner: artifact for artifact in timing_artifacts}
+    missing_corners = sorted(corner for corner, _ in expected_paths if corner not in artifacts)
     issues.sort(
         key=lambda issue: (
             issue["slack_ns"],
@@ -195,6 +205,46 @@ def _sta_timing_issues_payload(
     )
     total_issue_count = len(issues)
     bounded_issues = issues[:STA_TIMING_ISSUES_MAX_COUNT]
+    # All negative paths are in the sorted issues, even beyond the presentation cap.
+    details = defaultdict(list)
+    for index, issue in enumerate(issues):
+        if issue["slack_ns"] >= 0:
+            break
+        detail = {key: issue[key] for key in ("path_group", "start_point", "end_point", "slack_ns")}
+        if index < len(bounded_issues):
+            detail["issue_id"] = issue["issue_id"]
+        details[issue["corner"], issue["analysis_type"]].append(detail)
+
+    by_corner = {summary.corner: summary for summary in summaries}
+    expected_corners = {corner for corner, _ in expected_paths}
+    coverage = []
+    violating_endpoints = []
+    for corner in sorted(by_corner.keys() | artifacts.keys() | expected_corners):
+        summary = by_corner.get(corner)
+        report_dir = _sta_report_dir(step, corner)
+        analyses: tuple[tuple[Literal["setup", "hold"], int | None], ...] = (
+            ("setup", summary.setup_nvp if summary else None),
+            ("hold", summary.hold_nvp if summary else None),
+        )
+        for analysis_type, total in analyses:
+            entries, row = sta_violation_coverage(
+                corner,
+                analysis_type,
+                report_dir,
+                artifacts.get(corner),
+                total,
+                details[corner, analysis_type],
+            )
+            coverage.append(row)
+            violating_endpoints.extend(entries)
+    violating_endpoints.sort(
+        key=itemgetter("slack_ns", "corner", "analysis_type", "path_group", "end_point")
+    )
+    totals = [row["total_violating_endpoints"] for row in coverage]
+    details_truncated = total_issue_count > len(bounded_issues) or any(
+        row["details_truncated"] for row in coverage
+    )
+    endpoints_truncated = any(row["endpoints_truncated"] for row in coverage)
     return {
         "schema_version": 1,
         "tool": "ecc",
@@ -205,8 +255,14 @@ def _sta_timing_issues_payload(
         "artifact_paths": _sta_timing_artifact_paths_payload(step, timing_artifacts),
         "missing_corners": missing_corners,
         "total_issue_count": total_issue_count,
-        "issues_truncated": total_issue_count > len(bounded_issues),
+        "issues_truncated": details_truncated or endpoints_truncated,
+        "details_truncated": details_truncated,
         "issues": bounded_issues,
+        "total_violating_endpoints": sum(totals) if totals and None not in totals else None,
+        "reported_violating_endpoints": len(violating_endpoints),
+        "endpoints_truncated": endpoints_truncated,
+        "coverage": coverage,
+        "violating_endpoints": violating_endpoints,
     }
 
 
@@ -215,6 +271,7 @@ def _save_sta_timing_issues(
     step: WorkspaceStep,
     timing_artifacts,
     expected_paths: list[tuple[str, Path]],
+    summaries: Sequence[StaQorSummary] = (),
 ) -> bool:
     output_path = getattr(step.analysis, "sta_timing_issues", None)
     if output_path is None:
@@ -226,6 +283,7 @@ def _save_sta_timing_issues(
             step=step,
             timing_artifacts=timing_artifacts,
             expected_paths=expected_paths,
+            summaries=summaries,
         ),
         indent=None,
     )

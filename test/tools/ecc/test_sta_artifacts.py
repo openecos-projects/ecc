@@ -18,6 +18,7 @@ from chipcompiler.tools.ecc.sta_artifacts import (
     record_sta_published_corners,
     run_sta_attempt,
     sta_signoff_item_corners,
+    stage_sta_evidence,
 )
 from test.tools.ecc.sta_requests import sta_config
 
@@ -220,6 +221,28 @@ def test_build_step_config_preserves_legacy_checklist_ownership(floorplan_worksp
     assert read_sta_published_corners(step.feature.dir) == (("OLD_125", "RCworst"),)
     discard_sta_step_artifacts(step, workspace=workspace)
     assert not (step.directory / "report/OLD_125").exists()
+
+
+def test_failed_sta_rerun_preserves_the_accepted_generation(sta_step):
+    from chipcompiler.storage.generation.store import GenerationStore
+
+    root = sta_step.directory
+    store = GenerationStore(root, "sta")
+    corner = "MAX_125/RCworst"
+    record_sta_published_corners(sta_step, [corner])
+    files = (f"feature/{corner}/qor_summary.json", f"report/{corner}/qor_summary.rpt")
+    _seed_files(root, files, "accepted")
+    _seed_files(root, ("feature/REMOVED_125/Cbest/qor_summary.json",), "old")
+    staging = store.prepare_staging("first")
+    stage_sta_evidence(root, staging)
+    assert set(_file_contents(staging)) == {*files, "feature/sta_published_corners.json"}
+    accepted = store.commit_generation("first")
+    assert not run_sta_attempt(sta_step, lambda: False, corners=["MIN_m40/Cbest"])
+    assert store.read_head() == accepted.head
+    sealed = root / ".generations/first"
+    assert read_sta_published_corners(sealed / "feature") == (("MAX_125", "RCworst"),)
+    assert all((sealed / path).read_text() == "accepted" for path in files)
+    assert read_sta_published_corners(sta_step.feature.dir) is None
 
 
 def test_second_attempt_cleans_only_previously_published_and_configured_corners(tmp_path, sta_step):

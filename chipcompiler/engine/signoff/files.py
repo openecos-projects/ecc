@@ -16,6 +16,7 @@ from chipcompiler.data.artifacts.names import (
 from chipcompiler.data.artifacts.power import power_report_source_path
 from chipcompiler.data.types import StepEnum
 from chipcompiler.engine.signoff.models import SignoffPackageIssue
+from chipcompiler.tools.ecc.sta_artifacts import read_sta_published_corners
 from chipcompiler.utility import file_digest
 
 StepSource = Callable[[str], tuple[Path, str | None, bool]]
@@ -125,16 +126,24 @@ class PackageFiles:
     ) -> None:
         if not source_dir.is_dir():
             return
+        sta_reports = destination_dir == "final/reports/sta/report"
+        published = (
+            read_sta_published_corners(source_dir.parent / "feature") if sta_reports else None
+        )
         for source in sorted(path for path in source_dir.rglob("*") if path.is_file()):
-            if destination_dir == "final/reports/sta/report" and source.name.endswith(
-                (".sdf", ".sdf.gz")
+            relative = source.relative_to(source_dir)
+            if sta_reports and source.name.endswith((".sdf", ".sdf.gz")):
+                continue
+            if (
+                published is not None
+                and len(relative.parts) >= 3
+                and relative.parts[:2] not in published
             ):
                 continue
-            relative = source.relative_to(source_dir).as_posix()
             self.add_file(
                 role=role,
                 source=source,
-                destination=f"{destination_dir}/{relative}",
+                destination=f"{destination_dir}/{relative.as_posix()}",
                 required=False,
                 source_workspace_id=source_workspace_id,
                 inherited=inherited,
@@ -208,7 +217,14 @@ class PackageFiles:
                         )
                     )
 
-    def collect_design(self, design: str, gds_source_step: str, step_source: StepSource) -> None:
+    def collect_design(
+        self,
+        design: str,
+        gds_source_step: str,
+        step_source: StepSource,
+        *,
+        proven_gate: Path | None = None,
+    ) -> None:
         from chipcompiler.storage.generation.store import pin_step_generation
 
         filler_dir, filler_ws_id, filler_inherited = step_source(StepEnum.FILLER.value)
@@ -217,9 +233,29 @@ class PackageFiles:
         # (verilog, def, optional image, and gds when filler owns tapeout GDS) so Head changes
         # mid-collection can NEVER combine artifacts across two generations!
         with pin_step_generation(filler_dir, StepEnum.FILLER.value) as filler_snap:
+            # Explicit input_step may have proved a different netlist. Check the
+            # exact generation pinned for export, even if the workspace copy agrees.
+            verilog = filler_snap.resolve(f"output/{design}_filler.v.gz", required=True)
+            if (
+                proven_gate
+                and verilog
+                and verilog != proven_gate
+                and verilog.is_file()
+                and file_digest(verilog) != file_digest(proven_gate)
+            ):
+                self.issues.append(
+                    SignoffPackageIssue(
+                        kind="resource",
+                        label="lec.result",
+                        location=self._source_path(verilog),
+                        reason="Final netlist differs from the LEC-proven gate netlist",
+                        required=True,
+                        destination=f"final/design/{design}.v.gz",
+                    )
+                )
             self.add_file(
                 role="final.design.verilog",
-                source=filler_snap.resolve(f"output/{design}_filler.v.gz", required=True),
+                source=verilog,
                 destination=f"final/design/{design}.v.gz",
                 required=True,
                 source_workspace_id=filler_ws_id,
@@ -268,6 +304,7 @@ class PackageFiles:
         self, top_module: str, sta_matrix: list[dict], step_source: StepSource
     ) -> None:
         sta_dir, sta_ws_id, sta_inherited = step_source(StepEnum.STA.value)
+        published = read_sta_published_corners(sta_dir / "feature")
         expected_spefs: set[str] = set()
         for item in sta_matrix:
             expected_spefs.add(
@@ -292,6 +329,21 @@ class PackageFiles:
                 f"{self._temperature_token(item['temperature'])}/"
                 f"{item['rcx_corner']}/report"
             )
+            if (
+                published is not None
+                and (feature_dir.parent.name, feature_dir.name) not in published
+            ):
+                self.issues.append(
+                    SignoffPackageIssue(
+                        kind="resource",
+                        label="final.sta_report",
+                        location=self._source_path(feature_dir),
+                        reason="Configured STA corner was not published by the successful attempt",
+                        required=True,
+                        destination=report_dest,
+                    )
+                )
+                continue
             for report_name in STA_REPORT_FILENAMES:
                 self.add_file(
                     role="final.sta_report",

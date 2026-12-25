@@ -171,6 +171,8 @@ def _feature_values(checks: dict, power: dict) -> dict[str, dict]:
             POWER: dynamic + leakage if dynamic is not None and leakage is not None else None,
         },
         "emir": {
+            "emir_vdd_worst_drop_ratio": emir["vddWorstDropRatio"],
+            "emir_vss_worst_bounce_ratio": emir["vssWorstBounceRatio"],
             "emir_ir_drop_ratio": emir["irDropRatio"],
             "emir_em_violation_count": emir["emViolations"],
             "emir_technology_is_synthetic": emir["synthetic"],

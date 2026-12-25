@@ -146,6 +146,7 @@ class StateEnum(StrEnum):
     Ongoing = "Ongoing"  # step is running
     Pending = "Pending"  # step is pending
     Imcomplete = "Incomplete"  # step is failed
+    Incomplete = "Incomplete"
     Skipped = "Skipped"  # step deliberately excluded from this flow
     # Ignored = "Ignored" # step result do not affect flow step
 

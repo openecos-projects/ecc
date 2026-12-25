@@ -30,6 +30,7 @@ from chipcompiler.data.workspace.macro_location import (
 from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.data.workspace.paths import build_workspace_config_paths
 from chipcompiler.data.workspace.refresh import update_step_config
+from chipcompiler.tools.ecc.sta_artifacts import preserve_sta_published_corners
 
 QOR_METRICS_FILENAME = "qor_metrics.json"
 

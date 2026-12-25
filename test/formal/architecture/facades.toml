@@ -114,7 +114,7 @@ workspace_config_key_path workspace_config_paths"""
 "data.workspace.read" = "_persisted_golden_verilog"
 "data.workspace.refresh" = """
 _ensure_writable _has_new_floorplan_schema _load_default_floorplan_config _rcx_temperature_key
-_rcx_temperature_token _refresh_emir_config _refresh_floorplan_config _refresh_sta_config
+_rcx_temperature_token _refresh_floorplan_config _refresh_sta_config
 _reload_workspace_parameters init_workspace_config refresh_workspace_config update_step_config"""
 "storage.workspace" = "create_workspace load_workspace prepare_workspace_for_rerun"
 [exports."data.workspace.loader"]
@@ -369,7 +369,8 @@ publish_power_report publish_power_summary write_power_step_artifact write_power
 "tools.ecc" = "runner"
 "tools.ecc.execution.parallel" = """
 _ParallelTiming get_sta_process_rss_mb run_corner_processes run_timing_corner
-sta_artifact_directory sta_workers track_sta_process_memory"""
+sta_workers track_sta_process_memory"""
+"analysis.qor.sta" = "sta_artifact_directory"
 "tools.ecc.runner" = "run_parallel_sta"
 [exports."tools.ecc.sta_qor"]
 "analysis.qor.power" = """
@@ -377,6 +378,7 @@ POWER_UNIT_TO_UW StaPowerSummary read_power_step_summary_json read_sta_power_sum
 read_sta_power_summary_json sta_power_summary_payload"""
 "analysis.qor.sta" = """
 StaQorSummary StaTimingPaths _nonnegative_int _safe_dir_name
+parse_sta_report_violating_endpoints sta_violation_coverage
 configured_sta_artifact_directories read_sta_qor_summary read_sta_timing_paths
 sta_artifact_directory sta_qor_summary_paths sta_timing_paths_paths target_frequency_record"""
 "data.artifacts.names" = """

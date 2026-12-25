@@ -22,9 +22,11 @@ from chipcompiler.data.signoff.models import (
 )
 from chipcompiler.data.step import StepDirectories, is_step_directory_name
 from chipcompiler.data.types import SkippableStepEnum, StateEnum, StepEnum
+from chipcompiler.data.workspace.provenance import bounded_origin
 from chipcompiler.project.records.manifest import ManifestWorkspace, ProjectManifest, load_manifest
 from chipcompiler.utility.path import path_is_within
 
+_LEC = SkippableStepEnum.POST_ROUTE_LEC.value
 _MAX_LINEAGE_DEPTH = 16
 
 _RESOLVABLE_SIGNOFF_STEPS = (
@@ -155,6 +157,8 @@ def resolve_lineage_records(
     )
     manifest_source_id, manifest_branch_step = _manifest_branch_info(manifest_entry)
 
+    if provenance and not has_synthesis and provenance.get("mode") == "continuation":
+        provenance = bounded_origin(provenance) or provenance
     if isinstance(provenance, Mapping) and provenance.get("mode") == "continuation":
         source_id = str(provenance.get("source_workspace_id") or manifest_source_id or "") or None
         branch_step = str(provenance.get("branch_step") or manifest_branch_step or "") or None
@@ -182,9 +186,10 @@ def resolve_lineage_records(
             issues=issues,
         )
 
-    is_bounded_derived = (
-        isinstance(provenance, Mapping) and provenance.get("mode") == "bounded"
-    ) or (not has_synthesis and manifest_source_id is not None)
+    is_bounded_derived = not has_synthesis and (
+        (isinstance(provenance, Mapping) and provenance.get("mode") == "bounded")
+        or manifest_source_id is not None
+    )
 
     if is_bounded_derived:
         return _resolve_bounded_lineage(
@@ -228,6 +233,11 @@ def _retained_step_dir(workspace_dir: Path, record: Mapping[str, Any]) -> Path |
     return path if not path.is_symlink() and path.is_dir() else None
 
 
+def _resolvable_state(name: str, state: str) -> bool:
+    # Unfinished LEC is a blocking declaration, not an absent proof obligation.
+    return state == StateEnum.Success.value or (name == _LEC and state != StateEnum.Skipped.value)
+
+
 def _signoff_sources(
     workspace_dir: Path, step_set: set[str], inherited: Mapping[str, Any]
 ) -> Iterator[tuple[str, str, Path | None]]:
@@ -238,9 +248,19 @@ def _signoff_sources(
         entry = inherited.get(name)
         if not isinstance(entry, Mapping):
             yield name, "", None
-        elif entry.get("state") == StateEnum.Success.value:
-            producer = str(entry.get("source_workspace_id") or "")
-            yield name, producer, _retained_step_dir(workspace_dir, entry)
+            continue
+        state = str(entry.get("state", ""))
+        if not _resolvable_state(name, state):
+            continue
+        producer = str(entry.get("source_workspace_id") or "")
+        # Inherited LEC proofs are always verified against their producer's ledger
+        # and inputs, never through an unpruned local directory copy.
+        local = (
+            _retained_step_dir(workspace_dir, entry)
+            if name != _LEC and state == StateEnum.Success.value
+            else None
+        )
+        yield name, producer, local
 
 
 def _resolve_step_sources(
@@ -257,7 +277,7 @@ def _resolve_step_sources(
     """Resolve evidence only after the physical handoff has been verified.
 
     An explicit producer owns its step exclusively. Only older provenance with
-    no producer may search the physical chain for the nearest successful step.
+    no producer may search the physical chain, stopping at the first declaration.
     """
     workspace_dir = Path(workspace.directory).resolve()
     resolved: dict[str, ResolvedLineageStep] = {}
@@ -291,10 +311,14 @@ def _resolve_step_sources(
             pending.setdefault((producer, owner), []).append(name)
             continue
         for parent_id, (root, records) in parents.items():
-            if any(r.get("name") == name and r.get("state") == success for r in records):
+            row = next((r for r in records if r.get("name") == name), None)
+            if row is None:
+                continue
+            state = str(row.get("state", ""))
+            if _resolvable_state(name, state):
                 directory = StepDirectories.from_records(root, records).path(name)
-                resolved[name] = ResolvedLineageStep(name, parent_id, root, directory, success)
-                break
+                resolved[name] = ResolvedLineageStep(name, parent_id, root, directory, state)
+            break
 
     for (producer, owner), names in pending.items():
         if owner in parents:
@@ -341,6 +365,13 @@ def _resolve_step_sources(
         by_name = {row.get("name"): row for row in records}
         for name in names:
             row = by_name.get(name, {})
+            inherited_entry = inherited_steps[name]
+            state = str(inherited_entry.get("state", ""))
+            if state != success and row:
+                # A later successful rerun cannot upgrade the state frozen at fork time.
+                directory = StepDirectories.from_records(root, records).path(name)
+                resolved[name] = ResolvedLineageStep(name, producer, root, directory, state)
+                continue
             directory = _retained_step_dir(root, row)
             if row.get("state") != success or directory is None:
                 issues.append(
@@ -352,10 +383,7 @@ def _resolve_step_sources(
                     )
                 )
                 continue
-            inherited_entry = inherited_steps.get(name)
-            expected_attempt_id = (
-                inherited_entry.get("attempt_id") if isinstance(inherited_entry, Mapping) else None
-            )
+            expected_attempt_id = inherited_entry.get("attempt_id")
             if (
                 isinstance(expected_attempt_id, str)
                 and expected_attempt_id
@@ -412,6 +440,7 @@ def _resolve_bounded_lineage(
             branch_step=branch_step,
             resolve_lineage=resolve_lineage,
             inherited_steps=inherited_steps,
+            lec_ownership_unresolved=_LEC not in step_set,
             issues=tuple(issues),
         )
 
@@ -551,7 +580,8 @@ def _resolve_bounded_lineage(
             design,
             issues,
         )
-    elif not missing_physical and not any(issue.blocking for issue in issues):
+    blocking = any(issue.blocking for issue in issues)
+    if not parents and not missing_physical and not blocking:
         scope = "def_handoff" if has_origin_def else "post_synthesis_handoff"
 
     return SignoffLineageContext(
@@ -563,6 +593,7 @@ def _resolve_bounded_lineage(
         lineage_chain=tuple(chain),
         inherited_steps=inherited_steps,
         resolved_steps=resolved_steps,
+        lec_ownership_unresolved=_LEC not in step_set and _LEC not in resolved_steps and blocking,
         resolved_origin_rtl=resolved_origin_rtl,
         resolved_origin_workspace_id=resolved_origin_ws,
         resolved_synthesis_verilog=resolved_syn_v,
