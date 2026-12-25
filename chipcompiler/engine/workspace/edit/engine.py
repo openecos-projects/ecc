@@ -34,6 +34,7 @@ from chipcompiler.engine.workspace.lifecycle import (
 )
 from chipcompiler.tools.ecc.builder import GEOMETRY_MANIFEST_FILENAME, build_step
 from chipcompiler.tools.ecc.clock_tree import clock_tree_stage_for_step
+from chipcompiler.tools.geometry import read_manifest
 from chipcompiler.utility.workspace_lock import workspace_lock
 
 
@@ -73,6 +74,18 @@ def _load_step(workspace, name, *, resetting=False):
     return step, output
 
 
+def _geometry_schema_version(output: Path) -> int:
+    # Shape IDs belong to the published geometry, not the edit patch format.
+    try:
+        fields = read_manifest(output / "geometry" / GEOMETRY_MANIFEST_FILENAME)
+    except (OSError, UnicodeDecodeError):
+        return 2
+    version = fields.get("schema_version", "2")
+    if version not in ("1", "2"):
+        raise ValueError(f"Unsupported geometry schema_version: {version!r}")
+    return int(version)
+
+
 def _worker(workspace, step, action, patch, source, stage):
     from chipcompiler.engine.workspace.edit.worker import run_worker
 
@@ -83,6 +96,7 @@ def _worker(workspace, step, action, patch, source, stage):
         "tech": str(workspace.pdk.tech or ""),
         "lefs": list(map(str, workspace.pdk.lefs)),
         "config": str(workspace.config["db"]),
+        "geometry_schema_version": _geometry_schema_version(source.parent),
         "thumbnail": step.output.image is not None,
         "clock_stage": clock_tree_stage_for_step(workspace, step.name),
     }

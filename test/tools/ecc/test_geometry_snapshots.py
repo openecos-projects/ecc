@@ -37,6 +37,34 @@ def native_snapshot():
     return module
 
 
+def test_direct_thumbnail_is_independent_of_snapshot_and_preserves_hardlinks(tmp_path):
+    module = object.__new__(ECCToolsModule)
+    module.ecc = Mock()
+    module.ecc.geometry_snapshot_save.return_value = True
+    original = tmp_path / "previous.png"
+    original.write_bytes(b"old")
+    image = tmp_path / "step.png"
+    image.hardlink_to(original)
+    module.ecc.thumbnail_save.side_effect = lambda path: path.write_bytes(b"preview") > 0
+    geometry = tmp_path / "geometry"
+
+    assert module.geometry_snapshot_save(geometry, schema_version=2, thumbnail_path=image)
+    module.ecc.geometry_snapshot_save.assert_called_once_with(output_dir=geometry, schema_version=2)
+    module.ecc.thumbnail_save.assert_called_once_with(image)
+    assert (image.read_bytes(), original.read_bytes()) == (b"preview", b"old")
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_direct_thumbnail_skipped_without_image_or_on_failed_export(tmp_path, saved):
+    module = object.__new__(ECCToolsModule)
+    module.ecc = Mock()
+    module.ecc.geometry_snapshot_save.return_value = saved
+    thumbnail = None if saved else tmp_path / "image.png"
+    assert module.geometry_snapshot_save(tmp_path, thumbnail_path=thumbnail) is saved
+    module.ecc.geometry_snapshot_save.assert_called_once_with(output_dir=tmp_path)
+    module.ecc.thumbnail_save.assert_not_called()
+
+
 @pytest.mark.parametrize("enabled", [None, True, False], ids=["existing-workspace", "on", "off"])
 def test_snapshot_policy_preserves_physical_results(tmp_path, native_snapshot, enabled):
     workspace = Workspace(

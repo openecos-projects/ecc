@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from chipcompiler.tools.ecc.bindings import schema_kwargs
 from chipcompiler.tools.ecc.sta_artifacts import discard_sta_run_outputs, publish_sta_artifacts
 from chipcompiler.utility.compressed_io import move_file_atomic, unlink_target_if_exists
 from chipcompiler.utility.path import PathArg, path_list, path_text
@@ -525,12 +526,23 @@ class ECCToolsModule:
         return json.loads(self.ecc.layout_edit_inspect())
 
     def layout_edit_apply(
-        self, patch: dict[str, Any], *, dry_run: bool = False, snap_to_grid: bool = True
+        self,
+        patch: dict[str, Any],
+        *,
+        dry_run: bool = False,
+        snap_to_grid: bool = True,
+        geometry_schema_version: int | None = None,
     ) -> dict[str, Any]:
+        apply = self.ecc.layout_edit_apply
+        kwargs = schema_kwargs(apply, "geometry_schema_version", geometry_schema_version)
+        if (
+            geometry_schema_version == 2
+            and not kwargs
+            and any("shape_id" in op.get("target", {}) for op in patch["ops"])
+        ):
+            raise ValueError("Installed ecc_py cannot resolve v2 geometry shape IDs")
         return json.loads(
-            self.ecc.layout_edit_apply(
-                json.dumps(patch), dry_run=dry_run, snap_to_grid=snap_to_grid
-            )
+            apply(json.dumps(patch), dry_run=dry_run, snap_to_grid=snap_to_grid, **kwargs)
         )
 
     def sync_net_geometry(self, net_name: str) -> bool:
@@ -539,20 +551,32 @@ class ECCToolsModule:
     def sync_special_net_geometry(self, net_name: str) -> bool:
         return self.ecc.sync_special_net_geometry(net_name)
 
+    def thumbnail_save(self, output_path: PathArg) -> bool:
+        """Render a preview from IDB without constructing a geometry snapshot."""
+        save = getattr(self.ecc, "thumbnail_save", None)
+        if not callable(save):
+            return False
+        unlink_target_if_exists(output_path)
+        return bool(save(output_path))
+
     def geometry_snapshot_save(
         self,
         output_dir: PathArg,
         *,
+        schema_version: int | None = None,
         include_drc: bool = False,
         thumbnail_path: PathArg | None = None,
         clock_tree_stage: str | None = None,
         clock_tree_graph: dict | None = None,
     ):
-        """Export the current in-memory IDB geometry for GUI rendering."""
+        """Use the native schema default unless exporting a specific snapshot version."""
+        save = self.ecc.geometry_snapshot_save
         kwargs: dict[str, object] = {"output_dir": output_dir}
+        kwargs.update(schema_kwargs(save, "schema_version", schema_version))
         if include_drc:
             kwargs["include_drc"] = True
-        if thumbnail_path is not None:
+        direct = bool(thumbnail_path) and callable(getattr(self.ecc, "thumbnail_save", None))
+        if thumbnail_path is not None and not direct:
             if thumbnail_path:
                 unlink_target_if_exists(thumbnail_path)
             kwargs["thumbnail_path"] = thumbnail_path
@@ -560,7 +584,11 @@ class ECCToolsModule:
             kwargs["clock_tree_stage"] = clock_tree_stage
         if clock_tree_graph is not None:
             kwargs["clock_tree_graph"] = clock_tree_graph
-        return self.ecc.geometry_snapshot_save(**kwargs)
+        saved = save(**kwargs)
+        if saved and direct and thumbnail_path:
+            # Like the native exporter, keep a successful snapshot even without a preview.
+            self.thumbnail_save(thumbnail_path)
+        return saved
 
     def initialize_geometry_session(self):
         """Begin a geometry edit session for incremental GUI updates."""

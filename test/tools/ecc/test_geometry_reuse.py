@@ -27,6 +27,7 @@ from chipcompiler.tools.ecc.geometry_reuse import (
 )
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.utility import json_write
+from test.geometry_fixture import V2_COUNTS, V2_FILES
 
 
 def _case(root, name):
@@ -72,9 +73,8 @@ def _case(root, name):
     return workspace, filler, step
 
 
-def _geometry(path: Path):
+def _geometry(path: Path, version=1):
     fields = {
-        "schema_version": "1",
         "active_epoch": "2",
         "dbu_per_micron": "1000",
         "clock_tree_meta": "removed",
@@ -82,24 +82,33 @@ def _geometry(path: Path):
         "drc": "removed",
     }
     keys = (
-        "meta shapes owners payload names name_index sidmap delta view layers sites masters "
-        "vias grids connectivity nets buses groups"
+        "meta shapes owners payload names name_index sidmap delta layers sites masters "
+        "grids connectivity nets buses groups"
     )
-    for idx, key in enumerate(keys.split()):
-        value = f"epochs/{1 + idx % 2}/geometry.{key}.bin"
+    files = {key: f"geometry.{key}.bin" for key in keys.split()}
+    files["vias"] = "geometry.vias.txt"
+    if version == 2:
+        files.update(V2_FILES)
+        fields.update(V2_COUNTS)
+    else:
+        files["view"] = "geometry.view.bin"
+    for idx, (key, name) in enumerate(files.items()):
+        value = f"epochs/{1 + idx % 2}/{name}"
         fields[key] = value
         (path / value).parent.mkdir(parents=True, exist_ok=True)
         (path / value).write_text(key)
+    fields["schema_version"] = str(version)
     (path / "geometry.manifest").write_text("".join(f"{k}={v}\n" for k, v in fields.items()))
     return fields
 
 
+@pytest.mark.parametrize("version", [1, 2])
 @pytest.mark.parametrize("name", ["sta", "drc"])
-def test_independent_manifest_multi_epoch_and_native_overwrite(tmp_path, name):
+def test_independent_manifest_multi_epoch_and_native_overwrite(tmp_path, name, version):
     workspace, filler, step = _case(tmp_path, name)
     src, dst = filler.output.geometry, step.output.geometry
     assert src and dst
-    fields = _geometry(src)
+    fields = _geometry(src, version)
     assert publish_reused_design_files(workspace, step)
     assert step.output.def_ and filler.output.def_ and step.output.verilog and filler.output.verilog
     assert step.output.def_.samefile(filler.output.def_)
@@ -119,8 +128,13 @@ def test_independent_manifest_multi_epoch_and_native_overwrite(tmp_path, name):
     assert not manifest.samefile(src / "geometry.manifest")
     assert {"clock_tree_meta", "display.0000"}.isdisjoint(links)
     assert ("drc" in links) == (name == "drc")
-    for key in ("meta", "shapes", "groups"):
-        assert (dst / links[key]).samefile(src / fields[key])
+    assert links["schema_version"] == str(version)
+    assert ("view" in links) == (version == 1)
+    if version == 2:
+        assert V2_COUNTS.items() <= links.items()
+    for key, value in fields.items():
+        if value.startswith("epochs/"):
+            assert (dst / links[key]).samefile(src / value)
     assert (
         step.output.image
         and filler.output.image
@@ -131,6 +145,22 @@ def test_independent_manifest_multi_epoch_and_native_overwrite(tmp_path, name):
     native.ecc.def_save.side_effect = lambda def_name: def_name.write_text("new")
     native.def_save(step.output.def_)
     assert filler.output.def_.read_text() == filler.output.def_.name
+
+
+@pytest.mark.parametrize("key", ["view", "instances", "grids", "schema_version"])
+def test_reuse_rejects_invalid_v2_base(tmp_path, key):
+    workspace, filler, step = _case(tmp_path, "sta")
+    src = filler.output.geometry
+    assert src
+    fields = _geometry(src, 2)
+    if key == "view":
+        fields[key] = ""
+    elif key == "schema_version":
+        fields[key] = "3"
+    else:
+        del fields[key]
+    (src / "geometry.manifest").write_text("".join(f"{k}={v}\n" for k, v in fields.items()))
+    assert not publish_reused_geometry(workspace, step)
 
 
 def test_rejects_manifest_escape_and_divergent_inputs(tmp_path):

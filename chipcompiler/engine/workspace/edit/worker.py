@@ -7,6 +7,7 @@ from pathlib import Path
 
 from chipcompiler.engine.worker import arm_parent_death_signal, spawn, terminate_process_group
 from chipcompiler.engine.workspace.edit.patch import canonical_patch
+from chipcompiler.tools.ecc.bindings import schema_kwargs
 from chipcompiler.tools.ecc.module import ECCToolsModule
 
 
@@ -21,6 +22,7 @@ def execute(request, stage):
     action = request["action"]
     if action == "inspect":
         return design
+    version = request.get("geometry_schema_version", 2)
     result = {}
     if action != "reset":
         patch = request["patch"]
@@ -37,7 +39,11 @@ def execute(request, stage):
                 ],
             }
         patch = canonical_patch(patch, dbu)
-        result = module.layout_edit_apply(patch, dry_run=action == "verify")
+        result = module.layout_edit_apply(
+            patch,
+            dry_run=action == "verify",
+            **schema_kwargs(module.layout_edit_apply, "geometry_schema_version", version),
+        )
         if action == "verify" or not result["ok"]:
             return result
         result["canonical_patch"] = patch
@@ -45,7 +51,10 @@ def execute(request, stage):
             raise OSError("Could not save edited DEF")
     thumbnail = stage / "thumbnail.png" if request["thumbnail"] else None
     if not module.geometry_snapshot_save(
-        stage / "geometry", thumbnail_path=thumbnail, clock_tree_stage=request["clock_stage"]
+        stage / "geometry",
+        thumbnail_path=thumbnail,
+        clock_tree_stage=request["clock_stage"],
+        **schema_kwargs(module.geometry_snapshot_save, "schema_version", version),
     ):
         raise OSError("Could not export geometry")
     if not (stage / "geometry/geometry.manifest").is_file() or (

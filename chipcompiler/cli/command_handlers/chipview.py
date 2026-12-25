@@ -15,31 +15,18 @@ from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
 from chipcompiler.cli.inspection.discovery import resolve_workspace_path
 from chipcompiler.data.step import recorded_step_directory
+from chipcompiler.tools.geometry import (
+    AUXILIARY_FILES,
+    CORE_FILES,
+    INSTANCING_COUNTS,
+    INSTANCING_FILES,
+    read_manifest,
+)
 
-_GEOMETRY_SCHEMA_VERSION = 1
-_REQUIRED_FILES = (
-    "meta",
-    "shapes",
-    "owners",
-    "payload",
-    "names",
-    "name_index",
-    "sidmap",
-    "view",
-)
-_OPTIONAL_FILES = (
-    "delta",
-    "layers",
-    "sites",
-    "masters",
-    "vias",
-    "grids",
-    "connectivity",
-    "nets",
-    "buses",
-    "groups",
-    "drc",
-)
+_REQUIRED_FILES = {
+    "1": (*CORE_FILES, "view"),
+    "2": (*CORE_FILES, *INSTANCING_FILES, "grids"),
+}
 _REQUIRED_NUMBERS = ("shape_count", "owner_count", "payload_size")
 _OPTIONAL_NUMBERS = (
     "dirty_lod_tile_count",
@@ -122,15 +109,6 @@ def _resolve_step_geometry(workspace_dir: Path, requested: str) -> dict:
     )
 
 
-def _parse_manifest(path: Path) -> dict[str, str]:
-    values: dict[str, str] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        key, separator, value = line.partition("=")
-        if separator and key.strip():
-            values[key.strip()] = value.strip()
-    return values
-
-
 def _manifest_failure(manifest: Path, reason: str) -> CommandResult:
     return CommandResult.err(
         [
@@ -148,8 +126,8 @@ def _validate_manifest(manifest: Path, *, require_drc: bool = False) -> dict[str
     if not manifest.is_file():
         raise CommandError.from_result(_manifest_failure(manifest, "geometry manifest is missing"))
     try:
-        values = _parse_manifest(manifest)
-    except (OSError, UnicodeDecodeError) as exc:
+        values = read_manifest(manifest)
+    except (OSError, ValueError) as exc:
         raise CommandError.from_result(
             _manifest_failure(manifest, f"manifest cannot be read: {exc}")
         ) from exc
@@ -158,45 +136,50 @@ def _validate_manifest(manifest: Path, *, require_drc: bool = False) -> dict[str
             _manifest_failure(manifest, "manifest has no key/value entries")
         )
     schema = values.get("schema_version")
-    if schema != str(_GEOMETRY_SCHEMA_VERSION):
+    if schema not in ("1", "2"):
         raise CommandError.from_result(
-            _manifest_failure(
-                manifest,
-                f"unsupported schema_version {schema!r}; expected {_GEOMETRY_SCHEMA_VERSION}",
-            )
+            _manifest_failure(manifest, f"unsupported schema_version {schema!r}; expected 1 or 2")
         )
+    required_files = _REQUIRED_FILES[schema]
+    required_numbers = _REQUIRED_NUMBERS
+    if schema == "2":
+        if "view" in values:
+            raise CommandError.from_result(
+                _manifest_failure(manifest, "schema_version 2 must not contain view")
+            )
+        required_numbers += INSTANCING_COUNTS
     if require_drc and not values.get("drc"):
         raise CommandError.from_result(_manifest_failure(manifest, "manifest is missing drc"))
-    for key in (*_REQUIRED_NUMBERS, *_OPTIONAL_NUMBERS):
+    for key in (*required_numbers, *_OPTIONAL_NUMBERS):
         value = values.get(key)
-        if value is None and key in _REQUIRED_NUMBERS:
+        if value is None and key in required_numbers:
             raise CommandError.from_result(
                 _manifest_failure(manifest, f"manifest is missing {key}")
             )
-        if value is not None and (not value.isdigit()):
+        if value is not None and not (value.isascii() and value.isdigit()):
             raise CommandError.from_result(
                 _manifest_failure(manifest, f"manifest {key} is not a non-negative integer")
             )
 
     geometry_dir = manifest.parent.resolve()
-    for key in (*_REQUIRED_FILES, *_OPTIONAL_FILES):
+    for key in dict.fromkeys((*required_files, *AUXILIARY_FILES, "drc")):
         value = values.get(key)
         if not value:
-            if key in _REQUIRED_FILES:
+            if key in required_files:
                 raise CommandError.from_result(
                     _manifest_failure(manifest, f"manifest is missing {key}")
                 )
             continue
-        candidate = Path(value)
-        if not candidate.is_absolute():
-            candidate = manifest.parent / candidate
-        candidate = candidate.resolve()
-        try:
-            candidate.relative_to(geometry_dir)
-        except ValueError:
+        relative = Path(value)
+        if relative.is_absolute() or ".." in relative.parts:
+            raise CommandError.from_result(
+                _manifest_failure(manifest, f"manifest {key} is not a safe relative path")
+            )
+        candidate = (geometry_dir / relative).resolve()
+        if not candidate.is_relative_to(geometry_dir):
             raise CommandError.from_result(
                 _manifest_failure(manifest, f"manifest {key} points outside geometry directory")
-            ) from None
+            )
         if not candidate.is_file():
             raise CommandError.from_result(
                 _manifest_failure(manifest, f"manifest {key} file does not exist: {candidate}")

@@ -8,6 +8,7 @@ from chipcompiler.replay.capture import capture_native, capture_step, capture_su
 from chipcompiler.replay.completion import finalize, prepare
 from chipcompiler.replay.integrity import fingerprint
 from chipcompiler.replay.metrics import attach_comparisons
+from test.geometry_fixture import V2_FILES
 
 
 def setup(tmp_path):
@@ -90,6 +91,22 @@ def test_geometry_reference_owns_content_identity_without_copying_side_files(tmp
     (source / "nodes.bin").write_bytes(b"changed")
     assert fingerprint(source / "nodes.bin") != expected["files"]["nodes.bin"]
     assert sorted(p.name for p in source.iterdir()) == ["geometry.manifest", "nodes.bin"]
+
+
+def test_geometry_reference_fingerprints_v2_instancing_and_grids(tmp_path):
+    epoch = tmp_path / "epochs/7"
+    epoch.mkdir(parents=True)
+    manifest = tmp_path / "geometry.manifest"
+    files = {**V2_FILES, "vias": "geometry.vias.txt", "grids": "geometry.grids.txt"}
+    for key, name in files.items():
+        (epoch / name).write_text(key)
+    manifest.write_text(
+        "schema_version=2\n" + "".join(f"{key}=epochs/7/{name}\n" for key, name in files.items())
+    )
+    assert reference_geometry(manifest)["shared_geometry"]["files"] == {
+        "geometry.manifest": fingerprint(manifest),
+        **{f"epochs/7/{name}": fingerprint(epoch / name) for name in files.values()},
+    }
 
 
 def test_missing_fresh_checklist_does_not_reuse_previous_success(tmp_path):

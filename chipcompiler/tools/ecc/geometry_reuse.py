@@ -10,6 +10,7 @@ from chipcompiler.data import EccStep, SkippableStepEnum, StepEnum, Workspace
 from chipcompiler.data.handshake.files import load_request, load_response
 from chipcompiler.data.handshake.messages import ResponseStatus
 from chipcompiler.tools.ecc.builder import GEOMETRY_MANIFEST_FILENAME
+from chipcompiler.tools.geometry import AUXILIARY_FILES, CORE_FILES, INSTANCING_FILES
 from chipcompiler.utility.compressed_io import link_or_copy_atomic
 from chipcompiler.utility.file import write_text_atomic
 
@@ -26,28 +27,8 @@ REUSABLE_GEOMETRY_STEPS = frozenset(
     }
 )
 REUSABLE_DESIGN_STEPS = REUSABLE_GEOMETRY_STEPS | {StepEnum.DRC}
-_BASE = frozenset(
-    [
-        "meta",
-        "shapes",
-        "owners",
-        "payload",
-        "names",
-        "name_index",
-        "sidmap",
-        "delta",
-        "view",
-        "layers",
-        "sites",
-        "masters",
-        "vias",
-        "grids",
-        "connectivity",
-        "nets",
-        "buses",
-        "groups",
-    ]
-)
+_BASE_V1 = frozenset((*CORE_FILES, *AUXILIARY_FILES, "view"))
+_BASE_V2 = (_BASE_V1 - {"view"}).union(INSTANCING_FILES)
 
 
 def accepted_design(
@@ -147,31 +128,33 @@ def _base_files(geometry: Path) -> tuple[dict[str, str], dict[str, Path]]:
     fields = {}
     sources = {}
     for line in manifest.read_text(encoding="utf-8").splitlines():
-        key, value = line.split("=", 1)
+        key, value = (part.strip() for part in line.split("=", 1))
         if not key or key in fields:
             raise ValueError("Invalid geometry key")
         if key.startswith(("clock_tree_", "display.")) or key == "drc":
             continue
         fields[key] = value
-        if key in _BASE:
-            relative = Path(value)
-            source = geometry / relative
-            if (
-                len(relative.parts) != 3
-                or relative.parts[0] != "epochs"
-                or ".." in relative.parts
-                or source.resolve() != geometry.resolve() / relative
-                or not source.is_file()
-            ):
-                raise ValueError(f"Invalid geometry file {source}")
-            sources[key] = source
-    if (
-        sources.keys() != _BASE
-        or len({p.name for p in sources.values()}) != len(sources)
-        or int(fields.get("active_epoch", "0")) <= 0
-        or int(fields.get("schema_version", "0")) <= 0
-    ):
+    schema = fields.get("schema_version")
+    if schema not in ("1", "2") or (schema == "2" and "view" in fields):
+        raise ValueError("Invalid geometry schema or view")
+    base = _BASE_V1 if schema == "1" else _BASE_V2
+    if not base.issubset(fields) or int(fields.get("active_epoch", "0")) <= 0:
         raise ValueError("Incomplete base geometry")
+    root = geometry.resolve()
+    for key in base:
+        relative = Path(fields[key])
+        source = geometry / relative
+        if (
+            len(relative.parts) != 3
+            or relative.parts[0] != "epochs"
+            or ".." in relative.parts
+            or source.resolve() != root / relative
+            or not source.is_file()
+        ):
+            raise ValueError(f"Invalid geometry file {source}")
+        sources[key] = source
+    if len({p.name for p in sources.values()}) != len(sources):
+        raise ValueError("Duplicate geometry filename")
     return fields, sources
 
 

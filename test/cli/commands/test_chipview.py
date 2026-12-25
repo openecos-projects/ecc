@@ -7,6 +7,7 @@ from chipcompiler.cli.command_handlers import chipview
 from chipcompiler.cli.core.inputs import ChipviewInput, OutputOptions, ProjectOptions
 from chipcompiler.cli.core.types import CommandContext, OutputMode
 from test.flow_fixture import step_fields
+from test.geometry_fixture import V2_COUNTS, V2_FILES
 
 
 def _context(workspace: Path) -> CommandContext:
@@ -19,7 +20,7 @@ def _context(workspace: Path) -> CommandContext:
     )
 
 
-def _manifest(geometry: Path) -> None:
+def _manifest(geometry: Path, version: int = 1) -> None:
     geometry.mkdir(parents=True, exist_ok=True)
     files = {
         "meta": "geometry.meta.bin",
@@ -29,19 +30,23 @@ def _manifest(geometry: Path) -> None:
         "names": "geometry.names.bin",
         "name_index": "geometry.name_index.bin",
         "sidmap": "geometry.sidmap.bin",
-        "view": "geometry.view.bin",
     }
+    lines = [f"schema_version={version}", "shape_count=1", "owner_count=1", "payload_size=1"]
+    if version == 2:
+        files.update(V2_FILES, grids="geometry.grids.txt")
+        lines.extend(f"{key}={value}" for key, value in V2_COUNTS.items())
+    else:
+        files["view"] = "geometry.view.bin"
     for name in files.values():
         (geometry / name).write_bytes(b"x")
-    lines = ["schema_version=1", "shape_count=1", "owner_count=1", "payload_size=1"]
     lines.extend(f"{key}={value}" for key, value in files.items())
     (geometry / "geometry.manifest").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _workspace(tmp_path: Path, *, step: str = "routing") -> Path:
+def _workspace(tmp_path: Path, *, step: str = "routing", version: int = 1) -> Path:
     workspace = tmp_path / "workspace"
     step_dir = workspace / f"{step}_ecc" / "output"
-    _manifest(step_dir / "geometry")
+    _manifest(step_dir / "geometry", version)
     (workspace / "home").mkdir(parents=True)
     (workspace / "home" / "flow.json").write_text(
         json.dumps(
@@ -126,10 +131,56 @@ def test_chipview_rejects_incomplete_geometry_manifest(tmp_path, monkeypatch):
     assert "view" in result.records[0]["reason"]
 
 
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        *((key, None) for key in (*V2_FILES, *V2_COUNTS, "grids")),
+        ("view", ""),
+        ("view", "geometry.meta.bin"),
+        ("instance_count", "-1"),
+        ("schema_version", "3"),
+        ("via_instances", "../outside.bin"),
+    ],
+)
+def test_chipview_rejects_invalid_v2_manifest(tmp_path, key, value):
+    workspace = _workspace(tmp_path, version=2)
+    manifest = workspace / "routing_ecc/output/geometry/geometry.manifest"
+    (manifest.parent.parent / "outside.bin").touch()
+    lines = [line for line in manifest.read_text().splitlines() if not line.startswith(f"{key}=")]
+    if value is not None:
+        lines.append(f"{key}={value}")
+    manifest.write_text("\n".join(lines))
+
+    result = chipview.chipview(_input(), _context(workspace))
+
+    assert result.records[0]["error"] == "chipview_geometry_invalid"
+    assert key in result.records[0]["reason"]
+
+
+@pytest.mark.parametrize("invalid_path", ["absolute", "symlink", "duplicate"])
+def test_chipview_rejects_unsafe_or_ambiguous_v2_paths(tmp_path, invalid_path):
+    workspace = _workspace(tmp_path, version=2)
+    geometry = workspace / "routing_ecc/output/geometry"
+    manifest = geometry / "geometry.manifest"
+    instances = geometry / V2_FILES["instances"]
+    if invalid_path == "absolute":
+        manifest.write_text(manifest.read_text().replace(instances.name, str(instances)))
+    elif invalid_path == "symlink":
+        instances.unlink()
+        instances.symlink_to(workspace / "home/flow.json")
+    else:
+        manifest.write_text(f"instances=../outside.bin\n{manifest.read_text()}")
+
+    result = chipview.chipview(_input(), _context(workspace))
+    assert result.records[0]["error"] == "chipview_geometry_invalid"
+    assert "instances" in result.records[0]["reason"]
+
+
 # A directory or the step name selects the step.
+@pytest.mark.parametrize("version", [1, 2])
 @pytest.mark.parametrize("selector", ["routing_ecc", "routing"])
-def test_chipview_launches_viewer_with_geometry_manifest(tmp_path, monkeypatch, selector):
-    workspace = _workspace(tmp_path)
+def test_chipview_launches_viewer_with_geometry_manifest(tmp_path, monkeypatch, selector, version):
+    workspace = _workspace(tmp_path, version=version)
     viewer = tmp_path / "chip-viewer-native"
     viewer.write_text("#!/bin/sh\n", encoding="utf-8")
     viewer.chmod(0o755)

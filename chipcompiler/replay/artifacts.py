@@ -4,26 +4,13 @@ from pathlib import Path
 
 from chipcompiler.replay.integrity import fingerprint
 from chipcompiler.replay.storage import within
+from chipcompiler.tools.geometry import AUXILIARY_FILES, CORE_FILES, INSTANCING_FILES, read_manifest
 
 GEOMETRY_FILES = {
-    "meta",
-    "shapes",
-    "owners",
-    "payload",
-    "names",
-    "name_index",
-    "sidmap",
-    "delta",
+    *CORE_FILES,
+    *AUXILIARY_FILES,
+    *INSTANCING_FILES,
     "view",
-    "layers",
-    "sites",
-    "masters",
-    "vias",
-    "grids",
-    "connectivity",
-    "nets",
-    "buses",
-    "groups",
     "drc",
     "clock_tree_meta",
     "clock_tree_nodes",
@@ -35,11 +22,7 @@ GEOMETRY_FILES = {
 
 def reference_geometry(source: Path) -> dict:
     """Bind the existing snapshot by content; reruns invalidate the recording."""
-    text = source.read_text(encoding="utf-8")
-    fields = {
-        key.strip(): value.strip()
-        for key, value in (line.split("=", 1) for line in text.splitlines() if "=" in line)
-    }
+    fields = read_manifest(source)
     files = {source.name: fingerprint(source)}
     for key in sorted(
         (GEOMETRY_FILES & fields.keys()) | {key for key in fields if key.startswith("display.")}

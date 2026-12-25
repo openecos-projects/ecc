@@ -41,6 +41,58 @@ def test_native_wrappers():
     module.ecc.sync_special_net_geometry.assert_called_once_with("VDD")
 
 
+@pytest.mark.parametrize(
+    "content,expected",
+    [(b"schema_version=1\n", 1), (b"schema_version=2\n", 2), (None, 2), (b"\xff", 2)],
+)
+def test_edit_uses_source_schema_for_shape_ids_and_export(
+    edit_workspace, monkeypatch, content, expected
+):
+    output = next(edit_workspace.glob("*/output/gcd_routing.def.gz")).parent
+    manifest = output / "geometry/geometry.manifest"
+    if content is not None:
+        manifest.parent.mkdir()
+        manifest.write_bytes(content)
+
+    module = object.__new__(ECCToolsModule)
+    native = module.ecc = Mock()
+    native.layout_edit_inspect.return_value = '{"dbu_per_micron":2000}'
+    native.layout_edit_apply.return_value = '{"ok":true}'
+    native.def_save.side_effect = lambda def_name: def_name.write_bytes(gzip.compress(b"edited"))
+    native.thumbnail_save.side_effect = lambda path: path.write_bytes(b"preview")
+
+    def save(output_dir, *, schema_version, **kwargs):
+        output_dir.mkdir()
+        (output_dir / "geometry.manifest").write_text(f"schema_version={schema_version}\n")
+        return True
+
+    native.geometry_snapshot_save.side_effect = save
+    monkeypatch.setattr(worker, "ECCToolsModule", lambda: module)
+    assert query(edit_workspace, "routing", action="verify", patch=PATCH)["ok"]
+    native.geometry_snapshot_save.assert_not_called()
+    mutate(edit_workspace, "routing", action="apply", patch=PATCH)
+    assert manifest.read_text() == f"schema_version={expected}\n"
+    mutate(edit_workspace, "routing", action="reset")
+    assert manifest.read_text() == f"schema_version={expected}\n"
+    assert [
+        (json.loads(call.args[0])["schema_version"], call.kwargs)
+        for call in native.layout_edit_apply.call_args_list
+    ] == [
+        (1, {"dry_run": dry_run, "snap_to_grid": True, "geometry_schema_version": expected})
+        for dry_run in (True, False)
+    ]
+
+
+def test_legacy_binding_cannot_resolve_v2_shape_id():
+    module = object.__new__(ECCToolsModule)
+    module.ecc = Mock()
+    module.ecc.layout_edit_apply = lambda patch, dry_run, snap_to_grid: '{"ok":true}'
+    patch = {**PATCH, "ops": [{"op": "remove_via", "domain": "pdn", "target": {"shape_id": 5}}]}
+    assert module.layout_edit_apply(patch, geometry_schema_version=1) == {"ok": True}
+    with pytest.raises(ValueError, match="v2 geometry shape IDs"):
+        module.layout_edit_apply(patch, geometry_schema_version=2)
+
+
 def test_atomic_edit_reset(edit_workspace):
     root = edit_workspace
     output = next(root.glob("*/output/gcd_routing.def.gz"))
