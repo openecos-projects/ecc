@@ -273,6 +273,8 @@ The `rtl2gds` preset runs all the way through Harden (which produces the GDS + a
 # insert the synthesis check (writes insert_steps = ["lec@synthesis"] to ecc.toml [flow])
 ecc flow edit --insert lec@synthesis --yes
 
+# Use the absolute path for your PDK and process corner.
+ecc param set emir.technology_file_path /path/to/process.tech
 ecc run --preset rtl2gds
 ```
 

@@ -150,6 +150,7 @@ preset = "rtl2gds" # rtl2gds | syn_sta | synthesis_lec
 Then validate and run:
 
 ```bash
+ecc param set emir.technology_file_path /path/to/process.tech --project gcd
 ecc check --project gcd
 ecc run --project gcd
 ecc status --project gcd

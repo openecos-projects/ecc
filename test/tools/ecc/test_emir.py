@@ -27,9 +27,7 @@ from chipcompiler.utility import json_read, json_write
 from test.flow_fixture import current_flow_document, publish_response
 
 
-def test_emir_default_technology_path_uses_workspace_config_copy(
-    tmp_path, minimal_ics55_pdk_factory
-):
+def test_emir_technology_stays_unset(tmp_path, minimal_ics55_pdk_factory):
     fixtures = Path(__file__).resolve().parents[2] / "fixtures"
     workspace = create_workspace(
         directory=tmp_path / "workspace",
@@ -42,10 +40,9 @@ def test_emir_default_technology_path_uses_workspace_config_copy(
 
     assert workspace is not None
     config_path = workspace.config[StepEnum.EMIR.value]
-    technology_path = Path(json_read(config_path)["technology_file_path"])
-
-    assert technology_path == config_path.parent / "ics55_synthetic.tech"
-    assert technology_path.is_file()
+    assert json_read(config_path)["technology_file_path"] == ""
+    refresh_workspace_config(workspace)
+    assert json_read(config_path)["technology_file_path"] == ""
 
 
 @pytest.mark.parametrize("external_ploc", [False, True])
@@ -89,6 +86,7 @@ def emir_case(tmp_path, monkeypatch):
     workspace.config["dir"].mkdir()
     template = Path(builder.__file__).parent / "configs" / "defaults" / "emir_ecc.json"
     config = json_read(template)
+    (tmp_path / "process.tech").write_text("METAL MET4\n")
     config["technology_file_path"] = str(tmp_path / "process.tech")
     assert json_write(workspace.config[StepEnum.EMIR.value], config)
     step = builder.build_step(
@@ -194,12 +192,20 @@ def test_emir_dispatch_loads_ipw_power_and_preserves_downstream_outputs(
     ]
 
 
-def test_emir_placeholder_does_not_run_native_analysis(emir_case, caplog, monkeypatch):
+@pytest.mark.parametrize("technology", ["", "   ", "relative.tech", "missing", "legacy"])
+def test_emir_rejects_invalid_technology(emir_case, caplog, monkeypatch, technology):
     import shlex
 
     workspace, step, module, save_data = emir_case
     template = Path(builder.__file__).parent / "configs" / "defaults" / "emir_ecc.json"
-    assert json_write(workspace.config[StepEnum.EMIR.value], json_read(template))
+    config_path = workspace.config[StepEnum.EMIR.value]
+    if technology == "legacy":
+        legacy_path = config_path.parent / "ics55_synthetic.tech"
+        legacy_path.touch()
+        technology = str(legacy_path)
+    elif technology == "missing":
+        technology = str(workspace.directory / "missing.tech")
+    assert json_write(config_path, json_read(template) | {"technology_file_path": technology})
     monkeypatch.setattr(workspace.logger.logger, "propagate", True)
 
     assert runner.run_step(workspace, step, module) is False

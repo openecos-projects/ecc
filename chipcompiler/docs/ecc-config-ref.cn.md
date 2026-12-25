@@ -32,7 +32,7 @@ runtime 将其作为最大并行 corner 数，内存余量不足时减少并行�
 │   ├── params.toml        # schema_version 4；参数中枢（见 §1）
 │   ├── flow.json          # schema_version 3；步骤状态
 │   └── config-derived-manifest.json # 上次配置派生后的文件哈希
-├── config/                # ← 本文档的主角：11 个 JSON + Tcl 交接文件 + 打包的 EMIR 工艺文件
+├── config/                # ← 本文档的主角：11 个 JSON + Tcl 交接文件
 │   ├── db_ecc.json        # 数据库构建（读入 LEF/DEF/网表/LIB/SDC，每个 ecc 步骤共用）
 │   ├── floorplan_ecc.json # 布局规划
 │   ├── cts_ecc.json       # 时钟树综合
@@ -44,8 +44,7 @@ runtime 将其作为最大并行 corner 数，内存余量不足时减少并行�
 │   ├── sizer_ecc.json     # ECC Sizer hold pass 选项
 │   ├── dreamplace_ecc.json# DreamPlace 基线；每个 DreamPlace 步骤解析出自己的副本（见下）
 │   ├── emir_ecc.json      # iEMIR 工艺文件选择
-│   ├── macro_location.tcl # 宏摆放 Tcl 交接文件（见 §1.5；由 macro_placement 或 macro.placements 参数写出）
-│   └── ics55_synthetic.tech # 为 EMIR 复制的打包默认工艺文件
+│   └── macro_location.tcl # 宏摆放 Tcl 交接文件（见 §1.5；由 macro_placement 或 macro.placements 参数写出）
 ├── NN_synthesis_yosys/
 │   └── data/global_var.tcl  # 综合步骤的"配置"（Tcl 变量，非 JSON）
 ├── NN_lec@synthesis_kepler_formal/  # 插入的 RTL vs 网表 SEC 检查（data/lec_config.yaml、data/rtl.f）
@@ -1227,13 +1226,14 @@ manifest 的 `path` 和 `min_path` 分别记录两份模型。最终 iSTA 按分
 ### 13.5 emir（iEMIR）
 
 `emir_ecc.json` 提供 `technology_file_path`、`ploc_file_path` 和
-`supply_ground_nets`。工艺路径为空时，
-workspace 刷新会填入 workspace 内的 `config/ics55_synthetic.tech`（创建
-workspace 时从打包资源复制）。旧 workspace 中指向打包路径的默认值会在刷新时
-迁移到该副本。选择 `emir` 步骤时，预检要求配置的路径实际存在。修改方式：
+`supply_ground_nets`。请显式指定与当前 PDK 和工艺角匹配的工艺文件绝对路径。
+本次运行包含 `emir` 时，路径为空、文件不存在或仍指向旧版自动生成的
+`config/ics55_synthetic.tech`，ECC 都会在启动工具前报错。
+仅创建工作区或运行不含 `emir` 的步骤时可以留空。
 
 ```bash
 ecc param list --step emir
+ecc param set emir.technology_file_path /path/to/process.tech
 ecc param set emir.technology_file_path /path/to/process.tech --workspace NAME
 # 从 floorplan 之后开始的新流程，需要显式提供对应的 PLOC。
 ecc param set emir.ploc_file_path /path/to/power.ploc --workspace NAME
@@ -1249,7 +1249,6 @@ iEMIR 读取前序流程产生的已布线数据库、post-floorplan 的 PDN 位
 EMIR 输出目录之外的绝对路径；ECC 原样传递，不复制或重新生成文件，PLOC
 必须与输入电源网格匹配。只修改项目参数不会更新已有 workspace，需要指定
 `--workspace NAME`，然后执行 `ecc run --workspace NAME --only emir`。
-打包的 synthetic 工艺仅用于流程测试，不是 foundry 签核数据。
 
 `supply_ground_nets` 默认 `{}`，按 DEF 电源/地**网络名**补齐 Liberty 未指定的返回地，
 不会覆盖已知的 Liberty 配对，也不改变电压、功耗或 DEF 连接，并自动排除衬底井引脚等非金属地脚。
@@ -1407,7 +1406,7 @@ harden 没有专属 `ecc param` schema；它只复用流程生成的 `db_ecc.jso
 
 ### 15.12 emir
 
-`emir_ecc.json` 当前唯一经过审核的字段是工艺文件：
+新建工作区前设置项目参数。修改已有工作区时加上 `--workspace NAME`。
 
 ```bash
 ecc param list --step emir
@@ -1415,9 +1414,7 @@ ecc param set emir.technology_file_path /path/to/process.tech
 ecc param set emir.technology_file_path /path/to/process.tech --workspace NAME
 ```
 
-字段为空时，workspace 刷新会选择 workspace 内的
-`config/ics55_synthetic.tech`；显式配置的路径必须在步骤运行前存在。EMIR 是
-advisory 步骤，应记录未完成的分析，而不是假定它会阻断 Harden。
+包含 `emir` 的运行必须配置工艺文件。分析结果仍作为参考，详见 §13.5。
 
 ## 16. 配置查看与修改速查
 

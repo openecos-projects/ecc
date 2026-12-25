@@ -675,7 +675,13 @@ jobs:
       - name: Run design flows
         id: design-flow
         run: |
-          echo "::warning::ICS55 v2 EMIR uses ECC's bundled synthetic model for flow testing, not signoff."
+          echo "::warning::ICS55 v2 EMIR uses synthetic data for flow testing only."
+          # MPC preparation runs each child project before the top-level flow.
+          project="$RUNNER_TEMP/e2e-design-input/${{ matrix.design }}"
+          while IFS= read -r -d '' manifest; do
+            "$PWD/dist/ecc-bundle/ecc" param set emir.technology_file_path \
+              "$PWD/test/fixtures/emir/ics55_synthetic.tech" --project "${manifest%/*}"
+          done < <(find "$project" -type f -name ecc.toml -print0)
           nixpkgs="github:NixOS/nixpkgs/f4b140d5b253f5e2a1ff4e5506edbf8267724bde"
           nix shell "${nixpkgs}#python311" -c bash nix/scripts/run-designs.sh \
             --ecc "$PWD/dist/ecc-bundle/ecc" \

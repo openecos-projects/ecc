@@ -1,4 +1,24 @@
+from pathlib import Path
+
 from .common import config_param
+
+SYNTHETIC_TECHNOLOGY_NAME = "ics55_synthetic.tech"
+
+
+def technology_file_problem(value: object) -> str | None:
+    """Validate the same EMIR input at preflight and immediately before native execution."""
+    if not isinstance(value, str) or not value.strip():
+        return "EMIR technology file is unset."
+    path = Path(value)
+    # Copied and forked workspaces can still point at the original workspace's copy.
+    if path.parts[-2:] == ("config", SYNTHETIC_TECHNOLOGY_NAME):
+        return "EMIR still points to the legacy workspace test file."
+    if not path.is_absolute():
+        return f"EMIR technology file requires an absolute path, got {value!r}."
+    if not path.is_file():
+        return f"EMIR technology file does not exist or is not a file at {value!r}."
+    return None
+
 
 SCHEMAS = (
     config_param(

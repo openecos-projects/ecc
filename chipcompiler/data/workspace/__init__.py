@@ -243,27 +243,6 @@ def _load_default_floorplan_config(pdk) -> dict:
     return tool_config(root_dir / "tools" / "ecc" / "configs", "floorplan_ecc.json", pdk)
 
 
-def _refresh_emir_config(workspace: Workspace) -> None:
-    from chipcompiler.utility import json_read, json_write
-
-    config_path = workspace.config.get(StepEnum.EMIR.value)
-    if not config_path:
-        return
-
-    config = json_read(config_path)
-    if not isinstance(config, dict):
-        raise FileNotFoundError(f"EMIR config missing or corrupt: {config_path}")
-
-    technology_path = config_path.parent / "ics55_synthetic.tech"
-    if config.get("technology_file_path"):
-        return
-
-    if not technology_path.is_file():
-        raise FileNotFoundError(f"Workspace EMIR technology file is missing: {technology_path}")
-    config["technology_file_path"] = str(technology_path)
-    json_write(config_path, config)
-
-
 def _has_new_floorplan_schema(config: dict) -> bool:
     die_builder = config.get("die_builder")
     macro_placer = config.get("macro_placer")
@@ -502,7 +481,6 @@ def refresh_workspace_config(workspace: Workspace) -> None:
 
     _refresh_floorplan_config(workspace)
     derive_parameter_configs(workspace.config, workspace.parameters.data)
-    _refresh_emir_config(workspace)
 
     refresh_dreamplace_config(workspace)
 

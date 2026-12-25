@@ -6,6 +6,7 @@ from pathlib import Path
 
 from chipcompiler.analysis.qor.emir import read_emir_report
 from chipcompiler.data import EccStep, StateEnum, StepEnum, Workspace
+from chipcompiler.data.config_params.emir import SYNTHETIC_TECHNOLOGY_NAME, technology_file_problem
 from chipcompiler.data.handshake import load_request, power_source
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import DesignState
@@ -22,14 +23,9 @@ from chipcompiler.utility import json_read, json_write
 
 from .artifact_resolvers import resolve_power_ploc
 
-#: The packaged placeholder technology file the workspace injects when none is
-#: configured (see data.workspace._refresh_emir_config). IR/EM numbers computed
-#: with it verify execution and data handoff only: they are not foundry data.
-SYNTHETIC_TECHNOLOGY_NAME = "ics55_synthetic.tech"
-
 
 def technology_is_synthetic(technology_file: str | Path | None) -> bool:
-    """Whether *technology_file* is the packaged placeholder, not foundry data."""
+    """Recognize the synthetic test fixture, including in historical reports."""
     return bool(technology_file) and Path(technology_file).name == SYNTHETIC_TECHNOLOGY_NAME
 
 
@@ -49,11 +45,11 @@ def run_emir(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
         )
     workspace_arg = shlex.quote(str(workspace.directory.resolve()))
     set_tech_cmd = f"ecc param set emir.technology_file_path <path> --workspace {workspace_arg}"
-    technology_file = config["technology_file_path"]
-    if not technology_file:
+    technology_file = config.get("technology_file_path", "")
+    if problem := technology_file_problem(technology_file):
         workspace.logger.error(
-            "EMIR technology file is unset. Run `%s` "
-            "or set the file in ECOS Studio under Edit -> Config -> EMIR.",
+            "%s Run `%s` or set the file in ECOS Studio under Edit -> Config -> EMIR.",
+            problem,
             set_tech_cmd,
         )
         sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Imcomplete)

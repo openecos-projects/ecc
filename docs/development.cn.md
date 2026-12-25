@@ -543,20 +543,17 @@ Harden 绕过 emir，因此 advisory 步骤失败不会导致后续步骤缺少�
 
 EMIR 使用 `NN_power_analysis_ecc/data/pw/power_reporter/instance_power.tsv` 和 `filler`
 物理数据库。运行前，通过 `ecc param set emir.technology_file_path /绝对路径/process.tech`
-或 `ecc.toml` 的 `[emir]` 配置真实工艺文件。此值会在创建或刷新工作区时写入
-`config/emir_ecc.json`；仅修改生成的 JSON 不会持久保留。
-默认空值只是占位，未填写时该步骤会停止。
+或 `ecc.toml` 的 `[params.emir]` 配置真实工艺文件。修改已有工作区时加上
+`--workspace NAME`。CLI 预检和 EMIR 执行前都会检查该配置。缺少文件或仍指向
+旧版工作区的 `config/ics55_synthetic.tech` 时会报错。
 电源激励使用 iFP 输出的 `NN_post_floorplan_ecc/data/fp/pdn_generator/power.ploc`，
 通过 `ploc_file_path` 传入，不同时启用 `add_ploc_from_top_def`。这些是电源条带
 交点上的理想电源假设，不代表实际封装或 pad。原生结果输出到 `NN_emir_ecc/data/emir/`；
 保存成功后，`data/emir/emir_reporter/` 下的全部报告会发布到 `NN_emir_ecc/report/`，
 GUI 从该目录读取并展示步骤报告；发布失败只记录告警，不改变保存结果。
 
-每个 workspace 都会从打包的 `chipcompiler/tools/ecc/configs/defaults/` 复制出
-`config/ics55_synthetic.tech`；当 `technology_file_path` 为空时，EMIR 回退使用
-它。其中电阻和 EM 限值均为模拟测试数据，不是工艺厂数据：运行成功只验证流程与
-数据交接，IR/EM 数值不能用于签核。要得到可信数值，必须把
-`emir.technology_file_path` 指向真实的工艺厂数据。
+流程测试可显式指定 `test/fixtures/emir/ics55_synthetic.tech` 的绝对路径。
+该文件中的电阻和 EM 限值均为模拟数据，结果只用于验证流程和数据交接。
 
 rtl2gds 链中的任一 step 都可在创建 workspace 时按配置排除，不限于三个可选 step：placement 寄生优化（`diff_opt`）、布线后 LEC（`post_route_lec`）、时序优化（`timing_optimization`）。被跳过的 step 不会进入 workspace 的执行 ledger——其输入自然落到前一个保留 step，也不会为其创建 step 目录。状态机与 resume/rerun 语义零改动；已创建的 ledger 永远不会按新配置重过滤——事后修改策略不会向已有 workspace 插入或删除 step。
 
