@@ -385,6 +385,8 @@ def test_harden_archive_contains_declared_timing_models(root, catalog):
         "cross_scenario_alias",
         "late_early_alias",
         "symlink_dir",
+        "manifest_alias",
+        "missing_parent",
         "hardlink_min",
     ],
 )
@@ -411,6 +413,11 @@ def test_broken_harden_catalog_blocks_gates_and_package(root, catalog, capsys, d
         data = json_read(manifest)
         if damage == "coverage":
             data["models"].pop()
+        elif damage == "manifest_alias":
+            (catalog / "alias").symlink_to("MAX_125/RCworst", target_is_directory=True)
+            data["models"][1]["min_path"] = "alias/gcd_min.lib"
+        elif damage == "missing_parent":
+            data["models"][1]["path"] = "missing/../MAX_125/RCworst/gcd.lib"
         elif damage == "schema":
             data["schema_version"] = 1
         elif damage in {"cross_scenario_alias", "late_early_alias"}:
@@ -435,7 +442,7 @@ def test_broken_harden_catalog_blocks_gates_and_package(root, catalog, capsys, d
         i.label == "Harden timing models" and i.required and i.kind == "resource"
         for i in result.issues
     )
-    if damage == "symlink_dir":
+    if damage in {"symlink_dir", "manifest_alias", "missing_parent"}:
         archive = _collect(root, archive=True)
         assert not archive.ok and archive.archive_path is None
 

@@ -277,9 +277,8 @@ def check_harden_timing_models(
     if manifest.get("schema_version") != 2 or not isinstance(models, list) or not models:
         return _INCOMPLETE
     model_stem = top_module or design
-    if not model_stem:
+    if not model_stem or Path(model_stem).name != model_stem:
         return _INCOMPLETE
-    catalog_root = catalog.resolve()
     seen_files: set[tuple[int, int]] = set()
     covered = set()
     for model in models:
@@ -289,23 +288,17 @@ def check_harden_timing_models(
         if not isinstance(corner, str) or not isinstance(rc, str) or "temperature" not in model:
             return _INCOMPLETE
         scenario_dir = sta_qor.sta_artifact_directory(catalog, corner, model["temperature"], rc)
-        if scenario_dir is None:
-            return _INCOMPLETE
-        expected_dir = catalog_root / scenario_dir.relative_to(catalog)
-        if (
-            scenario_dir.is_symlink()
-            or scenario_dir.parent.is_symlink()
-            or scenario_dir.resolve() != expected_dir
-        ):
+        if scenario_dir is None or scenario_dir.is_symlink() or scenario_dir.parent.is_symlink():
             return _INCOMPLETE
         for key, filename in (
             ("path", f"{model_stem}.lib"),
             ("min_path", f"{model_stem}_min.lib"),
         ):
-            candidate = resolve_relative_child(catalog, scenario_dir, model.get(key))
-            if candidate is None or candidate != expected_dir / filename:
+            # Delivery preserves the producer's relative paths, not local directory aliases.
+            candidate = scenario_dir / filename
+            if model.get(key) != str(candidate.relative_to(catalog)):
                 return _INCOMPLETE
-            if (scenario_dir / filename).is_symlink() or not candidate.is_file():
+            if candidate.is_symlink() or not candidate.is_file():
                 return _INCOMPLETE
             st = candidate.stat()
             identity = (st.st_dev, st.st_ino)
