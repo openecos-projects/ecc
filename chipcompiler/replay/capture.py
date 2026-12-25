@@ -1,4 +1,4 @@
-"""Opt-in, offline Replay publication. Tool callbacks never own the flow ledger."""
+"""Offline Replay publication. Tool callbacks never own the flow ledger."""
 
 import json
 import logging
@@ -190,7 +190,7 @@ def capture_step(
     native: operations.NativeProvider | None = None,
     published_spefs: operations.SpefReader | None = None,
 ):
-    """Freeze opt-in per execution and clear inherited capture state for every tool."""
+    """Freeze Replay settings per execution and clear inherited capture state for every tool."""
     managed_by_parent = managed_by_parent or attempt_id is not None
     previous = clear_capture_environment()
     root = replay_root(step)

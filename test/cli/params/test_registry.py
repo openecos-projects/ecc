@@ -247,6 +247,30 @@ class TestValueParsing:
 
 
 class TestSourceAwareResolution:
+    def test_capture_and_sta_defaults_can_be_overridden(self):
+        defaults = {
+            "replay.enabled": True,
+            "geometry.clock_tree": True,
+            "sta.max_parallel_corners": 5,
+        }
+        resolved, errors = resolve_parameters()
+        assert errors == []
+        assert {r.param: r.value for r in resolved if r.param in defaults} == defaults
+
+        resolved, errors = resolve_parameters(
+            cli_overrides={
+                "replay.enabled": False,
+                "geometry.clock_tree": False,
+                "sta.max_parallel_corners": 1,
+            }
+        )
+        assert errors == []
+        assert build_backend_overrides(resolved) == {
+            "replay": {"enabled": False},
+            "geometry": {"clock_tree": False},
+        }
+        assert build_config_overrides(resolved) == {"sta": {"max_parallel_corners": 1}}
+
     def test_default_source_when_no_overrides(self):
         resolved, errors = resolve_parameters()
         assert len(errors) == 0

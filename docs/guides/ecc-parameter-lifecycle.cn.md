@@ -149,7 +149,7 @@ renderer 可见的快照投影。
 ### STA corner 最大并行数
 
 Studio 创建 Workspace 时，Flow Setup 可设置 `sta.max_parallel_corners`，
-可选范围为 1 到有效 signoff corner 组合数，默认 1。组合数来自 ECC 参数目录和
+可选范围为 1 到有效 signoff corner 组合数，ECC 默认值为 5。组合数来自 ECC 参数目录和
 项目预设，`ics55-v2` 默认 13 个组合。Studio 遵循运行时参数目录声明的上限。
 ECC CLI 接受正整数，实际调度上限受生成 STA JSON 的 signoff 组合数约束，
 signoff 缩减时不会启动多余 worker。它是 STA 直配参数：经过 ECC CLI 参数校验后，

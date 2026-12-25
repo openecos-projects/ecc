@@ -9,18 +9,15 @@
 
 ## 0. 配置体系总览
 
-STA 文本报告默认展开中间单元的输入引脚（`sta.input_pins=1`），输入行显示连线延迟，输出行显示单元延迟。
-运行 `ecc param set sta.input_pins 0 --workspace baseline` 可将两段延迟合并到输出行。
-刷新配置后，参数写入 `sta_ecc.json` 的 `-input_pins` 字段。切换显示方式不影响到达时间和松弛量。
-
-STA 并行调度参数：`sta.max_parallel_corners` 为正整数，默认 1。实际最大值由生成的
-STA JSON 中 `signoff` 的工艺/RC corner 组合数决定（`ics55-v2` 默认 13 个组合）。
+STA 并行调度参数 `sta.max_parallel_corners` 为正整数，默认 5。设为 `1` 时串行运行。
+实际并行数不超过生成的 STA JSON 中 `signoff` 的工艺/RC corner 组合数
+（`ics55-v2` 默认 13 个组合）。
 参数目录中的范围为 `[1, null]`，`null` 表示没有固定数值上限。
 
 通过 `ecc param set sta.max_parallel_corners 3 --workspace baseline` 设置。
 参数经标准配置刷新写入 STA JSON 的 `max_parallel_corners`。ECC/Studio Linux
-runtime 将其作为最大并行 corner 数，内存余量不足时减少并行度；
-非 Linux 为串行。`ECOS_AGENT_STA_WORKERS` 不再覆盖此配置。
+runtime 还会根据可用 CPU 和内存余量限制并行度。非 Linux 平台串行运行。
+`ECOS_AGENT_STA_WORKERS` 不再覆盖此配置。
 
 ### 0.1 配置文件放在哪
 
@@ -261,9 +258,14 @@ ecc run --project /path/to/project --workspace default --resume
 新 workspace 可用 `ecc run --workspace fast --set geometry.snapshot=false`；
 `ecc param set` 不带 `--workspace` 则保存为项目默认值。改回 `true` 恢复输出。
 此参数不会让已成功的步骤失效，也不会删除已有快照，只影响之后执行的步骤。
-DEF、网表、GDS、报告和分析不受影响。关闭期间，即使 `geometry.clock_tree=true`，
-也不采集时钟树可视化数据。显式执行 `ecc defview` 仍输出几何快照；DreamPlace
+DEF、网表、GDS、报告和分析不受影响。显式执行 `ecc defview` 仍输出几何快照。DreamPlace
 自己的迭代绘图由对应步骤的绘图参数单独控制。
+
+`geometry.clock_tree` 默认为 `true`，仅在 `geometry.snapshot=true` 时生效。
+设置 `geometry.clock_tree=false` 可保留几何快照，同时关闭时钟树可视化数据采集。
+
+`replay.enabled` 默认为 `true`。支持 Replay 的步骤会录制离线回放数据，
+不受自动几何快照开关影响。设置 `replay.enabled=false` 可关闭录制。
 
 ### 1.6 按步骤的 DreamPlace 参数
 

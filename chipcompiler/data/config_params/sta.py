@@ -17,7 +17,7 @@ SCHEMAS = (
         "sta.max_parallel_corners",
         "sta",
         ("max_parallel_corners",),
-        1,
+        5,
         applies="sta",
         description=(
             "Maximum simultaneous STA corners, capped by the configured signoff corner "
