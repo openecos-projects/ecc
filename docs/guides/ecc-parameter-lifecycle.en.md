@@ -179,7 +179,7 @@ the renderer-facing Snapshot projection.
 ### Maximum parallel STA corners
 
 Studio's Workspace Flow Setup exposes `sta.max_parallel_corners`, with choices
-from 1 to the effective signoff corner combination count and default 1. The count
+from 1 to the effective signoff corner combination count. ECC defaults to 5. The count
 comes from ECC's parameter catalog and project presets. The default for
 `ics55-v2` is 13 combinations. Studio respects the runtime's catalog limits.
 ECC CLI accepts positive integers and caps actual dispatch at the generated

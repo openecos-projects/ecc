@@ -129,8 +129,8 @@ def test_engine_flow_clears_cached_db_after_successful_sizer_step(tmp_path, monk
             create_db_engine=lambda step: True,
         )
 
-    def fake_tool_run(workspace, step, ecc_module):
-        del workspace
+    def fake_tool_run(workspace, step, ecc_module, *, replay_attempt, replay_managed):
+        del workspace, replay_attempt, replay_managed
         run_seen.append(
             (
                 step.tool,

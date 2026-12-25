@@ -199,7 +199,7 @@ def test_workspace_sta_setting_replays_into_config(
     create_cli_project, monkeypatch, parameter, key, setting, invalid
 ):
     from chipcompiler.data.workspace.config_overrides import apply_config_overrides
-    from chipcompiler.data.workspace.tool_configs import tool_config
+    from test.tools.ecc.sta_requests import sta_config
 
     project_dir = create_cli_project()
     workspace_dir = Path(project_dir) / "baseline"
@@ -209,9 +209,8 @@ def test_workspace_sta_setting_replays_into_config(
         {"name": "sta", "state": "Success", "runtime": "", "peak memory (mb)": 0}
     )
     config_path = workspace_dir / "sta.json"
-    configs = Path(__file__).resolve().parents[3] / "chipcompiler/tools/ecc/configs"
-    initial = tool_config(configs, "sta_ecc.json", PDK(name="ics55", version="v2"))
-    config_path.write_text(json.dumps(initial))
+    config = sta_config()
+    config_path.write_text(json.dumps(config))
     workspace.config["sta"] = config_path
     monkeypatch.setattr(
         "chipcompiler.storage.workspace.load_workspace", lambda _, **_kwargs: workspace
@@ -237,7 +236,7 @@ def test_workspace_sta_setting_replays_into_config(
         )
         == 0
     )
-    assert json.loads(config_path.read_text()) == {**initial, key: setting}
+    assert json.loads(config_path.read_text()) == {**config, "max_parallel_corners": 13}
     assert workspace.flow.data["steps"][-1]["state"] == "Unstart"
     assert workspace.parameters.data["config_overrides"] == {"sta": {key: setting}}
     before = workspace.parameters.path.read_bytes()

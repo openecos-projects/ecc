@@ -27,7 +27,7 @@ def test_fresh_workspace_ledger_carries_the_options_projection(fresh_project, co
     # Read the file as the command left it: nothing has loaded the workspace yet.
     flow_json = fresh_project / "fresh" / "home" / "flow.json"
     persisted = flow_json.read_bytes()
-    assert json.loads(persisted)["options"] == {"geometry": {"snapshot": True, "clock_tree": False}}
+    assert json.loads(persisted)["options"] == {"geometry": {"snapshot": True, "clock_tree": True}}
 
     assert load_workspace(fresh_project / "fresh") is not None
     assert flow_json.read_bytes() == persisted

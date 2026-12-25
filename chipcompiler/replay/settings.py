@@ -6,8 +6,9 @@ SUPPORTED = frozenset(rtl2gds_step_names()) | {StepEnum.LEC}
 
 
 def read_settings(workspace) -> bool:
-    """Read the canonical ECC CLI parameter; missing means disabled."""
+    """Read the canonical ECC CLI parameter. Missing means enabled."""
     data = workspace.parameters.data.get("replay", {})
-    if not isinstance(data, dict) or type(data.get("enabled", False)) is not bool:
+    enabled = data.get("enabled", True) if isinstance(data, dict) else None
+    if type(enabled) is not bool:
         raise ValueError("replay.enabled must be a boolean")
-    return data.get("enabled", False)
+    return enabled

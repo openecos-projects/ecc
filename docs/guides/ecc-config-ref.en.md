@@ -9,20 +9,15 @@ This document consolidates **the tool configuration files actually used by each 
 
 ## 0. Configuration System Overview
 
-STA text reports show intermediate input pins by default (`sta.input_pins=1`).
-Each input row shows net delay and each output row shows cell delay.
-Run `ecc param set sta.input_pins 0 --workspace baseline` to combine both
-delays on the output row. Refreshing the configuration writes `-input_pins`
-to `sta_ecc.json`. This setting leaves arrival times and slack unchanged.
-
-`sta.max_parallel_corners` is a positive integer (default 1). Its effective maximum
-is the number of process/RC corner combinations in the generated STA JSON's
+`sta.max_parallel_corners` is a positive integer (default 5). Set it to `1`
+to run corners serially. Concurrency cannot exceed the number of process/RC
+corner combinations in the generated STA JSON's
 `signoff` list (13 combinations by default for `ics55-v2`).
 The parameter catalog reports `[1, null]`, where `null` means no fixed upper bound. Set it with
 `ecc param set sta.max_parallel_corners 3 --workspace baseline`. Standard config
 refresh writes the value into the STA JSON's `max_parallel_corners`. ECC/Studio's
-Linux runtime treats it as an upper bound and reduces concurrency when memory
-headroom is insufficient; other platforms remain serial. The environment variable
+Linux runtime also limits concurrency based on available CPUs and memory
+headroom. Other platforms remain serial. The environment variable
 `ECOS_AGENT_STA_WORKERS` no longer overrides this configuration.
 
 ### 0.1 Where the configuration files live
@@ -268,10 +263,15 @@ For a new workspace, use `ecc run --workspace fast --set geometry.snapshot=false
 or omit `--workspace` from `ecc param set` to save the project default. Set it to
 `true` to enable capture again. The option does not invalidate successful steps
 or delete existing snapshots; it affects steps that run afterwards. DEF, netlist,
-GDS, reports and analysis remain enabled. Clock-tree visualization capture is
-also skipped while snapshots are disabled, even if `geometry.clock_tree=true`.
+GDS, reports and analysis remain enabled.
 Explicit `ecc defview` still exports geometry. DreamPlace's own iteration plots
 are controlled separately by its per-step plotting parameters.
+
+`geometry.clock_tree` defaults to `true` and requires `geometry.snapshot=true`.
+Set `geometry.clock_tree=false` to keep snapshots without clock-tree visualization.
+
+`replay.enabled` defaults to `true`. Supported steps record offline Replay data
+independently of automatic snapshots. Set `replay.enabled=false` to disable recording.
 
 ### 1.6 Per-step DreamPlace parameters
 

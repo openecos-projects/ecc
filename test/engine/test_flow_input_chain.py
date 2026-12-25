@@ -613,6 +613,7 @@ def test_worker_scrubs_replay_before_db_tool_and_thumbnail(tmp_path, monkeypatch
     from chipcompiler.tools import eda
 
     workspace = _workspace(tmp_path)
+    workspace.parameters.data["replay"] = {"enabled": False}
     payload = _worker_payload(workspace, _real_ledger(), "rcx", layout_image=True)
     calls = []
 

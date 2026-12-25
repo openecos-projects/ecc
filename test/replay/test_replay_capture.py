@@ -80,8 +80,9 @@ def execution(tmp_path):
     return workspace, step
 
 
-def test_default_off_and_disabled_rerun_invalidates_old_attempt(execution, monkeypatch):
+def test_disabled_rerun_invalidates_old_attempt(execution, monkeypatch):
     workspace, step = execution
+    workspace.parameters.data["replay"] = {"enabled": False}
     root = step.output.geometry / "replay"
     atomic_json(root / "manifest.json", {"status": "complete", "attempt_id": "old"})
     monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", "/inherited")
@@ -100,7 +101,6 @@ def test_default_off_and_disabled_rerun_invalidates_old_attempt(execution, monke
 @pytest.mark.parametrize("failed", [False, True])
 def test_success_and_failure_publish_different_terminal_states(execution, failed):
     workspace, step = execution
-    workspace.parameters.data["replay"] = {"enabled": True}
     with capture_step(workspace, step) as outcome:
         sample(Path(os.environ["ECC_REPLAY_CAPTURE_DIR"]), 0, {"inst:a": instance(0)}, final=True)
         outcome["ok"] = not failed
@@ -119,8 +119,12 @@ def test_missing_final_and_failed_sampler_never_publish(tmp_path):
     assert not (tmp_path / "manifest.json").exists()
 
 
-def test_settings_reject_truthy_string(execution):
+def test_settings_default_to_enabled_and_require_a_boolean(execution):
     workspace, _ = execution
+    assert read_settings(workspace) is True
+    workspace.parameters.data["replay"] = {}
+    assert read_settings(workspace) is True
+    workspace.parameters.data["replay"] = {"enabled": False}
     assert read_settings(workspace) is False
     workspace.parameters.data["replay"] = {"enabled": "false"}
     with pytest.raises(ValueError, match="boolean"):

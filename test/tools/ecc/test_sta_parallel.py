@@ -155,6 +155,12 @@ def test_worker_setting_applies_to_every_workspace_sta_step(tmp_path, monkeypatc
     step: Any = SimpleNamespace(tool="ecc", name="sta")
     assert sta.sta_workers(workspace, step) == 1
     monkeypatch.setenv("ECOS_AGENT_STA_WORKERS", "4")
+    config = sta_config()
+    config_path.write_text(json.dumps(config))
+    assert sta.sta_workers(workspace, step) == 5
+    del config["max_parallel_corners"]
+    config_path.write_text(json.dumps(config))
+    assert sta.sta_workers(workspace, step) == 5
     for value in (1, 2, 3, 4, 13, 16):
         config = sta_config(max_parallel_corners=value)
         config_path.write_text(json.dumps(config))

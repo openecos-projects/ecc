@@ -31,7 +31,7 @@ def skip_display_plots_requested(workspace) -> bool:
 
 
 def clock_tree_requested(workspace) -> bool:
-    """Clock-tree visualization is opt-in and requires geometry snapshots."""
+    """Clock-tree visualization is enabled by default and requires geometry snapshots."""
     from chipcompiler.data.parameter_schema import lookup_schema
     from chipcompiler.data.workspace.parameters import workspace_param_value
 

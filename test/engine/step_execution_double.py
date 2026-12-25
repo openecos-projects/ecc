@@ -92,6 +92,7 @@ def execute_in_process(
     started_at=None,
     worker_module=None,
     layout_image=True,
+    replay_attempt=None,
 ):
     with _ONE_TOOL_AT_A_TIME:
         return _execute_in_process(
@@ -102,6 +103,7 @@ def execute_in_process(
             started_at=started_at,
             worker_module=worker_module,
             layout_image=layout_image,
+            replay_attempt=replay_attempt,
         )
 
 
@@ -114,6 +116,7 @@ def _execute_in_process(
     started_at,
     worker_module,
     layout_image,
+    replay_attempt,
 ):
     start_time = time.time() if started_at is None else started_at
     step_tag = f"{workspace_step.name}({workspace_step.tool})"
@@ -177,6 +180,8 @@ def _execute_in_process(
                     workspace=worker_workspace,
                     step=workspace_step,
                     ecc_module=engine_db.engine,
+                    replay_attempt=replay_attempt,
+                    replay_managed=True,
                 )
                 workspace.logger.info(f"[STEP] {step_tag} finished result={result}")
                 if result is not True:

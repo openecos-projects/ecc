@@ -22,7 +22,7 @@ def test_checked_layout_is_owned_by_each_lec_step_and_does_not_change_flow_input
     def save(*, output_dir, thumbnail_path):
         assert Path(output_dir) == step.directory / "output/geometry"
         assert Path(thumbnail_path) == step.output.image
-        Path(output_dir).mkdir(parents=True)
+        Path(output_dir).mkdir(parents=True, exist_ok=True)
         (Path(output_dir) / "geometry.manifest").write_text("saved")
         return True
 

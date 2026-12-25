@@ -13,6 +13,7 @@ class CtsExportCase:
     def __init__(self, tmp_path):
         self.logger = Mock()
         self.workspace = Workspace(directory=tmp_path, logger=self.logger)
+        self.workspace.parameters.data["geometry"] = {"clock_tree": False}
         self.step = EccStep(name=StepEnum.CTS.value)
         self.native = SimpleNamespace(
             cts_report=Mock(return_value=True),

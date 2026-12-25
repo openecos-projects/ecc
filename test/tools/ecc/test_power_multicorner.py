@@ -245,9 +245,9 @@ def test_power_analysis_runs_multicorner_signoff_deduplicating_nominal(tmp_path,
     }
 
 
-def test_power_analysis_dispatches_extra_corners_to_the_shared_runner(
-    tmp_path, monkeypatch, capsys
-):
+def test_power_analysis_dispatches_extra_corners_to_the_shared_runner(tmp_path, monkeypatch):
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setenv("ECC_THREADS", "8")
     case = _Case(tmp_path, monkeypatch)
     dispatched: list[dict] = []
     inline = inline_corner_runner(case.module)
@@ -256,7 +256,7 @@ def test_power_analysis_dispatches_extra_corners_to_the_shared_runner(
         assert target is power_multicorner._power_corner_worker
         assert (completed_offset, total_corners) == (1, 5)
         check()
-        assert workers == 1
+        assert workers == 5
         for db_config, snapshot, job, log_path in tasks:
             assert job["corner_label"] == "/".join(job["output_dir"].parts[-2:])
             dispatched.append(

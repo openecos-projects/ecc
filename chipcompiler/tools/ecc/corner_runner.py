@@ -32,7 +32,7 @@ def corner_workers(workspace) -> int:
         return 1
     with open(path, encoding="utf-8") as stream:
         config = json.load(stream)
-    value = config.get("max_parallel_corners", 1)
+    value = config.get("max_parallel_corners", 5)
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ValueError("STA max_parallel_corners must be a positive integer")
     corner_count = sum(

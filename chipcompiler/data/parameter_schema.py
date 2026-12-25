@@ -230,14 +230,14 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         group="geometry",
         name="clock_tree",
         type="bool",
-        default=False,
+        default=True,
         applies="all",
         description=(
             "Generate clock-tree visualization data for post_floorplan, CTS, and filler; "
             "filler uses TYPICAL RC when available"
         ),
         maps_to={"geometry": "clock_tree"},
-        example="true",
+        example="false",
         output_only=True,
     ),
     ParamSchema(
@@ -270,11 +270,11 @@ _REPLAY_SCHEMA = ParamSchema(
     group="replay",
     name="enabled",
     type="bool",
-    default=False,
+    default=True,
     applies="all",
     description="Capture offline layout Replay data for supported steps on the next execution",
     maps_to={"replay": "enabled"},
-    example="true",
+    example="false",
     output_only=True,
 )
 
