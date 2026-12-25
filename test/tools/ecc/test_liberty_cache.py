@@ -90,6 +90,25 @@ def test_sta_includes_ordered_min_libraries_and_shares_state_with_power(
     assert [c.kwargs["min_lib_paths"] for c in module.ecc.init_sta.call_args_list] == minima
 
 
+def test_timing_model_reuses_only_matching_max_and_min_libraries(module, libs, tmp_path):
+    a, b = map(str, libs)
+    other = tmp_path / "other.lib"
+    other.touch()
+    raw = tmp_path / "timing_characterizer"
+    raw.mkdir()
+    module.ecc.extract_lib.side_effect = lambda: (raw / "core_max.lib").write_text("model")
+    for maximum, minimum in [(a, b), (a, b), (str(other), b), (str(other), a)]:
+        module.write_timing_model(
+            tmp_path / "core.lib", lib_paths=[maximum], min_lib_paths=[minimum]
+        )
+    assert module.ecc.lib_init.call_args_list == [
+        call(lib_paths=[a, b]),
+        call(lib_paths=[str(other), b]),
+        call(lib_paths=[str(other), a]),
+    ]
+    assert module.ecc.extract_lib.call_count == module.ecc.destroy_sta.call_count == 4
+
+
 def test_signature_tracks_relative_paths_and_file_identity(libs, monkeypatch):
     a, _ = libs
     monkeypatch.chdir(a.parent)

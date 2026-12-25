@@ -1063,8 +1063,7 @@ class ECCToolsModule:
                 design_name = design_name[: -len(harden_suffix)]
 
         sta_output_dir = Path(output_dir) if output_dir else output_lib_path.parent
-        invalidate_liberty_cache(self.ecc)
-        if not self.ecc.lib_init(lib_paths=[*(lib_paths or []), *(min_lib_paths or [])]):
+        if not ensure_liberty_loaded(self.ecc, [*(lib_paths or []), *(min_lib_paths or [])]):
             raise RuntimeError("Failed to load Liberty libraries for timing model")
         self.ecc.sdc_init(sdc_path)
         if spef_path and not init_spef(self.ecc, spef_path):
