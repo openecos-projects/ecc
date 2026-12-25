@@ -1,6 +1,6 @@
 """Python-to-native interface tests for declarative buffer insertion.
 
-The LEF/DEF fixture is tiny synthetic data (not foundry data): a run verifies
+The LEF/DEF/Liberty fixture is synthetic (not foundry data): a run verifies
 execution and data handling of the public ECO surface against the real idb
 primitives in the pinned ecc-tools wheel. Connectivity and inventory
 snapshots come from the native netlist writer, so a rejected or rolled-back
@@ -127,11 +127,33 @@ def ecc(tmp_path):
         encoding="utf-8",
     )
 
+    liberty = tmp_path / "cells.lib"
+    liberty.write_text(
+        dedent(
+            """
+            library (eco) {
+              delay_model : table_lookup;
+              time_unit : "1ns";
+              capacitive_load_unit (1, pf);
+              cell (BUF2) {
+                pin (A) { direction : input; }
+                pin (Y) { direction : output; function : "A"; }
+              }
+              cell (INV2) {
+                pin (A) { direction : input; }
+                pin (Y) { direction : output; function : "!A"; }
+              }
+            }
+            """
+        ),
+        encoding="utf-8",
+    )
     module = ECCToolsModule()
     module.reset_data()
     module.init_techlef(str(tech_lef))
     module.init_lefs([str(cells_lef)])
     assert module.read_def(str(top_def))
+    assert module.ecc.lib_init([str(liberty)])
     try:
         yield module, tmp_path
     finally:
@@ -225,11 +247,20 @@ def test_insert_buffer_rejects_a_load_declared_as_the_driver(ecc):
     module, tmp_path = ecc
     before = _netlist(module, tmp_path, "before.v")
 
-    with pytest.raises(EcoPlanError, match="driver pin is not the source net driver"):
+    with pytest.raises(EcoPlanError, match="INVALID_SOURCE_DRIVER"):
         insert_buffer(
             module, InsertBuffer(name="eco_buf0", cell_master="BUF2", net="n1", driver_pin="u1/A")
         )
 
+    assert _netlist(module, tmp_path, "after.v") == before
+
+
+def test_insert_buffer_rejects_an_inverter_with_matching_pin_names(ecc):
+    module, tmp_path = ecc
+    before = _netlist(module, tmp_path, "before.v")
+    edit = InsertBuffer(name="eco_buf0", cell_master="INV2", net="n1", driver_pin="u0/Y")
+    with pytest.raises(EcoPlanError, match="BUFFER_MASTER_NOT_NONINVERTING_BUFFER"):
+        insert_buffer(module, edit)
     assert _netlist(module, tmp_path, "after.v") == before
 
 
@@ -248,7 +279,7 @@ def test_insert_buffer_rejects_an_unknown_pin_before_touching_the_design(ecc):
 
     # ZZ is not a BUF2 pin, so the native preflight refuses the batch now
     # instead of letting the wire step discover it mid-edit.
-    with pytest.raises(EcoPlanError, match="signal output of the master"):
+    with pytest.raises(EcoPlanError, match="BUFFER_OUTPUT_PIN_MISMATCH"):
         insert_buffer(module, edit)
 
     assert _netlist(module, tmp_path, "after.v") == before
@@ -276,7 +307,7 @@ def test_insert_buffer_rejects_reversed_pins_before_touching_the_design(ecc):
         output_pin="A",
     )
 
-    with pytest.raises(EcoPlanError, match="signal input of the master"):
+    with pytest.raises(EcoPlanError, match="REVERSED_BUFFER_PINS"):
         insert_buffer(module, edit)
 
     # The design is untouched: no second driver on the input net and no
@@ -392,6 +423,7 @@ def test_insert_buffer_reports_a_refused_restore_during_cleanup(ecc):
     finally:
         module.connect_pin_to_net = real_connect
 
+    assert "reload a known-good design before retrying" in str(raised.value)
     # The failure that started the edit survives as the cause.
     assert isinstance(raised.value.__cause__, RuntimeError)
 

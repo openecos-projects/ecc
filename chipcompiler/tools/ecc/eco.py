@@ -3,18 +3,15 @@
 An ECO plan names the buffer to insert and the net to cut. The application
 validates the whole plan before it touches the design, then rewires one pin
 at a time through the idb ECO primitives (``connect_pin_to_net`` moves a pin
-off its old net), so the netlist after the edit is the declared one. When a
-native call refuses mid-edit the partial edit is undone -- moved pins return
-to the cut net and the created nets and instance are removed -- so a failed
-edit leaves the design as it was and can be retried.
+off its old net). If a native call refuses or raises, cleanup tries to restore
+the moved pins and remove the new instance and nets. Retry on the same design
+only after a complete rollback. If cleanup leaves any step undone, reload a
+known-good design before retrying.
 
 The engine is the building block for a future ECO flow step and CLI surface;
 it deliberately owns no flow state.
 """
 
-import hashlib
-import json
-import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -23,17 +20,13 @@ from chipcompiler.tools.ecc.module import ECCToolsModule
 
 _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_$./\[\]]*$")
 
-#: The one native preflight reason a name probe must get to prove the net it
-#: retargets does not exist yet; anything else means the name is taken.
-_NO_SOURCE_NET = "source net does not exist"
-
 
 class EcoPlanError(ValueError):
     """The declared ECO edit is invalid; nothing was applied."""
 
 
 class EcoApplyError(RuntimeError):
-    """An ECO edit stopped partway; the applied calls are listed."""
+    """An ECO edit stopped partway; incomplete cleanup requires reloading the design."""
 
 
 @dataclass(frozen=True)
@@ -96,9 +89,10 @@ def insert_buffer(ecc_module: ECCToolsModule, edit: InsertBuffer) -> list[str]:
 
     Raises :class:`EcoPlanError` before touching the design when the plan is
     invalid, names an object that already exists or does not match how the
-    design actually drives the cut net, and :class:`EcoApplyError` when a
-    native call refuses mid-edit (the partial edit is undone and the returned
-    message lists the calls that already ran).
+    design actually drives the cut net. After a successful rollback, a refusal
+    raises :class:`EcoApplyError` and a binding exception is re-raised. An
+    incomplete rollback raises :class:`EcoApplyError` with the outstanding
+    steps and the original failure as its cause. Reload before retrying.
     """
     errors = insert_buffer_errors(edit)
     if errors:
@@ -111,9 +105,11 @@ def insert_buffer(ecc_module: ECCToolsModule, edit: InsertBuffer) -> list[str]:
     input_net, output_net = edit.nets
     if input_net == edit.net or output_net == edit.net:
         raise EcoPlanError("buffer insert must cut the net into two new nets")
-    if ecc_module.idb_get(inst_name=edit.name, file_name=os.devnull):
-        raise EcoPlanError(f"buffer insert name already exists: {edit.name}")
-    _preflight(ecc_module, edit, pins, input_net, output_net)
+    verdict = ecc_module.validate_buffer_insert(_buffer_action(edit, pins), edit.name, *edit.nets)
+    if not verdict["ok"]:
+        raise EcoPlanError(
+            f"buffer insert {edit.name} on net {edit.net} [{verdict['code']}]: {verdict['reason']}"
+        )
 
     applied: list[str] = []
     moved: list[tuple[str, str]] = []
@@ -167,7 +163,8 @@ def insert_buffer(ecc_module: ECCToolsModule, edit: InsertBuffer) -> list[str]:
         if undone:
             raise EcoApplyError(
                 f"ECO stopped at {label}; cleanup left undone: {'; '.join(undone)}; "
-                f"applied: {', '.join(applied) or 'none'}"
+                f"applied: {', '.join(applied) or 'none'}; "
+                "reload a known-good design before retrying"
             ) from failure
 
     def run(method: str, *args: object, **kwargs: object) -> None:
@@ -208,47 +205,6 @@ def insert_buffer(ecc_module: ECCToolsModule, edit: InsertBuffer) -> list[str]:
     return applied
 
 
-def _preflight(
-    ecc_module: ECCToolsModule,
-    edit: InsertBuffer,
-    pins: list[str],
-    input_net: str,
-    output_net: str,
-) -> None:
-    """Ask the native buffer preflight about *edit* without mutating anything.
-
-    ``apply_buffer_actions`` is the only surface that knows which pin really
-    drives a net, what makes a legal buffer master and which net names exist,
-    so validation is one batch built to be refused in full: the two name probes
-    retarget the edit's action at the new net names -- its pins belong to the
-    cut net, so the probes cannot pass, and a probe refused for any reason but
-    ``source net does not exist`` proves the name is taken -- while the
-    sentinel is never a ``buffer_insert``. The all-or-nothing batch leaves the
-    database unchanged and the rejection reasons give the native verdict on
-    every part of the plan.
-    """
-    action = _buffer_action(edit, pins)
-    actions = [
-        {**action, "net_name": input_net},
-        {**action, "net_name": output_net},
-        action,
-        {"action_kind": "preflight_only"},
-    ]
-    summary = ecc_module.pydb(
-        ecc_module.get_dmInst_ptr(), 2, 2, 0, 0, timing_model_only=True
-    ).apply_buffer_actions(actions, _action_digest(actions))
-    rejected = {item["index"]: item["reason"] for item in summary.get("rejected_actions", [])}
-    if 3 not in rejected:
-        raise EcoPlanError(
-            f"buffer insert {edit.name} on net {edit.net}: {summary.get('message', '')}"
-        )
-    if 2 in rejected:
-        raise EcoPlanError(f"buffer insert {edit.name} on net {edit.net}: {rejected[2]}")
-    for index, label, net_name in ((0, "input_net", input_net), (1, "output_net", output_net)):
-        if rejected.get(index) != _NO_SOURCE_NET:
-            raise EcoPlanError(f"buffer insert {label} already exists: {net_name}")
-
-
 def _buffer_action(edit: InsertBuffer, pins: list[str]) -> dict:
     """The native buffer action declaring *edit*, in native pin syntax."""
     return {
@@ -263,18 +219,7 @@ def _buffer_action(edit: InsertBuffer, pins: list[str]) -> dict:
         "buffer_output_pin_name": _native_pin(edit.output_pin),
         "candidate_location_x_dbu": edit.x,
         "candidate_location_y_dbu": edit.y,
-        # Segment-tree metadata the preflight does not consult.
-        "segment_tree_depth": -1,
-        "segment_parent_node_id": -1,
-        "segment_child_node_id": -1,
-        "segment_split_ratio": 0.0,
     }
-
-
-def _action_digest(actions: list[dict]) -> str:
-    """The digest ``apply_buffer_actions`` expects for *actions*."""
-    payload = json.dumps(actions, allow_nan=False, separators=(",", ":"), sort_keys=True)
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _native_pin(pin: str) -> str:

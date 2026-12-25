@@ -836,6 +836,12 @@ class ECCToolsModule:
     ########################################################################
     # netlist ECO api
     ########################################################################
+    def validate_buffer_insert(
+        self, action: dict, instance_name: str, input_net: str, output_net: str
+    ) -> dict:
+        """Check names, connectivity and LEF/Liberty pins without editing IDB."""
+        return self.ecc.validate_buffer_insert(action, instance_name, input_net, output_net)
+
     def net_pin_names(self, net_name: str) -> list[str]:
         """The pins a net carries, as ``inst/pin`` or ``PIN/pin``."""
         return list(self.ecc.net_pin_names(net_name))
