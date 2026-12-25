@@ -1,15 +1,159 @@
 """Compare-copy preparation of LEC netlists: physical cells, empty ports, supply pins."""
 
 import gzip
+import json
+import os
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
+from chipcompiler.tools.kepler_formal import netlist_prep
 from chipcompiler.tools.kepler_formal.netlist_prep import (
     liberty_supply_pins,
     physical_cell_names,
     prepare_netlist,
 )
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"/* cell(BAD) { pg_pin(X) {} } */ cell(BUF) { /* } */ pg_pin(VDD) {} }",
+        b"// cell(BAD) { pg_pin(X) {} }\ncell(BUF) { // }\n pg_pin(VDD) {} }",
+        b"/* http://example\n */ cell(BUF) { pg_pin(VDD) {} } /* cell(BAD) { pg_pin(X) {} }",
+        b"cell /* a */ (BUF) /* b */ { pg_pin /* c */ ( /* d */ VDD) /* e */ {} }",
+        b"cell(BUF) // cell header\n { pg_pin // pin header\n (VDD) {} }",
+        rb"""
+        comment : "cell(BAD) { pg_pin(X) {} }";
+        cell(BUF) {
+            comment : "first line \
+            /* not a comment // } \" pg_pin(X) {} {";
+            comment : "ends in a backslash \\"; // pg_pin(Y) {}
+            pg_pin(VDD) {}
+        }
+        """,
+        rb"""
+        cell(BUF) {
+            comment : "first line \
+            } cell(BAD) { pg_pin(X) {} \" {";
+            pg_pin(VDD) {}
+        }
+        """,
+    ],
+    ids=["block", "line", "unterminated-block", "inline", "split-header", "escapes", "string"],
+)
+def test_liberty_comments_and_strings(data):
+    assert netlist_prep._parse_liberty_supply_pins(data) == (("BUF", ("VDD",)),)
+
+
+def test_liberty_only_collects_case_sensitive_groups_inside_closed_cells():
+    data = b"""
+    library(test) {
+        pg_pin(OUTSIDE) {}
+        test_cell(FAKE) { pg_pin(X) {} }
+        cell_rise(RISE) { pg_pin(X) {} }
+        Cell(WRONG_CASE) { pg_pin(X) {} }
+        cell("Buf-A") {
+            pin(Y) { timing() { cell_rise(table) { values("{}"); } } }
+            test_cell() { pin(A) {} }
+            related_pg_pin(X) {}
+            PG_PIN(Y) {}
+            pg_pin("VDD[0]") {}
+        }
+        cell(EMPTY) { pin(VDD) {} }
+        cell(Buf-A) { pg_pin(vss) {} pg_pin(vss) {} }
+        pg_pin(AFTER) {}
+        cell(Buf-A) { pg_pin(TRUNCATED) {}
+    """
+    assert netlist_prep._parse_liberty_supply_pins(data) == (("Buf-A", ("VDD[0]", "vss")),)
+
+
+def test_liberty_supply_pins_unions_files_and_follows_symlinks(tmp_path):
+    first = tmp_path / "first.lib"
+    first.write_text("cell(BUF) { pg_pin(VDD) {} }")
+    second = tmp_path / "second.lib"
+    second.write_text("cell(BUF) { pg_pin(VSS) {} } cell(INV) { pg_pin(VDD) {} }")
+    link = tmp_path / "link.lib"
+    link.symlink_to(first)
+    empty = tmp_path / "empty.lib"
+    empty.touch()
+    loop = tmp_path / "loop.lib"
+    loop.symlink_to(loop)
+
+    paths = [tmp_path / "missing.lib", tmp_path, empty, loop, link, str(second)]
+    assert liberty_supply_pins(paths) == {"BUF": {"VDD", "VSS"}, "INV": {"VDD"}}
+    link.unlink()
+    link.symlink_to(second)
+    assert liberty_supply_pins([link]) == {"BUF": {"VSS"}, "INV": {"VDD"}}
+
+
+@pytest.fixture
+def lib(tmp_path):
+    path = tmp_path / "test.lib"
+    path.write_text("cell(BUF) { pg_pin(VDD) {} }")
+    return path
+
+
+def test_liberty_disk_cache_hit_after_clearing_memory(lib, cache_home, monkeypatch):
+    expected = {"BUF": {"VDD"}}
+    assert liberty_supply_pins([lib]) == expected
+    (entry,) = (cache_home / "ecc" / "liberty_supply_pins").glob("*.json")
+    assert json.loads(entry.read_text())["cells"] == {"BUF": ["VDD"]}
+
+    netlist_prep._cached_file_supply_pins.cache_clear()
+    monkeypatch.setattr(
+        netlist_prep, "_parse_liberty_supply_pins", lambda _: pytest.fail("reparsed on disk hit")
+    )
+    assert liberty_supply_pins([lib]) == expected
+    entry.unlink()
+    assert liberty_supply_pins([lib]) == expected  # LRU hit without the disk entry.
+
+
+@pytest.mark.parametrize("change", ["mtime", "size", "inode"])
+def test_liberty_cache_tracks_file_changes(lib, tmp_path, change):
+    assert liberty_supply_pins([lib]) == {"BUF": {"VDD"}}
+    before = lib.stat()
+    pin = "VSSIO" if change == "size" else "VSS"
+    target = tmp_path / "replacement.lib" if change == "inode" else lib
+    target.write_text(f"cell(BUF) {{ pg_pin({pin}) {{}} }}")
+    mtime = before.st_mtime_ns + 1_000_000_000 if change == "mtime" else before.st_mtime_ns
+    os.utime(target, ns=(before.st_atime_ns, mtime))
+    if change == "inode":
+        target.replace(lib)
+
+    assert liberty_supply_pins([lib]) == {"BUF": {pin}}
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        pytest.param(None, id="broken-json"),
+        *[
+            pytest.param({field: -1}, id=field)
+            for field in ("schema_version", "path", "dev", "ino", "size", "mtime_ns", "ctime_ns")
+        ],
+        pytest.param({"cells": []}, id="cells-not-dict"),
+        pytest.param({"cells": {"BUF": "VDD"}}, id="pins-not-list"),
+        pytest.param({"cells": {"BUF": [123]}}, id="pin-not-string"),
+    ],
+)
+def test_liberty_disk_cache_rebuilds_invalid_entries(lib, cache_home, damage):
+    expected = {"BUF": {"VDD"}}
+    assert liberty_supply_pins([lib]) == expected
+    (entry,) = (cache_home / "ecc" / "liberty_supply_pins").glob("*.json")
+    original = json.loads(entry.read_text())
+    entry.write_text("{broken" if damage is None else json.dumps(original | damage))
+
+    netlist_prep._cached_file_supply_pins.cache_clear()
+    assert liberty_supply_pins([lib]) == expected
+    assert json.loads(entry.read_text()) == original
+
+
+def test_liberty_cache_unwritable_directory_still_returns_pins(lib, cache_home):
+    # A regular file blocks mkdir even when the tests run as root.
+    (cache_home / "ecc").touch()
+    assert liberty_supply_pins([lib]) == {"BUF": {"VDD"}}
 
 
 def test_prepare_netlist_strips_physical_cells_and_decompresses(tmp_path):
@@ -75,6 +219,45 @@ def test_prepare_netlist_strips_empty_port_connections(tmp_path):
     assert "PAD_VDD pad0 (.VDD1(vdd));" in text
     assert "PAD_VSS pad1 (.VSS1(vss));" in text
     assert "PAD_VDD pad2 (.VDD(vdd));" in text
+
+
+def test_prepare_netlist_skips_instance_scan_without_supply_nets(tmp_path):
+    source = tmp_path / "gate.v"
+    source.write_text("BUF u0 (.A(a), .VDD(VDDIO), .VSS(local_vss), .Y(y));\n")
+    target = tmp_path / "gate_compare.v"
+
+    with patch.object(netlist_prep, "_VERILOG_INSTANCE") as instances:
+        prepared = prepare_netlist(source, target, set(), {"BUF": {"VDD", "VSS"}})
+
+    instances.sub.assert_not_called()
+    assert prepared == source
+    assert not target.exists()
+
+
+def test_strip_supply_connections_reuses_patterns_across_mixed_masters():
+    supply_pins = {
+        "BUF": {"VDD", "VSS"},
+        "INV": {"VDD", "VSS"},
+        "BIAS": {"VDD", "VSS", "VNW", "VPW"},
+    }
+    text = (
+        "BUF u0 (.VDD(VDD), .A(a), .VNW(VDD), .Y(b));\n"
+        "BIAS u1 (.A(b), .VDD(VDD), .VSS(VSS), .VNW( VDD ), .VPW(VSS), .Y(c));\n"
+        "INV u2 (.A(c), .Y(d), .VSS(VSS));\n"
+        "BIAS u3 (.VPW(VSS), .A(d), .VNW(bias), .Y(y));\n"
+    )
+    expected = (
+        "BUF u0 (.A(a), .VNW(VDD), .Y(b));\n"
+        "BIAS u1 (.A(b), .Y(c));\n"
+        "INV u2 (.A(c), .Y(d));\n"
+        "BIAS u3 (.A(d), .VNW(bias), .Y(y));\n"
+    )
+
+    with patch.object(
+        netlist_prep, "_connection_patterns", wraps=netlist_prep._connection_patterns
+    ) as compile_patterns:
+        assert netlist_prep._strip_supply_connections(text, supply_pins) == (expected, 7)
+    assert compile_patterns.call_count == 2
 
 
 def test_prepare_netlist_strips_standard_cell_supply_connections(tmp_path):
