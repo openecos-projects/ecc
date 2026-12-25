@@ -871,6 +871,23 @@ Flow tests can explicitly select `test/fixtures/emir/ics55_synthetic.tech` by
 absolute path. Its resistance and EM limits are synthetic. Use the results
 only to verify execution and data handoff.
 
+Post-route netlist ECO edits are applied declaratively by
+`chipcompiler/tools/ecc/eco.py`: one `InsertBuffer` cuts a net so the driver
+feeds a new buffer and every load — instance pins and IO pins alike — moves to
+the buffer output, one pin per call, through the idb ECO primitives
+(`connect_pin_to_net` moves a pin off its old net). The whole plan is
+validated through the read-only `validate_buffer_insert` API. Load the design
+and its Liberty libraries first: the buffer must be non-inverting and its
+declared pins must match LEF and Liberty. The new net names and the buffer
+instance name must be free, and the declared driver must uniquely drive the
+cut net. If a native call refuses or raises mid-edit, cleanup attempts to restore
+the original connections and remove the new objects. Retry on the same design
+only after a complete rollback. An `EcoApplyError` reporting `cleanup left
+undone` lists the failed steps and chains the original failure. A cut net may
+still carry pins: reload a known-good design before retrying. This engine is
+the building block for an ECO flow step and CLI surface; scan insertion (DFT)
+is not implemented.
+
 Any step of the rtl2gds chain can be excluded from a workspace at creation
 time, not only the three optional steps — placement-parasitic optimization
 (`diff_opt`), the post-route LEC (`post_route_lec`), and timing optimization
