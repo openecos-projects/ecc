@@ -37,6 +37,18 @@ def _checker_workers(tmp_path, steps=3):
     return flow._checker_parallelism(steps)
 
 
+def test_process_tree_rss_counts_simultaneous_descendants_once(tmp_path, monkeypatch):
+    for pid, children in ((1, "2 3"), (2, "3"), (3, "")):
+        path = tmp_path / str(pid) / "task" / str(pid) / "children"
+        path.parent.mkdir(parents=True)
+        path.write_text(children)
+    monkeypatch.setattr(
+        corner_runner, "Path", lambda value: tmp_path / value.removeprefix("/proc/")
+    )
+    monkeypatch.setattr(corner_runner, "get_process_rss_mb", lambda pid: {1: 10, 2: 20, 3: 30}[pid])
+    assert corner_runner.get_process_tree_rss_mb(1) == 60
+
+
 def test_cgroup_capacity_bounds_checker_without_double_reserve(tmp_path, monkeypatch):
     _map_memory_files(tmp_path, monkeypatch)
 

@@ -26,6 +26,19 @@ SCHEMAS = (
         range=(1, None),
     ),
     config_param(
+        "sta.output_sdf",
+        "sta",
+        ("output_sdf",),
+        default=True,
+        applies="sta",
+        type="bool",
+        description=(
+            "Generate a compressed SDF file (.sdf.gz) for each timing corner by default. "
+            "Disable this for timing-only exploration. Post-synthesis STA uses the "
+            "setting the next time synthesis runs."
+        ),
+    ),
+    config_param(
         "sta.liberty",
         "sta",
         ("liberty",),

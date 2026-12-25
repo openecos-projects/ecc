@@ -154,10 +154,13 @@ def execute_step_subprocess(
     try:
         workspace.logger.info("[STEP] %s pid=%s worker started", step_tag, process.pid)
         memory_reader = get_process_rss_mb
-        if is_sta_step(workspace_step):
-            from chipcompiler.tools.ecc.sta_parallel import get_sta_process_rss_mb
+        if is_sta_step(workspace_step) or workspace_step.name in (
+            StepEnum.POWER_ANALYSIS.value,
+            StepEnum.HARDEN.value,
+        ):
+            from chipcompiler.tools.ecc.corner_runner import get_process_tree_rss_mb
 
-            memory_reader = get_sta_process_rss_mb
+            memory_reader = get_process_tree_rss_mb
         start_memory_mb = memory_reader(process.pid)
         peak_memory_mb = start_memory_mb
         resources = start_observation(

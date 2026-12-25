@@ -1,3 +1,4 @@
+import ctypes
 import json
 import multiprocessing
 import os
@@ -5,24 +6,23 @@ import signal
 import subprocess
 import sys
 import time
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
-from chipcompiler.data import Workspace
+from chipcompiler.data import StepEnum, Workspace
 from chipcompiler.tools.ecc import corner_runner
 from chipcompiler.tools.ecc import sta_parallel as sta
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.sta_artifacts import record_sta_published_corners
 from chipcompiler.tools.ecc.sta_qor import sta_artifact_directory
-from test.tools.ecc.sta_requests import sta_config
+from test.tools.ecc.power_fakes import FakePowerModule, FakeSubFlow
+from test.tools.ecc.sta_requests import signoff_step, sta_config
 
 
 def _guarded_worker(connection, stale_parent):
-    import ctypes
-
     if stale_parent:
         multiprocessing.parent_process = lambda: SimpleNamespace(pid=-1)
     corner_runner.arm_parent_death_signal()
@@ -46,7 +46,6 @@ def test_worker_arms_parent_death_signal_and_closes_startup_race(stale_parent):
             assert receiver.recv() == signal.SIGKILL
     finally:
         if process.is_alive():
-            assert process.pid is not None
             assert process.pid is not None
             os.kill(process.pid, signal.SIGKILL)
             process.join()
@@ -85,8 +84,6 @@ def _guarded_parent(connection):
 
 
 def _parent_death_supervisor(connection, death_signal):
-    import ctypes
-
     # Adopt and reap the orphan in this isolated process, not in the test runner.
     assert ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0  # PR_SET_CHILD_SUBREAPER
     receiver, sender = multiprocessing.get_context("spawn").Pipe(duplex=False)
@@ -145,6 +142,40 @@ def test_terminating_rpc_parent_kills_corner_worker(death_signal):
 
 def _workspace(tmp_path):
     return SimpleNamespace(directory=tmp_path / "workspace", config={"db": "db.json"})
+
+
+def test_sta_output_sdf_defaults_for_missing_and_legacy_configs(tmp_path):
+    workspace = _workspace(tmp_path)
+    assert corner_runner.sta_output_sdf(workspace) is True
+    workspace.config["sta"] = None
+    assert corner_runner.sta_output_sdf(workspace) is True
+    path = tmp_path / "sta.json"
+    workspace.config["sta"] = path
+    assert corner_runner.sta_output_sdf(workspace) is True
+    path.write_text("{}")
+    assert corner_runner.sta_output_sdf(workspace) is True
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_sta_output_sdf_reads_configured_boolean(tmp_path, value):
+    path = tmp_path / "sta.json"
+    path.write_text(json.dumps({"output_sdf": value}))
+    assert corner_runner.sta_output_sdf(SimpleNamespace(config={"sta": path})) is value
+
+
+@pytest.mark.parametrize("value", [0, 1, "false", None, [], {}])
+def test_sta_output_sdf_rejects_non_booleans(tmp_path, value):
+    path = tmp_path / "sta.json"
+    path.write_text(json.dumps({"output_sdf": value}))
+    with pytest.raises(ValueError, match="^STA output_sdf must be a boolean$"):
+        corner_runner.sta_output_sdf(SimpleNamespace(config={"sta": path}))
+
+
+def test_sta_output_sdf_propagates_malformed_json(tmp_path):
+    path = tmp_path / "sta.json"
+    path.write_text('{"output_sdf":')
+    with pytest.raises(json.JSONDecodeError):
+        corner_runner.sta_output_sdf(SimpleNamespace(config={"sta": path}))
 
 
 @pytest.mark.parametrize(("version", "limit"), [("v1", 5), ("v2", 13)])
@@ -244,61 +275,96 @@ def test_cli_tool_dispatch_uses_the_sta_config(tmp_path, monkeypatch, workers, v
 
 
 @pytest.mark.parametrize("fail", [False, True])
-def test_full_corner_barrier_isolates_jobs_and_publishes_only_after_success(
-    tmp_path, monkeypatch, fail
-):
-    workspace = _workspace(tmp_path)
-    step: Any = SimpleNamespace(log=SimpleNamespace(dir=tmp_path / "log"))
-    module = SimpleNamespace(save_data=lambda _: None, is_db_data_exists=lambda _: True)
-    proxy = sta._ParallelTiming(module, workspace, step, 2, 13, tmp_path / "temporary")
-    originals: list[dict[str, Any]] = [
-        dict(
-            work_dir=tmp_path / "shared",
-            report_dir=tmp_path / "report" / str(index),
-            feature_dir=tmp_path / "feature" / str(index),
-            corner=str(index),
-            lib_paths=["lib"],
-            min_lib_paths=[f"macro_{index}_min.lib"],
-            spef_path="spef",
-            sdc_path=tmp_path / "sdc" / f"{index}.sdc",
-            config="sta.json",
-        )
-        for index in range(13)
-    ]
-    (tmp_path / "sdc").mkdir()
-    for job in originals:
-        job["sdc_path"].write_text(f"# corner {job['corner']}\n")
-    calls = []
+def test_full_corner_plan_stages_all_jobs_before_publishing(timing_workspace, monkeypatch, fail):
+    workspace = timing_workspace
+    config = workspace.config["sta"]
+    config.write_text(json.dumps({**json.loads(config.read_text()), "output_sdf": False}))
+    read_sdf = Mock(wraps=corner_runner.sta_output_sdf)
+    monkeypatch.setattr(corner_runner, "sta_output_sdf", read_sdf)
+    step: Any = signoff_step(workspace, StepEnum.STA)
+    step.input.def_ = workspace.directory / "gcd.def"
+    step.input.def_.touch()
+    collect = sta.runner.collect_sta_signoff_items
+    items = collect(workspace, step)
+    items[0]["min_liberty_files"] = [str(step.input.def_)]
+    collections = []
+    monkeypatch.setattr(
+        sta.runner, "collect_sta_signoff_items", lambda *_: collections.append(1) or items
+    )
+    monkeypatch.setattr(sta.runner, "get_eda_instance", lambda *_: FakePowerModule())
+    monkeypatch.setattr(sta.runner, "EccSubFlow", FakeSubFlow)
+    monkeypatch.setattr(sta.runner, "save_data", lambda **_: True)
+    monkeypatch.setattr(sta.runner, "run_analysis", lambda **_: None)
+    destinations = []
 
-    def run(_target, jobs, workers, check):
-        calls.append(jobs)
+    def run(spec, handler, jobs, workers, check):
+        assert spec.def_path == str(step.input.def_)
+        assert handler is sta.run_timing_corner
         assert workers == 2
-        assert len(jobs) == 13
-        assert len({job[2]["work_dir"] for job in jobs}) == 13
-        for original, (_, _, job, _) in zip(originals, jobs, strict=True):
-            keys = ("corner", "lib_paths", "min_lib_paths", "spef_path", "sdc_path")
-            assert {key: job[key] for key in keys} == {key: original[key] for key in keys}
-            assert job["sdc_path"].read_text() == f"# corner {job['corner']}\n"
-            assert not original["report_dir"].exists()
-            for key in ("report_dir", "feature_dir"):
-                (job[key] / "result.json").write_text(job["corner"])
+        assert len({job.work_dir for job in jobs}) == len(items) == 13
+        for job, item in zip(jobs, items, strict=True):
+            assert job.liberty_key == tuple(item["liberty_files"] + item["min_liberty_files"])
+            assert job.spef_path == item["spef_file"]
+            assert job.output_sdf is False
+            assert job.sdc_path.is_file()
+            for staged, root in (
+                (job.report_dir, step.report.dir),
+                (job.feature_dir, step.feature.dir),
+            ):
+                target = root / job.corner / "result.json"
+                assert not target.exists()
+                destinations.append((target, job.corner))
+                (staged / "result.json").write_text(job.corner)
         if fail:
             raise RuntimeError("corner failed")
         check()
 
-    monkeypatch.setattr(sta, "run_corner_processes", run)
-    for job in originals[:-1]:
-        proxy.run_timing({}, **job)
-    assert not calls
+    monkeypatch.setattr(sta, "run_corner_pool", run)
     if fail:
         with pytest.raises(RuntimeError, match="corner failed"):
-            proxy.run_timing({}, **originals[-1])
-        assert not (tmp_path / "report").exists()
+            sta.run_parallel_sta(workspace, step, None, 2)
+        assert not any(target.exists() for target, _ in destinations)
     else:
-        proxy.run_timing({}, **originals[-1])
-        for job in originals:
-            assert (job["feature_dir"] / "result.json").read_text() == job["corner"]
-    assert len(calls) == 1
+        assert sta.run_parallel_sta(workspace, step, None, 2)
+        assert all(target.read_text() == corner for target, corner in destinations)
+    assert collections == [1]
+    read_sdf.assert_called_once_with(workspace)
+    assert not list(step.data.dir.glob("ecc-sta-*"))
+
+
+def test_serial_plan_validates_last_item_before_first_execution(timing_workspace, monkeypatch):
+    workspace = timing_workspace
+    step = signoff_step(workspace, StepEnum.STA)
+    items = sta.runner.collect_sta_signoff_items(workspace, step)
+    items[-1]["min_liberty_files"] = [str(workspace.directory / "missing.lib")]
+    monkeypatch.setattr(sta.runner, "EccSubFlow", FakeSubFlow)
+    monkeypatch.setattr(sta, "run_timing_corner", lambda *_: pytest.fail("invalid plan executed"))
+    assert not sta.runner.run_prepared_sta(workspace, step, FakePowerModule(), items)
+
+
+def test_serial_sta_reports_each_corner_around_native_execution(
+    timing_workspace, monkeypatch, capsys
+):
+    workspace = timing_workspace
+    step = signoff_step(workspace, StepEnum.STA)
+    items = sta.runner.collect_sta_signoff_items(workspace, step)[:2]
+    first, second = sta.sta_signoff_item_corners(items)
+    monkeypatch.setattr(sta, "run_timing_corner", lambda _, job: print(f"timing {job.label}"))
+    monkeypatch.setattr(sta.runner, "EccSubFlow", FakeSubFlow)
+    monkeypatch.setattr(sta.runner, "save_data", lambda **_: True)
+    monkeypatch.setattr(sta.runner, "run_analysis", lambda **_: None)
+    ticks = iter([0.0, 1.0, 1.0, 3.0])
+    monkeypatch.setattr(corner_runner, "time", SimpleNamespace(monotonic=ticks.__next__))
+    capsys.readouterr()
+    assert sta.runner.run_prepared_sta(workspace, step, FakePowerModule(), items)
+    assert capsys.readouterr().out.splitlines() == [
+        f"[progress] corners 0/2 completed (active: {first})",
+        f"timing {first}",
+        f"[progress] corners 1/2 completed (latest: {first} 1.0s)",
+        f"[progress] corners 1/2 completed (active: {second})",
+        f"timing {second}",
+        f"[progress] corners 2/2 completed (latest: {second} 2.0s)",
+    ]
 
 
 def test_failed_validation_clears_stale_corner_and_aggregate(tmp_path, monkeypatch):
@@ -399,189 +465,3 @@ def test_sta_isolates_results_from_startup_through_publication(
     assert log.read_text() == "current diagnostics"
     published = [corner, *results]
     assert [p for p in published if p.exists()] == (published if outcome == "success" else [])
-
-
-def _slow_worker(_db, _snapshot, _job, log_path):
-    Path(log_path).write_text("started")
-    time.sleep(30)
-
-
-def _short_worker(_db, _snapshot, _job, log_path):
-    Path(log_path).write_text("started")
-    time.sleep(0.1)
-
-
-def test_serial_sta_reports_each_corner_around_native_execution(monkeypatch, capsys):
-    def run(_module, _context, **job):
-        print(f"timing {job['corner']}")
-
-    ticks = iter([0.0, 1.0, 1.0, 3.0])
-    monkeypatch.setattr(sta, "time", SimpleNamespace(monotonic=ticks.__next__))
-    monkeypatch.setattr(sta, "run_timing_corner", run)
-    execute = sta.serial_timing_runner(object(), 2)
-    execute({}, corner="MAX_125/Cworst")
-    execute({}, corner="MIN_m40/Cbest")
-    assert capsys.readouterr().out.splitlines() == [
-        "[progress] corners 0/2 completed (active: MAX_125/Cworst)",
-        "timing MAX_125/Cworst",
-        "[progress] corners 1/2 completed (latest: MAX_125/Cworst 1.0s)",
-        "[progress] corners 1/2 completed (active: MIN_m40/Cbest)",
-        "timing MIN_m40/Cbest",
-        "[progress] corners 2/2 completed (latest: MIN_m40/Cbest 2.0s)",
-    ]
-
-
-def _logging_worker(release, _snapshot, _job, log_path):
-    with log_path.open("a") as stream:
-        stream.write("loading\npropagating clocks\n  \n")
-    assert release.wait(15)
-
-
-def test_worker_heartbeat_samples_fresh_output_then_elapsed_time(tmp_path, capsys):
-    log = tmp_path / "sta-corner-0.log"
-    log.write_text("old result\n")
-    release = multiprocessing.get_context("spawn").Event()
-    lines = []
-
-    def check():
-        lines.extend(capsys.readouterr().out.splitlines())
-        if any("propagating clocks" in line for line in lines[:-1]):
-            release.set()
-
-    jobs = [(release, None, {"corner": "MAX_125/Cworst"}, log)]
-    corner_runner.run_corner_processes(_logging_worker, jobs, 1, check, heartbeat_interval=0.01)
-    assert log.read_text() == "loading\npropagating clocks\n  \n"
-    assert lines[0] == "[progress] corners 0/1 completed (active: MAX_125/Cworst)"
-    sample = "[progress] corners 0/1 completed (active: MAX_125/Cworst; propagating clocks)"
-    assert lines.count(sample) == 1
-    assert lines[-2].startswith("[progress] corners 0/1 completed (active: MAX_125/Cworst ")
-    assert lines[-1].startswith("[progress] corners 1/1 completed (latest: MAX_125/Cworst ")
-
-
-@pytest.mark.parametrize("headroom, expected", [(0, 1), (2048, 2), (100000, 3)])
-def test_memory_headroom_limits_dispatch(tmp_path, monkeypatch, headroom, expected, capsys):
-    monkeypatch.setattr(corner_runner, "memory_headroom_mb", lambda: headroom)
-    monkeypatch.setattr(corner_runner, "get_process_rss_mb", lambda _: 0)
-    maximum = 0
-
-    def check():
-        nonlocal maximum
-        maximum = max(maximum, len(multiprocessing.active_children()))
-
-    tasks = [(None, None, None, tmp_path / f"{index}.log") for index in range(5)]
-    corner_runner.run_corner_processes(_short_worker, tasks, 3, check)
-    assert maximum == expected
-    assert len(list(tmp_path.glob("*.log"))) == 5
-    assert [line.split()[2] for line in capsys.readouterr().out.splitlines()] == [
-        f"{n}/5" for n in range(6)
-    ]
-
-
-def test_memory_reserves_host_and_cgroup_headroom(tmp_path, monkeypatch):
-    from chipcompiler.engine import memory as memory_probe
-
-    def mapped_path(value):
-        return tmp_path / value.lstrip("/")
-
-    files = {
-        "/proc/meminfo": "MemTotal: 33554432 kB\nMemAvailable: 16777216 kB\n",
-        "/proc/self/cgroup": "0::/test/child\n",
-        "/sys/fs/cgroup/test/memory.max": str(4096 * 1024**2),
-        "/sys/fs/cgroup/test/memory.current": str(2048 * 1024**2),
-    }
-    for name, content in files.items():
-        path = mapped_path(name)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content)
-    monkeypatch.setattr(memory_probe, "Path", mapped_path)
-    assert corner_runner.memory_headroom_mb() == 1024
-    mapped_path("/proc/self/cgroup").write_text("5:memory:/test\n")
-    assert corner_runner.memory_headroom_mb() == 0
-    mapped_path("/proc/meminfo").unlink()
-    assert corner_runner.memory_headroom_mb() == 0
-
-
-def _failed_worker(_db, _snapshot, _job, log_path):
-    if Path(log_path).stem == "0":
-        raise SystemExit(7)
-    time.sleep(30)
-
-
-def test_worker_crash_reaps_remaining_processes(tmp_path, monkeypatch):
-    original_children = {child.pid for child in multiprocessing.active_children()}
-    tasks = [(None, None, None, tmp_path / f"{index}.log") for index in range(4)]
-    with pytest.raises(RuntimeError, match="exited with 7"):
-        corner_runner.run_corner_processes(_failed_worker, tasks, 2, lambda: None)
-    assert {child.pid for child in multiprocessing.active_children()} == original_children
-
-
-def test_runtime_observer_cancellation_is_checked():
-    def cancel():
-        raise RuntimeError("cancelled")
-
-    observer = SimpleNamespace(raise_if_cancelled=cancel)
-    workspace: Any = SimpleNamespace(_runtime_flow_observer=observer)
-    with pytest.raises(RuntimeError, match="cancelled"):
-        corner_runner.check_cancelled(workspace)
-
-
-def test_spawn_cancellation_reaps_all_workers(tmp_path, monkeypatch):
-    original_children = {child.pid for child in multiprocessing.active_children()}
-    # Test cancellation independently of host memory; throttling has its own test.
-    monkeypatch.setattr(corner_runner, "memory_headroom_mb", lambda: 2048)
-    monkeypatch.setattr(corner_runner, "get_process_rss_mb", lambda _: 0)
-    tasks = [(None, None, None, tmp_path / f"{index}.log") for index in range(4)]
-    started = time.monotonic()
-
-    def cancel():
-        if len(list(tmp_path.glob("*.log"))) == 2:
-            raise RuntimeError("cancelled")
-        assert time.monotonic() - started < 20
-
-    with pytest.raises(RuntimeError, match="cancelled"):
-        corner_runner.run_corner_processes(_slow_worker, tasks, 2, cancel)
-    assert len(list(tmp_path.glob("*.log"))) == 2
-    assert {child.pid for child in multiprocessing.active_children()} == original_children
-
-
-def test_memory_counts_simultaneous_descendant_rss_once(tmp_path, monkeypatch):
-    for pid, children in ((1, "2 3"), (2, "3"), (3, "")):
-        path = tmp_path / str(pid) / "task" / str(pid) / "children"
-        path.parent.mkdir(parents=True)
-        path.write_text(children)
-    monkeypatch.setattr(sta, "Path", lambda value: tmp_path / value.removeprefix("/proc/"))
-    monkeypatch.setattr(sta, "get_process_rss_mb", lambda pid: {1: 10, 2: 20, 3: 30}[pid])
-    peak = [0]
-    sta.track_sta_process_memory(1, SimpleNamespace(wait=lambda _: True), peak)
-    assert peak == [60]
-
-
-def test_corner_worker_events_bracket_native_execution(tmp_path, monkeypatch):
-    monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(tmp_path))
-    monkeypatch.setenv("ECC_REPLAY_START_NS", "100")
-    monkeypatch.setenv("ECC_REPLAY_OFFSET_NS", "0")
-    ticks = iter([110, 120, 130, 500])
-    monkeypatch.setattr(time, "monotonic_ns", lambda: next(ticks))
-    monkeypatch.setattr(corner_runner, "arm_parent_death_signal", lambda: None)
-    monkeypatch.setattr(corner_runner, "redirect_stdio_to_file", lambda *_: None)
-
-    def init(*_):
-        assert os.environ["ECC_REPLAY_OFFSET_NS"] == "10"
-
-    def timing(**_):
-        assert os.environ["ECC_REPLAY_OFFSET_NS"] == "30"
-
-    module = SimpleNamespace(
-        init_config=init, load_data=lambda *_: True, run_timing=timing, close=lambda: None
-    )
-    monkeypatch.setattr(corner_runner, "ECCToolsModule", lambda: module)
-    context = {"corner": "slow", "temperature_c": 125, "rc_corner": "worst"}
-    sta._run_corner({}, None, {"work_dir": "", "feature_dir": "", "replay_context": context}, "")
-    events = sorted(
-        (json.loads(p.read_text()) for p in tmp_path.glob("*.json")),
-        key=lambda event: event["elapsed_ns"],
-    )
-    assert [(e["phase"], e["elapsed_ns"], e["metrics"]) for e in events] == [
-        ("corner_started", 20, context),
-        ("corner_completed", 400, context),
-    ]

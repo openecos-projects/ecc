@@ -15,6 +15,7 @@ from chipcompiler.data.workspace.sta_liberty import select_liberty_group
 from chipcompiler.utility.compressed_io import open_text_maybe_gzip
 from chipcompiler.utility.threads import thread_budget
 
+from .liberty_cache import invalidate_liberty_cache
 from .spef_io import find_spef_files, init_spef, supports_gzip_spef
 
 # Steps whose clock network ecc-tools can capture into the geometry snapshot.
@@ -225,6 +226,7 @@ def _run_ista_clock_graph(
         raise ClockTreeCaptureError("installed ecc-tools does not expose sta_clock_graph")
     shutil.rmtree(work_dir, ignore_errors=True)
     work_dir.mkdir(parents=True, exist_ok=True)
+    invalidate_liberty_cache(ecc)
     if ecc.lib_init(lib_paths=liberty_paths) is not True:
         raise ClockTreeCaptureError("filler clock-tree Liberty initialization failed")
     if ecc.sdc_init(str(sdc_path)) is not True:

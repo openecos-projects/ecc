@@ -26,10 +26,14 @@ from test.tools.ecc.power_fakes import (
     POWER_REPORT_TEXT,
     FakePowerModule,
     FakeSubFlow,
-    inline_corner_runner,
     power_workspace,
+    stub_power_pool,
 )
 from test.tools.ecc.sta_requests import signoff_step
+
+
+def _pw_paths(output):
+    return ("update_step_paths", {"output_dir": output / "work", "feature_dir": output / "feature"})
 
 
 def test_power_analysis_uses_its_own_data_directory_and_native_lifecycle(tmp_path, monkeypatch):
@@ -71,6 +75,7 @@ def test_power_analysis_uses_its_own_data_directory_and_native_lifecycle(tmp_pat
             {"output_dir": step.data.dir, "feature_dir": step.feature.dir},
         ),
         ("feature_sammry", step.data.dir / "timing_context.json"),
+        _pw_paths(power_data_dir),
         (
             "init_pw",
             {
@@ -78,10 +83,12 @@ def test_power_analysis_uses_its_own_data_directory_and_native_lifecycle(tmp_pat
                 "lib_paths": [str(liberty)],
                 "sdc_path": workspace.directory / "origin/post_CTS/TYP_25_TYPICAL.tcl",
                 "spef_path": str(spef),
+                "replay_geometry_dir": "",
             },
         ),
         ("run_pw",),
         ("destroy_pw",),
+        ("update_step_paths", {"output_dir": step.data.dir, "feature_dir": step.feature.dir}),
         ("save_data",),
         ("run_analysis",),
     ]
@@ -112,24 +119,32 @@ def test_power_analysis_uses_typical_signoff_item_even_when_configured_later(
     workspace = timing_workspace
     step = signoff_step(workspace, StepEnum.POWER_ANALYSIS)
     assert step.directory is not None
+    step.input.def_ = step.directory / "design.def"
+    step.input.def_.touch()
     module: Any = FakePowerModule()
+    worker = FakePowerModule()
+    stub_power_pool(monkeypatch, worker)
     monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
     monkeypatch.setattr(ecc_runner, "save_data", lambda **_: True)
     monkeypatch.setattr(ecc_runner, "run_analysis", lambda **_: None)
-    monkeypatch.setattr(ecc_runner, "run_power_corner_processes", inline_corner_runner(module))
 
     assert ecc_runner.run_power_analysis(workspace, step, module) is True
 
-    calls = [entry[1] for entry in module.calls if entry[0] == "init_pw"]
+    assert not any(entry[0] == "init_pw" for entry in module.calls)
+    calls = [entry[1] for entry in worker.calls if entry[0] == "init_pw"]
     assert len(calls) == 13
     config = json.loads(workspace.config["sta"].read_text())
     typical = next(item for item in config["liberty"] if item["corner"] == "TYP")
-    assert calls[0] == {
-        "output_dir": step.directory / "data/pw",
-        "lib_paths": typical["path"],
-        "spef_path": str(workspace.directory / "rcx_ecc/output/gcd_TYPICAL_25C.spef"),
-        "sdc_path": workspace.directory / "origin/post_CTS/TYP_25_TYPICAL.tcl",
-    }
+    nominal = [args for args in calls if args["output_dir"] == step.directory / "data/pw"]
+    assert nominal == [
+        {
+            "output_dir": step.directory / "data/pw",
+            "lib_paths": typical["path"],
+            "replay_geometry_dir": "",
+            "spef_path": str(workspace.directory / "rcx_ecc/output/gcd_TYPICAL_25C.spef"),
+            "sdc_path": workspace.directory / "origin/post_CTS/TYP_25_TYPICAL.tcl",
+        }
+    ]
     report = step.directory / "report"
     feature = step.directory / "feature"
     assert (report / "power_analysis.rpt").read_text() == POWER_REPORT_TEXT
@@ -178,6 +193,7 @@ def test_power_analysis_requires_native_power_report(tmp_path, monkeypatch):
             {"output_dir": step.data.dir, "feature_dir": step.feature.dir},
         ),
         ("feature_sammry", step.data.dir / "timing_context.json"),
+        _pw_paths(power_data_dir),
         (
             "init_pw",
             {
@@ -185,10 +201,12 @@ def test_power_analysis_requires_native_power_report(tmp_path, monkeypatch):
                 "lib_paths": [str(liberty)],
                 "sdc_path": workspace.directory / "origin/post_CTS/TYP_25_TYPICAL.tcl",
                 "spef_path": str(spef),
+                "replay_geometry_dir": "",
             },
         ),
         ("run_pw",),
         ("destroy_pw",),
+        ("update_step_paths", {"output_dir": step.data.dir, "feature_dir": step.feature.dir}),
     ]
 
 

@@ -1,30 +1,25 @@
-"""Full-corner STA with isolated native processes.
+"""Prepare one validated STA plan for serial or isolated execution."""
 
-Parallel STA applies to every workspace's `sta` step. The generated STA
-configuration supplies the upper bound; memory headroom limits dispatch.
-"""
-
-import time
-from contextlib import suppress
+import os
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from chipcompiler.data import is_sta_step
-from chipcompiler.engine.memory import get_process_rss_mb
-from chipcompiler.tools.ecc import runner
-from chipcompiler.tools.ecc.corner_runner import (
-    check_cancelled,
-    corner_workers,
-    emit_corner_progress,
-    isolated_corner_module,
-    run_corner_processes,
-)
+from chipcompiler.data import EccStep, StepEnum, Workspace, is_sta_step
+from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
+from chipcompiler.tools.ecc import corner_runner, runner
+from chipcompiler.tools.ecc.corner_runner import check_cancelled, corner_workers, run_corner_pool
+from chipcompiler.tools.ecc.design_input import require_design_input
+from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.sta_artifacts import (
     copy_sta_artifact,
     record_sta_published_corners,
     run_sta_attempt,
     sta_signoff_item_corners,
 )
+from chipcompiler.tools.ecc.sta_qor import sta_artifact_directory
+from chipcompiler.tools.ecc.timing_constraints import step_tcl_path
+from chipcompiler.utility import json_read
 from chipcompiler.utility.path import MissingPathError, require_path
 
 
@@ -34,104 +29,171 @@ def sta_workers(workspace, step) -> int:
     return corner_workers(workspace)
 
 
-def run_timing_corner(module, context, **job):
-    from chipcompiler.replay.capture import anchor_native_capture
-    from chipcompiler.replay.events import analysis_event
-
-    analysis_event("corner_started", "run sta", context)
-    anchor_native_capture()
-    module.run_timing(**job)
-    analysis_event("corner_completed", "run sta", context)
-
-
-def serial_timing_runner(module, total: int):
-    completed = 0
-
-    def execute(context, **job):
-        nonlocal completed
-        label = job["corner"]
-        emit_corner_progress(completed, total, active=[label])
-        started = time.monotonic()
-        run_timing_corner(module, context, **job)
-        completed += 1
-        emit_corner_progress(completed, total, latest=label, elapsed_s=time.monotonic() - started)
-
-    return execute
-
-
-def _run_corner(db_config, snapshot, job, log_path):
-    with isolated_corner_module(
-        db_config, snapshot, job["work_dir"], job["feature_dir"], log_path
-    ) as module:
-        context = job.pop("replay_context")
-        run_timing_corner(module, context, **job)
-
-
-def get_sta_process_rss_mb(pid):
-    pending = [pid]
-    seen = set()
-    rss = 0.0
-    while pending:
-        current = pending.pop()
-        if current in seen:
-            continue
-        seen.add(current)
-        rss += get_process_rss_mb(current)
-        for path in Path(f"/proc/{current}/task").glob("*/children"):
-            with suppress(OSError, ValueError):
-                pending.extend(int(value) for value in path.read_text().split())
-    return rss
-
-
 def track_sta_process_memory(pid, stop_event, peak_memory):
     while True:
-        peak_memory[0] = max(peak_memory[0], get_sta_process_rss_mb(pid))
+        peak_memory[0] = max(peak_memory[0], corner_runner.get_process_tree_rss_mb(pid))
         if stop_event.wait(0.1):
             return
 
 
-class _ParallelTiming:
-    def __init__(self, module, workspace, step, workers, count, root):
-        self.module = module
-        self.workspace = workspace
-        self.step = step
-        self.workers = workers
-        self.count = count
-        self.root = root
-        self.jobs = []
+@dataclass(frozen=True)
+class StaCornerJob:
+    work_dir: Path
+    report_dir: Path
+    feature_dir: Path
+    log_path: Path
+    config: str
+    lib_paths: tuple[str, ...]
+    min_lib_paths: tuple[str, ...]
+    sdc_path: Path
+    spef_path: str
+    max_paths: int
+    corner: str
+    rc: str
+    temperature: int | float | str
+    output_sdf: bool = True
 
-    def run_timing(self, replay_context, **job):
-        # The last call is the barrier: run_sta cannot mark success early.
-        self.jobs.append({**job, "replay_context": replay_context})
-        if len(self.jobs) != self.count:
-            return
-        snapshot = self.root / "snapshot"
-        self.module.save_data(snapshot)
-        if not self.module.is_db_data_exists(snapshot):
-            raise RuntimeError("STA database snapshot is incomplete")
-        tasks = []
-        for index, original in enumerate(self.jobs):
-            root = self.root / str(index)
-            job = dict(
-                original,
+    @property
+    def liberty_key(self) -> tuple[str, ...]:
+        return self.lib_paths + self.min_lib_paths
+
+    @property
+    def label(self) -> str:
+        return self.corner
+
+
+def prepare_sta_jobs(
+    workspace: Workspace, step: EccStep, module: ECCToolsModule, items: list[dict]
+) -> list[StaCornerJob]:
+    if not items:
+        workspace.logger.error("No signoff STA items found")
+        return []
+    config = corner_runner.workspace_sta_config_path(workspace)
+    if config is None:
+        workspace.logger.error("workspace STA config path is not configured")
+        return []
+    if not workspace.pdk.sdc or not os.path.exists(workspace.pdk.sdc):
+        workspace.logger.error("STA SDC does not exist: %s", workspace.pdk.sdc)
+        return []
+
+    output_sdf = corner_runner.sta_output_sdf(workspace)
+    # Use the current iDB's instantiated PAD cells, not loaded IO libraries or stale features.
+    if not module.feature_sammry(json_path=step.feature.db or ""):
+        raise RuntimeError("Cannot export current iDB IO-cell count for signoff SDC")
+    has_io_cells = json_read(step.feature.db or "")["Instances"]["iopads"]["num"] > 0
+    generate_timing_scripts(workspace, has_io_cells=has_io_cells)
+
+    work_dir = require_path((step.data.steps or {}).get(StepEnum.STA.value), "STA work directory")
+    jobs = []
+    destinations = set()
+    scenarios = set()
+    for index, item in enumerate(items):
+        corner, temp, rc = item["corner"], item["temperature"], item["rcx_corner"]
+        spef = item["spef_file"]
+        libs = item["liberty_files"]
+        min_libs = item.get("min_liberty_files", [])
+        if not os.path.exists(spef):
+            workspace.logger.error(
+                "STA SPEF does not exist for %s/%s at %sC: %s", corner, rc, temp, spef
+            )
+            return []
+        missing = [path for path in [*libs, *min_libs] if not os.path.exists(path)]
+        if not libs or missing:
+            workspace.logger.error(
+                "STA liberty does not exist for %s: %s; missing: %s", corner, libs, missing
+            )
+            return []
+        report = sta_artifact_directory(step.report.dir, corner, temp, rc)
+        feature = sta_artifact_directory(step.feature.dir, corner, temp, rc)
+        if report is None or feature is None:
+            workspace.logger.error(
+                "STA report or feature directory is not configured for %s/%s", corner, rc
+            )
+            return []
+        if report in destinations or (corner, rc) in scenarios:
+            workspace.logger.error("Duplicate STA corner: %s/%s", corner, rc)
+            return []
+        destinations.add(report)
+        scenarios.add((corner, rc))
+        sdc = step_tcl_path(workspace, step, corner=corner, rc=rc)
+        assert sdc is not None  # The source constraint was validated above.
+        jobs.append(
+            StaCornerJob(
+                work_dir=work_dir,
+                report_dir=report,
+                feature_dir=feature,
+                log_path=Path(step.log.dir or work_dir) / f"sta-corner-{index}.log",
+                config=config,
+                lib_paths=tuple(libs),
+                min_lib_paths=tuple(min_libs),
+                sdc_path=sdc,
+                spef_path=spef,
+                max_paths=workspace.parameters.data.get("sta_max_paths", 1000),
+                corner=f"{report.parent.name}/{report.name}",
+                rc=rc,
+                temperature=temp,
+                output_sdf=output_sdf,
+            )
+        )
+    return jobs
+
+
+def run_timing_corner(module: ECCToolsModule, job: StaCornerJob) -> None:
+    from chipcompiler.replay.capture import anchor_native_capture
+    from chipcompiler.replay.events import analysis_event
+
+    context = {"corner": job.corner, "rc_corner": job.rc, "temperature_c": job.temperature}
+    analysis_event("corner_started", "run sta", context)
+    anchor_native_capture()
+    module.run_timing(
+        config=job.config,
+        work_dir=job.work_dir,
+        report_dir=job.report_dir,
+        feature_dir=job.feature_dir,
+        lib_paths=list(job.lib_paths),
+        min_lib_paths=list(job.min_lib_paths),
+        sdc_path=job.sdc_path,
+        spef_path=job.spef_path,
+        output_modes=("report", "structured"),
+        output_sdf=job.output_sdf,
+        max_paths=job.max_paths,
+        corner=job.corner,
+    )
+    analysis_event("corner_completed", "run sta", context)
+
+
+def run_staged_sta(workspace, step, jobs: list[StaCornerJob], workers: int) -> None:
+    data_dir = require_path(step.data.dir, "STA data directory")
+    data_dir.mkdir(parents=True, exist_ok=True)
+    require_path(step.log.dir, "STA log directory").mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix="ecc-sta-", dir=data_dir) as directory:
+        staged = []
+        for index, job in enumerate(jobs):
+            root = Path(directory) / str(index)
+            task = replace(
+                job,
                 work_dir=root / "work",
                 report_dir=root / "report",
                 feature_dir=root / "feature",
             )
-            for key in ("work_dir", "report_dir", "feature_dir"):
-                job[key].mkdir(parents=True)
-            log_path = (
-                require_path(self.step.log.dir, "STA log directory") / f"sta-corner-{index}.log"
-            )
-            tasks.append((self.workspace.config.get("db", ""), snapshot, job, log_path))
-        run_corner_processes(
-            _run_corner, tasks, self.workers, lambda: check_cancelled(self.workspace)
+            for path in (task.work_dir, task.report_dir, task.feature_dir):
+                path.mkdir(parents=True)
+            staged.append(task)
+        run_corner_pool(
+            require_design_input(workspace, step),
+            run_timing_corner,
+            staged,
+            workers,
+            lambda: check_cancelled(workspace),
         )
-        for original, (_, _, job, _) in zip(self.jobs, tasks, strict=True):
-            for key in ("report_dir", "feature_dir"):
-                for artifact in job[key].iterdir():
+        for job, task in zip(jobs, staged, strict=True):
+            for source, destination in (
+                (task.report_dir, job.report_dir),
+                (task.feature_dir, job.feature_dir),
+            ):
+                for artifact in source.iterdir():
                     if artifact.is_file():
-                        copy_sta_artifact(artifact, Path(original[key]))
+                        copy_sta_artifact(artifact, destination)
 
 
 def run_parallel_sta(workspace, step, ecc_module, workers):
@@ -144,13 +206,7 @@ def run_parallel_sta(workspace, step, ecc_module, workers):
         if module is None:
             return False
         try:
-            data_dir = require_path(step.data.dir, "STA data directory")
-            data_dir.mkdir(parents=True, exist_ok=True)
-            with TemporaryDirectory(prefix="ecc-sta-", dir=data_dir) as directory:
-                proxy = _ParallelTiming(
-                    module, workspace, step, workers, len(items), Path(directory)
-                )
-                return runner.run_prepared_sta(workspace, step, module, proxy.run_timing)
+            return runner.run_prepared_sta(workspace, step, module, items, workers)
         except MissingPathError:
             return False
 

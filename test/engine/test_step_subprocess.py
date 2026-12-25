@@ -142,11 +142,12 @@ def test_step_worker_runs_in_workspace_directory(monkeypatch, tmp_path):
     assert options["cwd"] == str(workspace.directory)
 
 
-def test_sta_step_memory_includes_corner_workers(monkeypatch, tmp_path):
+@pytest.mark.parametrize("name", ["sta", "power_analysis", "harden"])
+def test_step_memory_includes_corner_workers(monkeypatch, tmp_path, name):
     from chipcompiler.data import EccOutput
-    from chipcompiler.tools.ecc import sta_parallel
+    from chipcompiler.tools.ecc import corner_runner
 
-    step = fakes.workspace_step(tmp_path, name="sta")
+    step = fakes.workspace_step(tmp_path, name=name)
     step.output = EccOutput()
     result_path = Path(step.log.file).parent / step_subprocess._RESULT_NAME
     monkeypatch.setattr(
@@ -155,7 +156,7 @@ def test_sta_step_memory_includes_corner_workers(monkeypatch, tmp_path):
         fakes.spawn_with_result(result_path, {"done": True, "ok": True, "events": []}),
     )
     readings = iter([30, 60])
-    monkeypatch.setattr(sta_parallel, "get_sta_process_rss_mb", lambda _pid: next(readings))
+    monkeypatch.setattr(corner_runner, "get_process_tree_rss_mb", lambda _pid: next(readings))
     result = step_subprocess.execute_step_subprocess(fakes.workspace(tmp_path), step)
     assert result.error is None
     assert result.peak_memory_mb == 30

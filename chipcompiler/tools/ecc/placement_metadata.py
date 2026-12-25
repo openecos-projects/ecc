@@ -4,6 +4,8 @@ import logging
 
 from chipcompiler.utility.path import path_text
 
+from .liberty_cache import invalidate_liberty_cache
+
 
 def prepare_placement_metadata(module, inputs):
     """Prepare an ideal-clock placement graph without running native STA or RCX."""
@@ -23,6 +25,7 @@ def prepare_placement_metadata(module, inputs):
         summary["placement_metadata_supported"] = False
         summary["parasitics_initialization"] = "python_placement_rc_pending"
         return summary
+    invalidate_liberty_cache(native)
     if native.lib_init(lib_paths=libs) is not True or native.sdc_init(sdc) is not True:
         raise RuntimeError("placement timing metadata input initialization failed")
     config = module._place_timing_config(

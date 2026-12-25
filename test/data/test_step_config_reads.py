@@ -39,6 +39,7 @@ def test_a_parameter_invalidates_from_the_first_step_reading_its_field():
         "route.top_layer",
         "sta.liberty",
         "sta.max_parallel_corners",
+        "sta.output_sdf",
         "timing_opt.vt_suffixes",
         "timing_opt.setup_global_routing_rc",
         "timing_opt.hold_margin",
@@ -58,6 +59,8 @@ def test_a_parameter_invalidates_from_the_first_step_reading_its_field():
         "sta.liberty": "placement",
         # Timing-driven placement hands the whole STA config to its timer.
         "sta.max_parallel_corners": "placement",
+        # Supplemental post-synthesis STA uses the new setting on its next run.
+        "sta.output_sdf": "placement",
         # Preplace and timing optimization both read Sizer's VT suffixes.
         "timing_opt.vt_suffixes": "preplace",
         # Setup and hold repair settings are read by timing optimization only.

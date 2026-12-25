@@ -28,12 +28,13 @@ from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
 from chipcompiler.engine.flow.runner import EngineFlow
 from chipcompiler.tools.ecc import runner as ecc_runner
+from chipcompiler.tools.ecc import sta_parallel
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.checklist import EccRcxChecklist
 from chipcompiler.tools.ecc.metrics import build_metrics_cts
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
-from test.tools.ecc.sta_requests import sta_step_with_request
+from test.tools.ecc.sta_requests import sta_config, sta_step_with_request
 
 
 class FakeEccModule:
@@ -903,8 +904,9 @@ def test_run_cts_saves_zero_clock_no_op_without_timing_facts(cts_workspace, monk
     analysis.assert_called_once()
 
 
+@pytest.mark.parametrize("output_sdf", [True, False])
 def test_run_sta_without_spef_reads_netlist_and_writes_to_step_report_and_feature(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, output_sdf
 ):
     netlist = tmp_path / "output" / "gcd.v"
     techlef = tmp_path / "pdk" / "tech.lef"
@@ -927,6 +929,9 @@ def test_run_sta_without_spef_reads_netlist_and_writes_to_step_report_and_featur
         },
         logger=logger,
     )
+    config = workspace.config["sta"]
+    config.parent.mkdir()
+    config.write_text(json.dumps(sta_config(output_sdf=output_sdf)))
     workspace.parameters.data.update(SdcInputs.from_file(sdc).parameters())
     generate_timing_scripts(workspace)
     step = EccStep(
@@ -965,7 +970,7 @@ def test_run_sta_without_spef_reads_netlist_and_writes_to_step_report_and_featur
                 "feature_dir": step.feature.dir / "post_synthesis",
                 "lib_paths": [liberty],
                 "sdc_path": workspace.directory / "origin/pre_CTS/TYP_25_TYPICAL.tcl",
-                "output_sdf": True,
+                "output_sdf": output_sdf,
                 "max_paths": 1000,
                 "corner": "post_synthesis",
             },
@@ -973,6 +978,28 @@ def test_run_sta_without_spef_reads_netlist_and_writes_to_step_report_and_featur
     ]
     assert (step.data.dir / "sta").is_dir()
     assert logger.warnings == []
+
+
+@pytest.mark.parametrize("invalid_config", ['{"output_sdf": 1}', '{"output_sdf":'])
+def test_invalid_sta_config_keeps_synthesis_result(timing_workspace, invalid_config):
+    workspace = timing_workspace
+    workspace.logger = FakeLogger()
+    workspace.pdk.sdc = workspace.directory / "custom.sdc"
+    workspace.pdk.sdc.write_text("create_clock -period 10 [get_ports clk]\n")
+    workspace.config["sta"].write_text(invalid_config)
+    step = build_step(workspace, StepEnum.SYNTHESIS.value, input_def=None, input_verilog=None)
+    build_step_space(step)
+    assert step.output.verilog is not None
+    netlist = "module gcd; endmodule\n"
+    step.output.verilog.write_text(netlist)
+    module = Mock(spec=ECCToolsModule)
+
+    assert ecc_runner.run_sta_without_spef(workspace, step, module) is False
+    module.run_timing.assert_not_called()
+    assert step.output.verilog.read_text() == netlist
+    [(warning, (error,))] = workspace.logger.warnings
+    assert warning == "Post-synthesis STA failed; synthesis result is kept: %s"
+    assert isinstance(error, ValueError)
 
 
 def test_run_sta_without_spef_warns_when_sdc_is_missing(tmp_path):
@@ -1145,10 +1172,11 @@ def test_run_rcx_fails_when_spef_writer_dir_is_missing(tmp_path, monkeypatch):
     } in sub_flow.updates
 
 
+@pytest.mark.parametrize("output_sdf", [True, False])
 @pytest.mark.parametrize("generated_sdc", [False, True])
 @pytest.mark.parametrize("io_cell_count", [0, 1])
 def test_run_sta_uses_matched_report_and_feature_corner_directories(
-    tmp_path, monkeypatch, generated_sdc, io_cell_count
+    tmp_path, monkeypatch, generated_sdc, io_cell_count, output_sdf
 ):
     config_dir = tmp_path / "config"
     config_dir.mkdir()
@@ -1181,6 +1209,7 @@ def test_run_sta_uses_matched_report_and_feature_corner_directories(
                     },
                     {"corner": "MIN", "temperature": -40, "path": [str(min_lib)]},
                 ],
+                "output_sdf": output_sdf,
                 "signoff": [{"MAX": ["RCworst"], "MIN": ["Cbest"]}],
             }
         ),
@@ -1253,7 +1282,7 @@ def test_run_sta_uses_matched_report_and_feature_corner_directories(
             / ("MAX_125_RCworst.tcl" if generated_sdc else "gcd.sdc.ecc.tcl"),
             "spef_path": str(spef_root / "gcd_RCworst_125C.spef"),
             "output_modes": ("report", "structured"),
-            "output_sdf": True,
+            "output_sdf": output_sdf,
             "max_paths": 500,
             "corner": "MAX_125/RCworst",
         },
@@ -1269,7 +1298,7 @@ def test_run_sta_uses_matched_report_and_feature_corner_directories(
             / ("MIN_m40_Cbest.tcl" if generated_sdc else "gcd.sdc.ecc.tcl"),
             "spef_path": str(spef_root / "gcd_Cbest_m40C.spef"),
             "output_modes": ("report", "structured"),
-            "output_sdf": True,
+            "output_sdf": output_sdf,
             "max_paths": 500,
             "corner": "MIN_m40/Cbest",
         },
@@ -1321,6 +1350,7 @@ def test_sta_scenario_facts_follow_completed_corners_and_survive_flow_save(tmp_p
     db.write_text(json.dumps({"Instances": {"iopads": {"num": 0}}}))
     step = EccStep(
         name="sta",
+        data=EccData(steps={StepEnum.STA.value: root / "work"}),
         report=EccReport(dir=root / "report"),
         feature=EccFeature(dir=root / "feature", db=db, step=feature),
     )
@@ -1333,21 +1363,21 @@ def test_sta_scenario_facts_follow_completed_corners_and_survive_flow_save(tmp_p
         for corner, temp, rc in [("MAX", 125, "RCworst"), ("MIN", -40, "Cbest")]
     ]
     monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
-    monkeypatch.setattr(ecc_runner, "collect_sta_signoff_items", lambda *_: items)
-    monkeypatch.setattr(ecc_runner, "_workspace_sta_config_path", lambda _: "sta.json")
-    monkeypatch.setattr(ecc_runner, "generate_timing_scripts", Mock())
-    monkeypatch.setattr(ecc_runner, "step_tcl_path", lambda *args, corner, rc: paths[corner])
+    workspace.config["sta"] = root / "sta.json"
+    workspace.config["sta"].write_text(json.dumps(sta_config()))
+    monkeypatch.setattr(sta_parallel, "generate_timing_scripts", Mock())
+    monkeypatch.setattr(sta_parallel, "step_tcl_path", lambda *args, corner, rc: paths[corner])
     monkeypatch.setattr(ecc_runner, "save_data", lambda **kwargs: True)
     monkeypatch.setattr(ecc_runner, "run_analysis", lambda **kwargs: None)
     flow = EngineFlow(workspace)
     timing = {"availability": "available"}
 
     def check_run(expected):
-        execute = Mock()
-        assert ecc_runner.run_prepared_sta(workspace, step, Mock(), execute)
-        assert {c.kwargs["corner"]: c.kwargs["sdc_path"] for c in execute.call_args_list} == {
-            corner: root / path for corner, path in expected.items()
-        }
+        module = Mock()
+        assert ecc_runner.run_prepared_sta(workspace, step, module, items)
+        assert {
+            c.kwargs["corner"]: c.kwargs["sdc_path"] for c in module.run_timing.call_args_list
+        } == {corner: root / path for corner, path in expected.items()}
         assert json.loads(feature.read_text())["constraints"]["scenarios"] == expected
         assert flow.save_step_flow_facts(step, StateEnum.Success, 1, 2, timing)
         assert json.loads(feature.read_text())["constraints"] == {
@@ -1373,7 +1403,8 @@ def test_run_sta_does_not_reuse_io_count_after_failed_export(tmp_path, monkeypat
     monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
     monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **kwargs: module)
     monkeypatch.setattr(ecc_runner, "collect_sta_signoff_items", lambda *_: [{}])
-    monkeypatch.setattr(ecc_runner, "_workspace_sta_config_path", lambda _: "sta.json")
+    workspace.config["sta"] = tmp_path / "sta.json"
+    workspace.config["sta"].write_text("{}")
 
     with pytest.raises(RuntimeError, match="Cannot export current iDB IO-cell count"):
         ecc_runner.run_sta(workspace, step)
