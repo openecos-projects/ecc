@@ -178,6 +178,7 @@ def _corner_job(
     for directory in (work_dir, feature_dir, log_path.parent):
         directory.mkdir(parents=True, exist_ok=True)
     job = {
+        "corner_label": _corner_label(item),
         "supervision": Corner("power", str(corner), str(rc), str(item["temperature"])),
         "work_dir": work_dir,
         "feature_dir": feature_dir,

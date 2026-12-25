@@ -12,6 +12,8 @@ from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.data.workspace.sta_liberty import select_liberty_group
 from chipcompiler.utility import json_read
 
+from .liberty import hold_libraries
+
 
 def _placement_wire_rc(workspace: Workspace) -> tuple[str, float, float] | None:
     return placement_wire_rc(_hold_stage_config(workspace))
@@ -77,8 +79,6 @@ def min_corner_libs(workspace: Workspace) -> list[Path]:
     if liberty is None:
         raise ValueError(f"No STA Liberty group for Sizer hold corner {scenario or 'MIN'}")
 
-    # OpenSTA remaps scene cells as libraries are read. Load explicit early
-    # models last so they override the base models in Sizer's min scene.
-    paths = [Path(path) for path in [*liberty["path"], *liberty.get("min_path", [])]]
+    paths = hold_libraries(workspace.pdk, liberty)
     require_installed_liberty(paths)
     return paths

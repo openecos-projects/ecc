@@ -359,7 +359,7 @@ def _robustness_note(analysis, inputs):
         value = _feature_value(analysis, "robustness", feature)
         if value is not None:
             if (
-                feature == "F_EMIR_IR_DROP_PCT"
+                feature.startswith("F_EMIR_")
                 and inputs
                 and inputs.emir
                 and inputs.emir.advisory_only

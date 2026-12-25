@@ -510,16 +510,10 @@ def _read_lec_status(
     if normalized != "proven":
         return "corrupt", f"unknown post_route_lec status={normalized!r}"
 
-    # When full netlist identity hashes are recorded, verify freshness if the
-    # referenced netlists reside on disk under the current workspace.
-    if data.get("golden_sha256") and data.get("gate_sha256"):
-        checked = lec_result_status(result_path)
-        if checked == "proven":
-            return "proven", None
-        golden_path = Path(str(data.get("golden_verilog") or ""))
-        gate_path = Path(str(data.get("gate_verilog") or ""))
-        if golden_path.is_file() and gate_path.is_file():
-            return "stale", "post_route_lec proof is stale; golden or gate netlist changed"
+    if not data.get("golden_sha256") or not data.get("gate_sha256"):
+        return "corrupt", "post_route_lec result missing netlist identities"
+    if lec_result_status(result_path, base_dir=workspace_root) != "proven":
+        return "stale", "post_route_lec proof is stale because a netlist is missing or changed"
     return "proven", None
 
 

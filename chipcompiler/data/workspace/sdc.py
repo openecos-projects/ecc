@@ -266,17 +266,21 @@ def _clock_limits(
     clocks: tuple[PrimaryClock, ...], inputs: SdcInputs, *, has_io_cells: bool | None
 ) -> list[str]:
     lines = ["set timing_clock_periods {}"]
+    # Explicit create_clock commands run as a group before interface clocks.
+    virtual = [] if inputs.has_primary_clocks else lines
     for clock in clocks:
         period = clock.period
         lines.append(f"lappend timing_clock_periods {_tcl_word(clock.name)} {period}")
         if has_io_cells is False and clock.source_kind != "pin":
-            lines.extend(
+            virtual.extend(
                 [
                     f"if {{[llength [get_ports -quiet {_tcl_word(clock.target)}]]}} {{",
                     f"    lappend timing_clock_periods {_tcl_word('V' + clock.name)} {period}",
                     "}",
                 ]
             )
+    if inputs.has_primary_clocks:
+        lines.extend(virtual)
     for name, period in inputs.generated_clocks(clocks):
         lines.append(f"lappend timing_clock_periods {_tcl_word(name)} {period}")
     loop = [

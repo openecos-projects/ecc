@@ -52,6 +52,7 @@ def sta_measurements(workspace: Workspace, step: EccStep) -> dict | None:
         step=step,
         timing_artifacts=timing_artifacts,
         expected_paths=timing_paths,
+        summaries=summaries,
     ):
         return None
     setup_wns = None

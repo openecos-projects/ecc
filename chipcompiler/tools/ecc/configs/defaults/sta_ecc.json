@@ -1,5 +1,6 @@
 {
     "max_parallel_corners": 5,
+    "-input_pins": 1,
     "liberty": [],
     "signoff": []
 }

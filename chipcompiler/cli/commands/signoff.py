@@ -89,7 +89,10 @@ def check_cmd(
         profile=profile,
         resolve_lineage=resolve_lineage,
     )
-    _finish("check", command_input, signoff_check.check)
+    from chipcompiler.project.records.journal import read_without_recovery
+
+    with read_without_recovery():
+        _finish("check", command_input, signoff_check.check)
 
 
 @signoff_app.command("export", help="Export the signoff package as a tar.gz archive")

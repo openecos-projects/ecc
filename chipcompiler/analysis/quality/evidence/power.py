@@ -56,6 +56,8 @@ def _emir(ws: Workspace) -> dict:
         "synthetic": flag(data.get("technology_is_synthetic")),
         "exploratory": flag(data.get("exploratory")),
         "emViolations": reported,
+        "vddWorstDropRatio": amount(data.get("emir_vdd_worst_drop_ratio")),
+        "vssWorstBounceRatio": amount(data.get("emir_vss_worst_bounce_ratio")),
         "irDropRatio": amount(data.get("emir_ir_drop_ratio")),
         "emCoveragePercent": percent(em.get("coverage_percent")),
         "supplyCoveragePercent": percent(supply.get("coverage_percent")),

@@ -425,25 +425,24 @@ def _physical_features(bundle: FeatureBundle, inputs: QorInputs) -> None:
             (inputs.emir.em_source_path if inputs.emir else None,),
         ),
     ):
-        state = "UNKNOWN" if value is None else "PASS"
-        if feature_id == "F_STA_HOLD_HEADROOM" and value is not None:
+        advisory = feature_id.startswith("F_EMIR_") and inputs.emir and inputs.emir.advisory_only
+        if value is None:
+            state = "UNKNOWN"
+        elif feature_id == "F_STA_HOLD_HEADROOM":
             state = _slack_state(value, inputs.calibration.hold_guardband_ns)
-        elif (
-            (
-                feature_id
-                in (
-                    "F_EMIR_EM_VIOLATIONS",
-                    "F_RT_DR_VIOLATIONS",
-                    "F_RT_LA_OVERFLOW",
-                    "F_STA_DRV_PENALTY",
-                )
-                and value
-            )
-            or feature_id == "F_EMIR_IR_DROP_PCT"
-            and value is not None
-            and (value > 0.05 or (inputs.emir and inputs.emir.advisory_only))
-        ):
+        elif advisory:
             state = "WATCH"
+        elif feature_id in (
+            "F_EMIR_EM_VIOLATIONS",
+            "F_RT_DR_VIOLATIONS",
+            "F_RT_LA_OVERFLOW",
+            "F_STA_DRV_PENALTY",
+        ):
+            state = "WATCH" if value else "PASS"
+        elif feature_id.startswith("F_EMIR_") and value > 0.05:
+            state = "WATCH"
+        else:
+            state = "PASS"
         _record(
             bundle.features,
             inputs,
@@ -451,7 +450,7 @@ def _physical_features(bundle: FeatureBundle, inputs: QorInputs) -> None:
             value,
             state,
             interpretation="Advisory EMIR only. IR excluded from robustness scoring."
-            if feature_id == "F_EMIR_IR_DROP_PCT" and inputs.emir and inputs.emir.advisory_only
+            if advisory
             else "",
             source_paths=paths if value is not None else (),
         )

@@ -12,6 +12,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -136,9 +137,11 @@ def run_corner_processes(
 ) -> None:
     """Run `target(*job)` per job in spawned processes; the last job item is its log path."""
     context = multiprocessing.get_context("spawn")
-    active = []
-    pending = iter(enumerate(jobs))
-    exhausted = False
+    active = {}
+    pending = deque(enumerate(jobs))
+    completed = completed_offset
+    total = completed + len(jobs) if total_corners is None else total_corners
+    last_progress = None
     estimated_memory = max(1024, get_process_rss_mb(os.getpid()) * 2)
     results = TemporaryDirectory(prefix="ecc-corners-")
     try:
@@ -157,25 +160,38 @@ def run_corner_processes(
                     )
                     if memory_headroom_mb() < estimated_memory + pending_memory:
                         break
-                item = next(pending, None)
-                if item is None:
-                    exhausted = True
-                    break
-                index, args = item
-                active.append(start_corner(context, target, args, index, Path(results.name)))
-            for process, invocation in active[:]:
+                index, args = pending.popleft()
+                log_path = Path(args[-1])
+                job = args[-2] if len(args) > 1 and isinstance(args[-2], dict) else {}
+                label = job.get("corner") or job.get("corner_label") or log_path.stem
+                log_path.unlink(missing_ok=True)
+                process, invocation = start_corner(context, target, args, index, Path(results.name))
+                active[process] = (invocation, _ActiveCorner(log_path, label))
+            if last_progress is None:
+                emit_corner_progress(completed, total, active=[c.label for _, c in active.values()])
+                last_progress = time.monotonic()
+            for process in list(active):
                 if process.exitcode is None:
                     continue
                 process.join()
-                active.remove((process, invocation))
+                invocation, corner = active.pop(process)
                 finish_corner(process, invocation)
+                completed += 1
+                last_progress = time.monotonic()
+                emit_corner_progress(
+                    completed,
+                    total,
+                    latest=corner.label,
+                    elapsed_s=last_progress - corner.started_at,
+                    active=[c.label for _, c in active.values()],
+                )
             if active:
                 now = time.monotonic()
                 if now - last_progress >= heartbeat_interval:
-                    _heartbeat(completed, total, list(active.values()), now)
+                    _heartbeat(completed, total, [c for _, c in active.values()], now)
                     last_progress = now
                 time.sleep(0.05)
         check()
     finally:
-        cancel_corners(active)
+        cancel_corners([(proc, inv) for proc, (inv, _) in active.items()])
         results.cleanup()

@@ -8,7 +8,7 @@ from chipcompiler.data.checklist import CHECKLIST_FILENAME
 from chipcompiler.utility.path import optional_path
 
 if TYPE_CHECKING:
-    from chipcompiler.data import WorkspaceStep
+    from chipcompiler.data.workspace.models import WorkspaceStep
 
 
 def validated_step_subdir(subdir: Path | str | None, step_root: Path | None) -> Path | None:

@@ -13,6 +13,7 @@ from chipcompiler.data.workspace.config_manifest import (
     refresh_relocated_derived_configs,
     unmodified_derived_configs,
 )
+from chipcompiler.data.workspace.provenance import bounded_origin
 from chipcompiler.engine.snapshot.store import (
     SNAPSHOT_FILENAME,
     STALE_SNAPSHOT_FILENAME,
@@ -38,7 +39,6 @@ from chipcompiler.engine.workspace.paths import (
 )
 from chipcompiler.engine.workspace.provenance import (
     UPSTREAM_PROVENANCE_FILENAME,
-    bounded_origin,
     build_upstream_provenance,
     entry_input_digests,
     read_upstream_provenance,

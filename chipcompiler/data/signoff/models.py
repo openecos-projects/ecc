@@ -51,6 +51,7 @@ class SignoffLineageContext:
     lineage_chain: tuple[dict[str, str], ...] = ()
     inherited_steps: dict[str, dict[str, Any]] = field(default_factory=dict)
     resolved_steps: dict[str, ResolvedLineageStep] = field(default_factory=dict)
+    lec_ownership_unresolved: bool = False
     resolved_origin_rtl: Path | None = None
     resolved_origin_workspace_id: str | None = None
     resolved_synthesis_verilog: Path | None = None

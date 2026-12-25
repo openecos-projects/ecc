@@ -313,7 +313,10 @@ def probe_pdk(cfg) -> ProbeResult:
                 )
                 if views.config_variant == SCHEMA:
                     report = inspect_profile(
-                        views, "standard", params=cfg.params_overrides if cfg else {}
+                        views,
+                        "standard",
+                        params=cfg.params_overrides if cfg else {},
+                        require_rcx=cfg is None,
                     )
                     problem = problem or report.problem
             except (JsonReadError, OSError, ValueError) as exc:

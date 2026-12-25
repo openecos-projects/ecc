@@ -27,6 +27,7 @@ from chipcompiler.data.workspace.provenance import (
     upstream_provenance_path as upstream_provenance_path,
 )
 from chipcompiler.utility import file_digest
+from chipcompiler.utility.path import path_is_within
 
 _DESIGN_PRODUCING_STEPS = (
     StepEnum.SYNTHESIS.value,
@@ -171,18 +172,20 @@ def _origin_entry_files(
         raw_def = getattr(design_obj, "origin_def", None)
         if raw_def and Path(raw_def).is_file():
             entry_def = Path(raw_def)
-    if entry_v is None and isinstance(provenance, Mapping):
-        recorded = provenance.get("entry_inputs", {}).get("verilog", {})
-        if isinstance(recorded, Mapping) and isinstance(recorded.get("path"), str):
-            candidate = workspace_dir / recorded["path"]
-            if candidate.is_file():
-                entry_v = candidate
-    if entry_def is None and isinstance(provenance, Mapping):
-        recorded = provenance.get("entry_inputs", {}).get("def", {})
-        if isinstance(recorded, Mapping) and isinstance(recorded.get("path"), str):
-            candidate = workspace_dir / recorded["path"]
-            if candidate.is_file():
-                entry_def = candidate
+    inputs = provenance.get("entry_inputs") if provenance else None
+
+    def recorded_file(role: str) -> Path | None:
+        record = inputs.get(role) if isinstance(inputs, Mapping) else None
+        path = record.get("path") if isinstance(record, Mapping) else None
+        if not isinstance(path, str) or Path(path).is_absolute():
+            return None
+        candidate = workspace_dir / path
+        if path_is_within(candidate, workspace_dir) and candidate.is_file():
+            return candidate
+        return None
+
+    entry_v = entry_v or recorded_file("verilog")
+    entry_def = entry_def or recorded_file("def")
     if entry_v is None and origin_dir.is_dir():
         for pattern in ("*.v.gz", "*.v"):
             matches = sorted(

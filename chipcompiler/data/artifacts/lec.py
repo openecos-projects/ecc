@@ -88,15 +88,17 @@ def lec_result_status(
     *,
     golden_verilog: Path | str | None = None,
     gate_verilog: Path | str | None = None,
+    base_dir: Path | str | None = None,
 ) -> str:
     if not path or not Path(path).is_file():
         return "missing"
     data = json_read(path)
     if not isinstance(data, dict) or data.get("status") != "proven":
         return "incomplete"
-    if not _netlist_is_current(data, "golden", golden_verilog):
+    root = Path(base_dir or ".")
+    if not _netlist_is_current(data, "golden", golden_verilog, root):
         return "stale"
-    if not _netlist_is_current(data, "gate", gate_verilog):
+    if not _netlist_is_current(data, "gate", gate_verilog, root):
         return "stale"
     return "proven"
 
@@ -106,12 +108,14 @@ def lec_result_is_proven(
     *,
     golden_verilog: Path | str | None = None,
     gate_verilog: Path | str | None = None,
+    base_dir: Path | str | None = None,
 ) -> bool:
     return (
         lec_result_status(
             path,
             golden_verilog=golden_verilog,
             gate_verilog=gate_verilog,
+            base_dir=base_dir,
         )
         == "proven"
     )
@@ -121,35 +125,30 @@ def _netlist_is_current(
     data: dict,
     role: str,
     expected_path: Path | str | None,
+    root: Path,
 ) -> bool:
     recorded_path = data.get(f"{role}_verilog")
     recorded_sha = data.get(f"{role}_sha256")
     recorded_size = data.get(f"{role}_size_bytes")
-    if not recorded_path or not recorded_sha or type(recorded_size) is not int:
+    if not isinstance(recorded_path, str) or not isinstance(recorded_sha, str):
         return False
-    same_location = True
-    if expected_path:
-        same_location = _same_path(recorded_path, expected_path)
-        if not same_location and not _is_same_step_generation_artifact(
-            recorded_path, expected_path
-        ):
-            return False
+    if type(recorded_size) is not int:
+        return False
     kind = str(data.get("golden_kind", "netlist")) if role == "golden" else "netlist"
-    digest = input_digest(recorded_path, kind=kind)
-    if digest is None or digest != (recorded_sha, recorded_size):
-        return False
-    if expected_path and not same_location:
-        expected_digest = input_digest(expected_path, kind=kind)
-        if expected_digest is None or expected_digest != (recorded_sha, recorded_size):
-            return False
-    return True
-
-
-def _same_path(left: Path | str, right: Path | str) -> bool:
+    path = root / recorded_path
     try:
-        return Path(left).resolve() == Path(right).resolve()
-    except OSError:
+        if not path.is_file():
+            return False
+        if expected_path:
+            expected = root / expected_path
+            if path.resolve(strict=True) != expected.resolve(strict=True):
+                if not _is_same_step_generation_artifact(path, expected):
+                    return False
+                if input_digest(expected, kind=kind) != (recorded_sha, recorded_size):
+                    return False
+    except (OSError, ValueError):
         return False
+    return input_digest(path, kind=kind) == (recorded_sha, recorded_size)
 
 
 def _strip_generation_segment(path: Path) -> tuple[Path, tuple[str, ...]] | None:

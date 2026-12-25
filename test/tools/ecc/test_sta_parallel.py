@@ -11,8 +11,12 @@ from typing import Any
 
 import pytest
 
+from chipcompiler.data import Workspace
 from chipcompiler.tools.ecc import corner_runner, runner
+from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.execution import parallel as sta
+from chipcompiler.tools.ecc.sta_artifacts import record_sta_published_corners
+from chipcompiler.tools.ecc.sta_qor import sta_artifact_directory
 from test.tools.ecc.sta_requests import sta_config
 
 
@@ -318,15 +322,87 @@ def test_failed_validation_clears_stale_corner_and_aggregate(tmp_path, monkeypat
         directory = sta_artifact_directory(root, "MAX", 125, "rcworst")
         assert directory is not None
         directory.mkdir(parents=True)
-        (directory / "qor_summary.json").write_text("old")
-    step.analysis.dir.mkdir()
-    (step.analysis.dir / "qor_metrics.json").write_text("old")
+        (directory / filename).write_text("old")
+        corners.append(directory)
+    aggregate = step.analysis.qor_metrics
+    assert aggregate is not None
+    aggregate.write_text("old")
     monkeypatch.setattr(runner, "collect_sta_signoff_items", lambda *_: [item])
     monkeypatch.setattr(runner, "get_eda_instance", lambda *_: object())
     monkeypatch.setattr(runner, "run_prepared_sta", lambda *_: False)
     assert runner.run_parallel_sta(workspace, step, None, 2) is False
-    assert not list(tmp_path.rglob("*.json"))
-    assert not list(tmp_path.glob("ecc-sta-*"))
+    assert not any(path.exists() for path in [*corners, aggregate])
+    assert notes.read_text() == "review"
+    assert step.data.dir is not None and not list(step.data.dir.glob("ecc-sta-*"))
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+@pytest.mark.parametrize("outcome", ["success", "failure", "crash"])
+def test_sta_isolates_results_from_startup_through_publication(
+    tmp_path, monkeypatch, workers, outcome
+):
+    workspace = Workspace(directory=tmp_path)
+    step = build_step(workspace, "sta", None, None)
+    build_step_space(step)
+    root = step.directory
+    assert root is not None
+    config = tmp_path / "sta.json"
+    config.write_text(json.dumps(sta_config(signoff=[{"MAX": ["Cworst"]}])))
+    workspace.config["sta"] = config
+    record_sta_published_corners(step, ["REMOVED_125/RCworst"])
+    stale = root / "report/REMOVED_125/RCworst"
+    stale.mkdir(parents=True)
+    (stale / "qor_summary.rpt").write_text("old")
+    notes = [
+        root / "report/notes/review/README.md",
+        root / "report/notes_2026/review/baseline.sdf.gz",
+        root / "feature/notes_2026/review/qor_summary.json",
+    ]
+    for path in notes:
+        path.parent.mkdir(parents=True)
+        path.write_text("review")
+    log = root / "log/sta-corner-0.log"
+    results = [
+        root / "feature/sta.db.json",
+        root / "analysis/qor_metrics.json",
+        root / "checklist.json",
+    ]
+    for path in [log, *results]:
+        path.write_text("old")
+
+    def initialize(*args, **kwargs):
+        assert not any(path.exists() for path in [stale.parent, log, *results])
+        return object()
+
+    corner = root / "report/MAX_125/Cworst/qor_summary.rpt"
+
+    def execute(*args):
+        log.write_text("current diagnostics")
+        corner.parent.mkdir(parents=True)
+        corner.write_text("new")
+        for path in results:
+            path.write_text("new")
+        if outcome == "crash":
+            raise RuntimeError("corner crashed")
+        return outcome == "success"
+
+    def run():
+        if workers == 1:
+            return runner.run_sta(workspace, step)
+        return runner.run_parallel_sta(workspace, step, None, workers)
+
+    monkeypatch.setattr(runner, "get_eda_instance", initialize)
+    monkeypatch.setattr(runner, "collect_sta_signoff_items", lambda *_: [{}])
+    monkeypatch.setattr(runner, "run_prepared_sta", execute)
+    if outcome == "crash":
+        with pytest.raises(RuntimeError, match="corner crashed"):
+            run()
+    else:
+        assert run() is (outcome == "success")
+    assert all(path.read_text() == "review" for path in notes)
+    assert log.read_text() == "current diagnostics"
+    published = [corner, *results]
+    assert [p for p in published if p.exists()] == (published if outcome == "success" else [])
 
 
 def _slow_worker(_db, _snapshot, _job, log_path):

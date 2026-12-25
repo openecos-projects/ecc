@@ -25,7 +25,7 @@ from chipcompiler.engine.signoff.readiness import (
     reconcile_checker_qor,
     resolve_final_gds,
 )
-from chipcompiler.project.import_journal import read_without_recovery
+from chipcompiler.project.records.journal import read_without_recovery
 from chipcompiler.utility import JsonObject
 
 _PROFILES = {
@@ -222,7 +222,7 @@ def _flow_gate(
     top_module: str = "",
     lineage: SignoffLineageContext | None = None,
 ) -> dict:
-    data = _read(root / "home" / "flow.json") if flow_data is None else flow_data
+    data = _read_reconciled_flow(root) if flow_data is None else flow_data
     steps = data.get("steps") if isinstance(data, dict) else None
     if not isinstance(steps, list) or not steps:
         return {"status": "unknown", "reason": "flow_unavailable", "source": "home/flow.json"}
@@ -293,7 +293,7 @@ def _step_directories(root: Path, *, flow_data: dict | None = None) -> StepDirec
         try:
             return StepDirectories.at(root)
         except ValueError:
-            flow_data = _read(root / "home" / "flow.json")
+            flow_data = _read_reconciled_flow(root)
     steps = flow_data.get("steps", []) if isinstance(flow_data, dict) else []
     usable = []
     for step in steps if isinstance(steps, list) else ():
@@ -381,7 +381,7 @@ def _metric_checker_gate(
     lineage: SignoffLineageContext | None = None,
 ) -> dict:
     """Build a signoff gate from the canonical checker metric evidence."""
-    flow = _read(root / "home" / "flow.json") if flow_data is None else flow_data
+    flow = _read_reconciled_flow(root) if flow_data is None else flow_data
     steps = flow.get("steps", []) if isinstance(flow, dict) else []
     if not isinstance(steps, list):
         steps = []

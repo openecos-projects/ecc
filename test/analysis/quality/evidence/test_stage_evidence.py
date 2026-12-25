@@ -222,6 +222,8 @@ def test_clock_targets_and_power_scenarios_from_features(evidence_workspace):
                     "exploratory": False,
                     "emir_em_violation_count": 0,
                     "emir_ir_drop_ratio": 0.2,
+                    "emir_vdd_worst_drop_ratio": 0.03,
+                    "emir_vss_worst_bounce_ratio": 0.2,
                     "em_summary": {"coverage_percent": 100},
                     "supply_coverage": {"coverage_percent": 89},
                 }
@@ -252,6 +254,8 @@ def test_clock_targets_and_power_scenarios_from_features(evidence_workspace):
             "exploratory": False,
             "emViolations": 0,
             "irDropRatio": 0.2,
+            "vddWorstDropRatio": 0.03,
+            "vssWorstBounceRatio": 0.2,
             "emCoveragePercent": 100,
             "supplyCoveragePercent": 89,
         },

@@ -41,11 +41,13 @@ from chipcompiler.tools.ecc.lec_gates import (
     inserted_lec_results as _inserted_lec_results,
 )
 from chipcompiler.tools.ecc.lec_gates import lec_artifact_items as _lec_artifact_items
+from chipcompiler.tools.ecc.lec_gates import lec_result_items as _lec_result_items
 from chipcompiler.tools.ecc.lec_gates import (
     requires_post_route_lec as _requires_post_route_lec,
 )
 from chipcompiler.tools.ecc.signoff.artifacts import _builds_design as _builds_design
 from chipcompiler.tools.ecc.signoff.artifacts import _step_artifact_items
+from chipcompiler.tools.ecc.signoff.lec import evaluate_post_route_lec, inherited_lec_items
 from chipcompiler.utility import json_read
 from chipcompiler.utility.filelist import resolve_initial_rtl
 
@@ -298,7 +300,7 @@ def rebuild_home_checklist(
         lineage,
         qor_step_gate_ids=QOR_STEP_GATE_IDS,
         qor_summary_filename=QOR_SUMMARY_FILENAME,
-        lec_items=_lec_artifact_items,
+        lec_items=inherited_lec_items,
     )
     for step_name, gate_ids in QOR_STEP_GATE_IDS.items():
         if step_name in POST_HARDEN_STEPS:

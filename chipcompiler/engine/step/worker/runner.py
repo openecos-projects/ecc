@@ -552,6 +552,10 @@ def run_step_worker(
                             sizer_started_ns,
                             result.get("child_terminations"),
                         )
+                if request.step == StepEnum.STA.value and request.tool == ToolName.ECC.value:
+                    from chipcompiler.tools.ecc.sta_artifacts import stage_sta_evidence
+
+                    stage_sta_evidence(step_dir, staging_dir)
                 if step.name in POST_HARDEN_STEPS:
                     from chipcompiler.tools.ecc.post_harden_checklist import (
                         stage_post_harden_evidence,

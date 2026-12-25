@@ -115,11 +115,23 @@ class TestFeasibilityRefinementAndLecGate:
             flow=SimpleNamespace(data={}),
         )
         lec_dir = root / step_fields("post_route_lec", "kepler_formal")["directory"]
-        write_json(lec_dir / "result.json", {"status": "proven"})
+        from chipcompiler.data.artifacts.lec import netlist_fields
+
+        proof = {"status": "proven"}
+        for role in ("golden", "gate"):
+            netlist = root / f"{role}.v"
+            netlist.write_text("module gcd; endmodule")
+            identity = netlist_fields(netlist)
+            proof[f"{role}_verilog"] = netlist.name
+            proof[f"{role}_sha256"] = identity["sha256"]
+            proof[f"{role}_size_bytes"] = identity["size_bytes"]
+        write_json(lec_dir / "result.json", proof)
         inputs = load_workspace_qor_inputs(ws)
         assert inputs.lec_status == "proven"
         lec_gate = next(g for g in evaluate_feasibility(inputs).gates if g.id == "GATE_LEC")
         assert lec_gate.state == "passed"
+        (root / "golden.v").unlink()
+        assert load_workspace_qor_inputs(ws).lec_status == "stale"
 
         # Success + not_equivalent / falsified / failed -> failed (PHYSICAL_FAIL)
         for bad_status in ("not_equivalent", "failed", "falsified"):
