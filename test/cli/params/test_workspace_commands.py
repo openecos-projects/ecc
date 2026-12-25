@@ -182,6 +182,30 @@ def test_replay_cli_parameter_persists_without_invalidating_or_reordering_flow(
     }
 
 
+def test_workspace_sta_output_sdf_round_trip(
+    tmp_path, minimal_ics55_pdk_factory, create_cli_project, capsys, plain_records
+):
+    project = create_cli_project(pdk_root=minimal_ics55_pdk_factory(tmp_path / "pdk"))
+    assert cli_main.run(["workspace", "create", "baseline", "--project", project]) == 0
+    config = Path(project) / "baseline/config/sta_ecc.json"
+    baseline = json.loads(config.read_text())
+    assert baseline["output_sdf"] is True
+    target = ["--workspace", "baseline", "--project", project, "--plain"]
+    capsys.readouterr()
+
+    def param(action, *values):
+        assert cli_main.run(["param", action, "sta.output_sdf", *values, *target]) == 0
+        return plain_records(capsys.readouterr().out)[0]
+
+    assert param("show")["value"] == "true"
+    assert param("set", "false")["from_step"] == "placement"
+    assert json.loads(config.read_text()) == {**baseline, "output_sdf": False}
+    assert param("show")["value"] == "false"
+    assert param("unset")["from_step"] == "placement"
+    assert json.loads(config.read_text()) == baseline
+    assert param("show")["value"] == "true"
+
+
 @pytest.mark.parametrize(
     "parameter,key,setting,invalid",
     [

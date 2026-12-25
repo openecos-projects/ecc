@@ -7,6 +7,23 @@ import pytest
 from test.test_signoff_package import _make_engine_flow, _make_signoff_workspace
 
 
+def test_signoff_without_sdf_keeps_timing_reports_and_qor(tmp_path):
+    root = _make_signoff_workspace(tmp_path)
+    config = root / "config/sta_ecc.json"
+    config.write_text(json.dumps({**json.loads(config.read_text()), "output_sdf": False}))
+
+    result = _make_engine_flow(root).collect_signoff_package()
+
+    assert result.ok
+    package = Path(result.package_dir)
+    [corner] = json.loads((package / "summary.json").read_text())["sta_matrix"]
+    assert "sdf" not in corner
+    assert not list(package.rglob("*.sdf*"))
+    for key in ("report", "qor_summary", "timing_paths"):
+        assert (package / corner[key]).is_file()
+    assert not any("sdf" in issue.location for issue in result.issues)
+
+
 @pytest.mark.parametrize("compressed", [False, True])
 def test_each_corner_has_one_sdf_and_a_matching_spef(tmp_path, compressed):
     root = _make_signoff_workspace(tmp_path)

@@ -10,6 +10,7 @@ from chipcompiler.utility.compressed_io import move_file_atomic, unlink_target_i
 from chipcompiler.utility.path import PathArg, path_list, path_text
 from chipcompiler.utility.threads import resolve_thread_count
 
+from .liberty_cache import ensure_liberty_loaded, invalidate_liberty_cache
 from .spef_io import find_spef_files, init_spef, spef_logical_stem, supports_gzip_spef
 
 # ecc-tools loggers terminate the host process on error by default; embedded in
@@ -183,6 +184,7 @@ class ECCToolsModule:
         if not normalized_sdc:
             raise ValueError("ECC placement timing requires an SDC path")
 
+        invalidate_liberty_cache(self.ecc)
         if self.ecc.lib_init(lib_paths=normalized_libs) is not True:
             raise RuntimeError("ECC placement timing Liberty initialization failed")
         if self.ecc.sdc_init(normalized_sdc) is not True:
@@ -351,6 +353,7 @@ class ECCToolsModule:
         return self.ecc.build_connection_map(clusters, src_instances, max_hop)
 
     def reset_data(self):
+        invalidate_liberty_cache(self.ecc)
         self.ecc.reset_data()
 
     ########################################################################
@@ -373,6 +376,7 @@ class ECCToolsModule:
     def update_sta_data_config(
         self, db_config: PathArg, output_dir: PathArg, lib_paths: list[PathArg], sdc_path: PathArg
     ) -> bool:
+        invalidate_liberty_cache(self.ecc)
         return self.ecc.db_init(
             config_path=db_config,
             output_path=output_dir,
@@ -584,6 +588,7 @@ class ECCToolsModule:
 
     def load_data(self, path: PathArg):
         """load ECC data"""
+        invalidate_liberty_cache(self.ecc)
         return self.ecc.load_data(path=path)
 
     def is_db_data_exists(self, db_path: str | Path) -> bool:
@@ -910,9 +915,7 @@ class ECCToolsModule:
         spef_path: PathArg = "",
         replay_geometry_dir: PathArg = "",
     ):
-        if lib_paths is None:
-            lib_paths = []
-        if not self.ecc.lib_init(lib_paths=lib_paths):
+        if not ensure_liberty_loaded(self.ecc, lib_paths or []):
             return False
         self.ecc.sdc_init(sdc_path)
         if spef_path and not init_spef(self.ecc, spef_path):
@@ -980,8 +983,6 @@ class ECCToolsModule:
         *,
         output_sdf: bool = True,
     ):
-        if lib_paths is None:
-            lib_paths = []
         modes = _normalize_sta_output_modes(output_modes)
         if not work_dir:
             raise ValueError("STA work_dir is required for artifact collection")
@@ -1000,7 +1001,7 @@ class ECCToolsModule:
 
         discard_sta_run_outputs(work_dir, report_dir, feature_dir, modes)
 
-        if not self.ecc.lib_init(lib_paths=[*lib_paths, *(min_lib_paths or [])]):
+        if not ensure_liberty_loaded(self.ecc, [*(lib_paths or []), *(min_lib_paths or [])]):
             raise RuntimeError("Failed to load Liberty libraries for STA")
         self.ecc.sdc_init(sdc_path)
         if spef_path and not init_spef(self.ecc, spef_path):
@@ -1052,9 +1053,6 @@ class ECCToolsModule:
         output_lib_path = Path(output_lib_path or "")
         output_lib_path.parent.mkdir(parents=True, exist_ok=True)
 
-        if lib_paths is None:
-            lib_paths = []
-
         analysis_mode = analysis_mode.lower()
         if not design_name:
             design_name = output_lib_path.stem
@@ -1065,7 +1063,8 @@ class ECCToolsModule:
                 design_name = design_name[: -len(harden_suffix)]
 
         sta_output_dir = Path(output_dir) if output_dir else output_lib_path.parent
-        if not self.ecc.lib_init(lib_paths=[*lib_paths, *(min_lib_paths or [])]):
+        invalidate_liberty_cache(self.ecc)
+        if not self.ecc.lib_init(lib_paths=[*(lib_paths or []), *(min_lib_paths or [])]):
             raise RuntimeError("Failed to load Liberty libraries for timing model")
         self.ecc.sdc_init(sdc_path)
         if spef_path and not init_spef(self.ecc, spef_path):

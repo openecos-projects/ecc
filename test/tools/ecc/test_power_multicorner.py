@@ -1,7 +1,8 @@
 import json
+import sys
 import threading
+from functools import partial
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -28,8 +29,9 @@ from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
 from test.tools.ecc.power_fakes import (
     FakePowerModule,
     FakeSubFlow,
-    inline_corner_runner,
     power_workspace,
+    spawned_power_worker,
+    stub_power_pool,
 )
 from test.tools.ecc.sta_requests import sta_config
 
@@ -142,9 +144,8 @@ class _Case:
         monkeypatch.setattr(ecc_runner, "EccSubFlow", new_subflow)
         monkeypatch.setattr(ecc_runner, "save_data", lambda **_kwargs: True)
         monkeypatch.setattr(ecc_runner, "run_analysis", lambda **_kwargs: None)
-        monkeypatch.setattr(
-            ecc_runner, "run_power_corner_processes", inline_corner_runner(self.module)
-        )
+        self.step.input.def_ = tmp_path / "design.def"
+        self.step.input.def_.touch()
 
     def run(self) -> bool:
         return ecc_runner.run_power_analysis(self.workspace, self.step, self.module)
@@ -170,7 +171,9 @@ class _Case:
         return stale
 
 
-def test_power_analysis_runs_multicorner_signoff_deduplicating_nominal(tmp_path, monkeypatch):
+def test_power_analysis_runs_multicorner_signoff_deduplicating_nominal(
+    tmp_path, monkeypatch, capsys
+):
     case = _Case(tmp_path, monkeypatch)
     step, workspace, module = case.step, case.workspace, case.module
     power_data_dir = step.data.steps[StepEnum.POWER_ANALYSIS.value]
@@ -178,21 +181,27 @@ def test_power_analysis_runs_multicorner_signoff_deduplicating_nominal(tmp_path,
     assert case.run() is True
 
     init_calls = [entry[1] for entry in module.calls if entry[0] == "init_pw"]
-    assert len(init_calls) == 5
-    # Nominal TYP/TYPICAL runs first into data/pw and is not re-run.
-    assert init_calls[0]["output_dir"] == power_data_dir
-    assert init_calls[0]["sdc_path"] == workspace.directory / "origin/post_CTS/TYP_25_TYPICAL.tcl"
     assert (step.directory / "output" / "power.tsv.gz").is_file()
     assert not (power_data_dir / "power_reporter" / "power.tsv").exists()
 
-    # Non-nominal corners run into data/pw_corners/<corner>_<temp>/<rc> with per-corner SDCs.
-    assert [call_args["output_dir"] for call_args in init_calls[1:]] == [
+    # Run nominal first on this module; publish the summaries in signoff order.
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("[progress]")]
+    assert lines[0] == "[progress] corners 0/5 completed (active: TYP_25/TYPICAL)"
+    assert lines[1].startswith("[progress] corners 1/5 completed (latest: TYP_25/TYPICAL ")
+    assert [line.split()[2] for line in lines] == [f"{n}/5" for i in range(5) for n in (i, i + 1)]
+    assert module.calls[-1] == (
+        "update_step_paths",
+        {"output_dir": step.data.dir, "feature_dir": step.feature.dir},
+    )
+    assert [args["output_dir"] for args in init_calls] == [
+        power_data_dir,
         step.data.dir / "pw_corners" / "MAX_125" / "Cworst",
         step.data.dir / "pw_corners" / "WCL_m40" / "RCworst",
         step.data.dir / "pw_corners" / "MIN_m40" / "Cbest",
         step.data.dir / "pw_corners" / "ML_125" / "RCbest",
     ]
-    assert [call_args["sdc_path"] for call_args in init_calls[1:]] == [
+    assert [args["sdc_path"] for args in init_calls] == [
+        workspace.directory / "origin/post_CTS/TYP_25_TYPICAL.tcl",
         workspace.directory / "origin/post_CTS/MAX_125_Cworst.tcl",
         workspace.directory / "origin/post_CTS/WCL_m40_RCworst.tcl",
         workspace.directory / "origin/post_CTS/MIN_m40_Cbest.tcl",
@@ -245,63 +254,110 @@ def test_power_analysis_runs_multicorner_signoff_deduplicating_nominal(tmp_path,
     }
 
 
-def test_power_analysis_dispatches_extra_corners_to_the_shared_runner(
-    tmp_path, monkeypatch, capsys
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux corner workers")
+def test_parallel_power_reuses_workers_including_nominal(tmp_path, monkeypatch, capsys):
+    case = _Case(tmp_path, monkeypatch)
+    workers = 2
+    case.items[2]["liberty_files"] = case.items[0]["liberty_files"]
+    case.step.output.dir = case.step.directory / "output"
+    monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(tmp_path))
+    monkeypatch.setenv("ECC_REPLAY_START_NS", "1")
+    monkeypatch.setattr(power_multicorner, "corner_workers", lambda _: workers)
+    monkeypatch.setattr(power_multicorner, "run_corner_pool", corner_runner.run_corner_pool)
+    monkeypatch.setattr(corner_runner, "memory_headroom_mb", lambda: 100000)
+    monkeypatch.setattr(
+        corner_runner, "_corner_pool_worker", partial(spawned_power_worker, workers)
+    )
+    assert case.run() is True
+    markers = list(tmp_path.glob("*.started"))
+    assert len(markers) == workers
+    assert {path.stem for path in tmp_path.glob("*.closed")} == {p.stem for p in markers}
+    assert sorted(
+        json.loads(line) for p in markers for line in p.read_text().splitlines()
+    ) == sorted(
+        [
+            item["spef_file"],
+            str(case.step.output.dir / "geometry/power") if item["corner"] == "TYP" else "",
+        ]
+        for item in case.items
+    )
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("[progress]")]
+    assert [line.split()[2] for line in lines] == [f"{n}/5" for n in range(6)]
+    assert any("latest: TYP_25/TYPICAL " in line for line in lines)
+    assert not any(call[0] == "init_pw" for call in case.module.calls)
+    assert (case.step.output.dir / "power.tsv.gz").is_file()
+    nominal_dir = case.step.data.steps[StepEnum.POWER_ANALYSIS.value]
+    assert not (nominal_dir / "power_reporter/power.tsv").exists()
+    assert (case.step.data.dir / "pw_corners/MAX_125/Cworst/power_reporter/power.tsv").is_file()
+    assert sorted(p.name for p in case.step.log.dir.glob("*.log")) == [
+        "pw-corner-MAX_125_Cworst.log",
+        "pw-corner-MIN_m40_Cbest.log",
+        "pw-corner-ML_125_RCbest.log",
+        "pw-corner-TYP_25_TYPICAL.log",
+        "pw-corner-WCL_m40_RCworst.log",
+    ]
+
+
+def test_single_nominal_runs_in_process_even_with_worker_budget(tmp_path, monkeypatch):
+    case = _Case(tmp_path, monkeypatch)
+    case.items[:] = [case.items[2]]
+    monkeypatch.setattr(power_multicorner, "corner_workers", lambda _: 3)
+    monkeypatch.setattr(
+        power_multicorner, "run_power_corner_processes", lambda *_: pytest.fail("spawned")
+    )
+    assert case.run() is True
+    assert [entry[0] for entry in case.module.calls].count("run_pw") == 1
+    assert not (case.step.data.dir / "pw_corners").exists()
+
+
+@pytest.mark.parametrize("index", [0, 2])
+def test_duplicate_scenario_rejected_before_any_analysis(tmp_path, monkeypatch, index):
+    case = _Case(tmp_path, monkeypatch)
+    case.items.append(dict(case.items[index], temperature=100))
+    assert case.run() is False
+    assert not any(call[0] == "init_pw" for call in case.module.calls)
+    assert case.subflows[0].updates[-1]["state"].name == "Imcomplete"
+
+
+def test_duplicate_raw_power_destination_rejected_before_analysis(tmp_path, monkeypatch):
+    case = _Case(tmp_path, monkeypatch)
+    case.step.data.steps[StepEnum.POWER_ANALYSIS.value] = (
+        case.step.data.dir / "pw_corners/MAX_125/Cworst"
+    )
+    assert case.run() is False
+    assert not any(call[0] == "init_pw" for call in case.module.calls)
+
+
+def test_normalized_corner_collision_rejected_before_analysis(tmp_path, monkeypatch):
+    case = _Case(tmp_path, monkeypatch)
+    case.items.append(dict(case.items[0], rcx_corner=" Cworst "))
+    assert case.run() is False
+    assert not any(call[0] == "init_pw" for call in case.module.calls)
+
+
+@pytest.mark.parametrize(
+    "single,stop_after", [(True, 0), (True, 1), (False, 0), (False, 1), (False, 3), (False, 5)]
+)
+def test_serial_cancellation_restores_step_paths_and_discards(
+    tmp_path, monkeypatch, single, stop_after
 ):
     case = _Case(tmp_path, monkeypatch)
-    dispatched: list[dict] = []
-    inline = inline_corner_runner(case.module)
+    if single:
+        case.items[:] = [case.items[2]]
 
-    def run_corners(target, tasks, workers, check, *, completed_offset, total_corners):
-        assert target is power_multicorner._power_corner_worker
-        assert (completed_offset, total_corners) == (1, 5)
-        check()
-        assert workers == 1
-        for db_config, snapshot, job, log_path in tasks:
-            assert job["corner_label"] == "/".join(job["output_dir"].parts[-2:])
-            dispatched.append(
-                {
-                    "db_config": db_config,
-                    "snapshot_exists": Path(snapshot).is_dir(),
-                    "output_dir": job["output_dir"],
-                    "work_dir": job["work_dir"].is_dir(),
-                    "log_path": log_path,
-                }
-            )
-        inline(tasks, workers, check)
+    def check(_workspace):
+        if sum(call[0] == "destroy_pw" for call in case.module.calls) == stop_after:
+            raise RuntimeError("cancelled")
 
-    monkeypatch.setattr(
-        ecc_runner, "run_power_corner_processes", power_multicorner.run_power_corner_processes
+    monkeypatch.setattr(power_multicorner, "check_cancelled", check)
+    with pytest.raises(RuntimeError, match="cancelled"):
+        case.run()
+    assert case.published_files() == []
+    assert case.module.calls.count(("destroy_pw",)) == stop_after
+    assert case.module.calls[-1] == (
+        "update_step_paths",
+        {"output_dir": case.step.data.dir, "feature_dir": case.step.feature.dir},
     )
-    monkeypatch.setattr(power_multicorner, "run_corner_processes", run_corners)
-
-    assert case.run() is True
-    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("[progress]")]
-    assert lines[0] == "[progress] corners 0/5 completed (active: TYP_25/TYPICAL)"
-    assert lines[1].startswith("[progress] corners 1/5 completed (latest: TYP_25/TYPICAL ")
-    assert [entry["output_dir"].parts[-2:] for entry in dispatched] == [
-        ("MAX_125", "Cworst"),
-        ("WCL_m40", "RCworst"),
-        ("MIN_m40", "Cbest"),
-        ("ML_125", "RCbest"),
-    ]
-    assert all(entry["snapshot_exists"] and entry["work_dir"] for entry in dispatched)
-    assert dispatched[-1]["log_path"] == case.step.log.dir / "pw-corner-ML_125_RCbest.log"
-    # The database snapshot is staged in a temporary directory that does not outlive the run.
-    assert not list(case.step.data.dir.glob("agent-pw-*"))
-
-
-def test_power_analysis_without_extra_corners_skips_snapshot(tmp_path, monkeypatch):
-    case = _Case(tmp_path, monkeypatch)
-    case.items[:] = [item for item in case.items if item["corner"] == "TYP"]
-    calls: list[list] = []
-    monkeypatch.setattr(
-        ecc_runner, "run_power_corner_processes", lambda tasks, *_: calls.append(tasks)
-    )
-
-    assert case.run() is True
-    assert calls == [[]]
-    assert not (case.step.data.dir / "pw_corners").exists()
 
 
 def test_power_analysis_fails_closed_when_any_signoff_corner_spef_is_missing(tmp_path, monkeypatch):
@@ -315,13 +371,15 @@ def test_power_analysis_fails_closed_when_any_signoff_corner_spef_is_missing(tmp
 def test_corner_failure_publishes_nothing_and_removes_stale_outputs(tmp_path, monkeypatch):
     case = _Case(tmp_path, monkeypatch)
     stale = case.seed_stale_outputs()
-    inline = inline_corner_runner(case.module)
+    monkeypatch.setattr(power_multicorner, "corner_workers", lambda _: 2)
 
-    def fail_on_last_corner(tasks, workers, check):
-        inline(tasks[:-1], workers, check)
+    def fail_on_last_corner(_spec, jobs, workers, check):
+        check()
+        for job in jobs[:-1]:
+            power_multicorner._power_corner_worker(case.module, job)
         raise RuntimeError("Corner worker exited with -6")
 
-    monkeypatch.setattr(ecc_runner, "run_power_corner_processes", fail_on_last_corner)
+    monkeypatch.setattr(power_multicorner, "run_power_corner_processes", fail_on_last_corner)
 
     with pytest.raises(RuntimeError, match="exited with -6"):
         case.run()
@@ -412,48 +470,32 @@ def test_discard_power_artifacts_clears_per_corner_trees_but_keeps_other_files(t
     assert [path.name for path in feature_dir.iterdir()] == ["other.json"]
 
 
-def _worker_module(monkeypatch, *, run_ok: bool) -> list[str]:
-    events: list[str] = []
-    module = SimpleNamespace(
-        init_config=lambda *_: events.append("init_config"),
-        load_data=lambda *_: True,
-        init_pw=lambda **kwargs: events.append(f"init_pw:{kwargs['output_dir']}") or True,
-        run_pw=lambda: events.append("run_pw") or (Path("power.tsv") if run_ok else None),
-        destroy_pw=lambda: events.append("destroy_pw"),
-        close=lambda: events.append("close"),
+def test_serial_corner_failure_does_not_report_completion_or_publish(tmp_path, monkeypatch, capsys):
+    case = _Case(tmp_path, monkeypatch)
+    run = case.module.run_pw
+    case.module.run_pw = (
+        lambda: None if case.module.current_spef == case.items[0]["spef_file"] else run()
     )
-    monkeypatch.setattr(corner_runner, "arm_parent_death_signal", lambda: None)
-    monkeypatch.setattr(corner_runner, "redirect_stdio_to_file", lambda *_: None)
-    monkeypatch.setattr(corner_runner, "ECCToolsModule", lambda: module)
-    return events
-
-
-def _worker_job(tmp_path) -> dict:
-    return {
-        "work_dir": tmp_path / "work",
-        "feature_dir": tmp_path / "feature",
-        "output_dir": tmp_path / "out",
-        "lib_paths": ["ml.lib"],
-        "sdc_path": "ml.tcl",
-        "spef_file": "ml.spef",
-    }
-
-
-def test_power_worker_runs_ipw_on_the_loaded_snapshot_and_releases_it(tmp_path, monkeypatch):
-    events = _worker_module(monkeypatch, run_ok=True)
-
-    power_multicorner._power_corner_worker(
-        "db.json", tmp_path / "snapshot", _worker_job(tmp_path), tmp_path / "pw.log"
+    assert not case.run()
+    assert case.module.calls.count(("destroy_pw",)) == 2
+    assert case.module.calls[-1] == (
+        "update_step_paths",
+        {"output_dir": case.step.data.dir, "feature_dir": case.step.feature.dir},
     )
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("[progress]")]
+    assert lines[-1] == "[progress] corners 1/5 completed (active: MAX_125/Cworst)"
+    assert not case.published_files()
 
-    assert events == ["init_config", f"init_pw:{tmp_path / 'out'}", "run_pw", "destroy_pw", "close"]
 
+def test_power_worker_failure_releases_native_state(tmp_path, monkeypatch):
+    case = _Case(tmp_path, monkeypatch)
+    stub_power_pool(monkeypatch, case.module)
 
-def test_power_worker_failure_raises_and_still_releases_native_state(tmp_path, monkeypatch):
-    events = _worker_module(monkeypatch, run_ok=False)
+    def fail():
+        case.module.calls.append(("run_pw",))
+        return None
 
+    case.module.run_pw = fail
     with pytest.raises(RuntimeError, match="iPW"):
-        power_multicorner._power_corner_worker(
-            "db.json", tmp_path / "snapshot", _worker_job(tmp_path), tmp_path / "pw.log"
-        )
-    assert events[-2:] == ["destroy_pw", "close"]
+        case.run()
+    assert case.module.calls[-2:] == [("run_pw",), ("destroy_pw",)]

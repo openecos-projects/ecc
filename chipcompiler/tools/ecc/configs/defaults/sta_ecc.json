@@ -1,6 +1,7 @@
 {
     "max_parallel_corners": 1,
     "-input_pins": 1,
+    "output_sdf": true,
     "liberty": [],
     "signoff": []
 }

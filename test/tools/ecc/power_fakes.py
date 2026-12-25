@@ -1,7 +1,8 @@
 """Shared fakes for iPW power-analysis tests."""
 
 import json
-from collections.abc import Callable
+import os
+import time
 from pathlib import Path
 
 from chipcompiler.cli.project.timing_template import SDC_INPUT_TEMPLATE
@@ -9,6 +10,7 @@ from chipcompiler.data import OriginDesign, Workspace
 from chipcompiler.data.pdk import PDK
 from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
+from chipcompiler.tools.ecc import corner_runner, power_multicorner
 from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.tools.ecc.sta_qor import STA_POWER_REPORT_FILENAME
 
@@ -45,6 +47,7 @@ class FakePowerModule:
                     "lib_paths": lib_paths,
                     "sdc_path": sdc_path,
                     "spef_path": spef_path,
+                    "replay_geometry_dir": replay_geometry_dir,
                 },
             )
         )
@@ -70,12 +73,6 @@ class FakePowerModule:
     def destroy_pw(self):
         self.calls.append(("destroy_pw",))
         return True
-
-    def save_data(self, path):
-        Path(path).mkdir(parents=True, exist_ok=True)
-
-    def is_db_data_exists(self, path):
-        return Path(path).is_dir()
 
 
 class FakeSubFlow:
@@ -116,22 +113,52 @@ def power_workspace(tmp_path, monkeypatch):
     return workspace, liberty, sdc, spef
 
 
-def inline_corner_runner(module) -> Callable[[list[tuple], int, Callable[[], None]], None]:
-    """Execute injected corner jobs in-process on a fake module instead of spawning workers."""
+def stub_power_pool(monkeypatch, module):
+    """Record worker calls inline for tests of power artifacts and failures."""
 
-    def run(tasks, _workers, check):
-        for _db_config, snapshot, job, _log_path in tasks:
-            check()
-            assert Path(snapshot).is_dir()
-            assert module.init_pw(
-                output_dir=job["output_dir"],
-                lib_paths=job["lib_paths"],
-                sdc_path=job["sdc_path"],
-                spef_path=job["spef_file"],
-            )
-            try:
-                assert module.run_pw()
-            finally:
-                module.destroy_pw()
+    def run(_spec, handler, jobs, _workers, check):
+        assert handler is power_multicorner._power_corner_worker
+        check()
+        return [handler(module, job) for job in jobs]
 
-    return run
+    monkeypatch.setattr(power_multicorner, "corner_workers", lambda _: 2)
+    monkeypatch.setattr(power_multicorner, "run_corner_pool", run)
+
+
+class _SpawnPowerModule(FakePowerModule):
+    workers: int
+
+    def init_config(self, **kwargs):
+        self.update_step_paths(kwargs["output_dir"], kwargs["feature_dir"])
+
+    def init_techlef(self, _path):
+        pass
+
+    def init_lefs(self, _paths):
+        pass
+
+    def read_def(self, path):
+        self.root = Path(path).parent
+        return True
+
+    def init_pw(self, output_dir, lib_paths, sdc_path, spef_path, replay_geometry_dir=""):
+        # With parallel workers, neither corner can finish until both have entered iPW.
+        marker = self.root / f"{os.getpid()}.started"
+        with marker.open("a") as stream:
+            print(json.dumps([str(spef_path), replay_geometry_dir]), file=stream)
+        deadline = time.monotonic() + 10
+        while len(list(self.root.glob("*.started"))) < self.workers:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        return super().init_pw(output_dir, lib_paths, sdc_path, spef_path, replay_geometry_dir)
+
+    def close(self):
+        assert self.calls.count(("destroy_pw",)) == self.calls.count(("run_pw",)) > 0
+        (self.root / f"{os.getpid()}.closed").touch()
+
+
+def spawned_power_worker(workers, *args):
+    """Replace only native bindings in the spawned interpreter."""
+    _SpawnPowerModule.workers = workers
+    corner_runner.ECCToolsModule = _SpawnPowerModule
+    corner_runner._corner_pool_worker(*args)

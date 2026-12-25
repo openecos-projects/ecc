@@ -67,7 +67,7 @@ class FakeStaEcc:
         if config_dict.get("-output_timing_features") == "1":
             for filename in self.structured_timing_filenames:
                 (report_dir / filename).write_text("{}\n", encoding="utf-8")
-        if self.emit_sdf:
+        if self.emit_sdf and config_dict["-output_sdf"] == "1":
             sdf_dir = Path(config_dict["-temp_directory_path"]) / "sdf_writer"
             sdf_dir.mkdir(parents=True, exist_ok=True)
             (sdf_dir / "gcd.sdf").write_text("(DELAYFILE\n)\n", encoding="utf-8")
@@ -219,6 +219,31 @@ def test_run_timing_publishes_sdf_alongside_text_reports(tmp_path):
         "timing_min_reg2out.rpt",
         "timing_min_reg2reg.rpt",
     ]
+
+
+def test_disabling_sdf_on_rerun_replaces_timing_outputs_without_stale_delays(tmp_path):
+    module = make_module()
+    report = tmp_path / "report"
+    feature = tmp_path / "feature"
+    paths = {"work_dir": tmp_path / "work", "report_dir": report, "feature_dir": feature}
+    module.run_timing(**paths)
+    assert (report / "gcd.sdf.gz").is_file()
+    (report / "gcd.sdf").touch()
+    (report / "qor_summary.rpt").write_text("stale")
+    (feature / "qor_summary.json").write_text("stale")
+
+    module.run_timing(**paths, output_sdf=False)
+
+    flags = [
+        args["config_dict"]["-output_sdf"]
+        for name, args, *_ in module.ecc.calls
+        if name == "init_sta"
+    ]
+    assert flags == ["1", "0"]
+    assert {path.name for path in report.iterdir()} == set(module.ecc.text_report_filenames)
+    assert {path.name for path in feature.iterdir()} == set(module.ecc.structured_timing_filenames)
+    assert (report / "qor_summary.rpt").read_text() == "report\n"
+    assert (feature / "qor_summary.json").read_text() == "{}\n"
 
 
 def test_run_timing_raises_when_sdf_missing(tmp_path):
