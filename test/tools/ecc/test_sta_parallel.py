@@ -11,8 +11,12 @@ from typing import Any
 
 import pytest
 
+from chipcompiler.data import Workspace
 from chipcompiler.tools.ecc import corner_runner
 from chipcompiler.tools.ecc import sta_parallel as sta
+from chipcompiler.tools.ecc.builder import build_step, build_step_space
+from chipcompiler.tools.ecc.sta_artifacts import record_sta_published_corners
+from chipcompiler.tools.ecc.sta_qor import sta_artifact_directory
 from test.tools.ecc.sta_requests import sta_config
 
 
@@ -298,27 +302,103 @@ def test_full_corner_barrier_isolates_jobs_and_publishes_only_after_success(
 
 
 def test_failed_validation_clears_stale_corner_and_aggregate(tmp_path, monkeypatch):
-    workspace = _workspace(tmp_path)
-    step: Any = SimpleNamespace(
-        report=SimpleNamespace(dir=tmp_path / "report"),
-        feature=SimpleNamespace(dir=tmp_path / "feature"),
-        analysis=SimpleNamespace(dir=tmp_path / "analysis"),
-        data=SimpleNamespace(dir=tmp_path),
-    )
+    workspace = Workspace(directory=tmp_path)
+    step = build_step(workspace, "sta", None, None)
+    build_step_space(step)
+    assert step.report.dir is not None
+    notes = step.report.dir / "notes_2026/review/baseline.sdf.gz"
+    notes.parent.mkdir(parents=True)
+    notes.write_text("review")
     item = dict(corner="MAX", temperature=125, rcx_corner="rcworst")
-    for root in (step.report.dir, step.feature.dir):
-        directory = sta.sta_artifact_directory(root, "MAX", 125, "rcworst")
+    corners = []
+    for root, filename in (
+        (step.report.dir, "qor_summary.rpt"),
+        (step.feature.dir, "qor_summary.json"),
+    ):
+        directory = sta_artifact_directory(root, "MAX", 125, "rcworst")
         assert directory is not None
         directory.mkdir(parents=True)
-        (directory / "qor_summary.json").write_text("old")
-    step.analysis.dir.mkdir()
-    (step.analysis.dir / "qor_metrics.json").write_text("old")
+        (directory / filename).write_text("old")
+        corners.append(directory)
+    aggregate = step.analysis.qor_metrics
+    assert aggregate is not None
+    aggregate.write_text("old")
     monkeypatch.setattr(sta.runner, "collect_sta_signoff_items", lambda *_: [item])
     monkeypatch.setattr(sta.runner, "get_eda_instance", lambda *_: object())
     monkeypatch.setattr(sta.runner, "run_prepared_sta", lambda *_: False)
     assert sta.run_parallel_sta(workspace, step, None, 2) is False
-    assert not list(tmp_path.rglob("*.json"))
-    assert not list(tmp_path.glob("ecc-sta-*"))
+    assert not any(path.exists() for path in [*corners, aggregate])
+    assert notes.read_text() == "review"
+    assert step.data.dir is not None and not list(step.data.dir.glob("ecc-sta-*"))
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+@pytest.mark.parametrize("outcome", ["success", "failure", "crash"])
+def test_sta_isolates_results_from_startup_through_publication(
+    tmp_path, monkeypatch, workers, outcome
+):
+    workspace = Workspace(directory=tmp_path)
+    step = build_step(workspace, "sta", None, None)
+    build_step_space(step)
+    root = step.directory
+    assert root is not None
+    config = tmp_path / "sta.json"
+    config.write_text(json.dumps(sta_config(signoff=[{"MAX": ["Cworst"]}])))
+    workspace.config["sta"] = config
+    record_sta_published_corners(step, ["REMOVED_125/RCworst"])
+    stale = root / "report/REMOVED_125/RCworst"
+    stale.mkdir(parents=True)
+    (stale / "qor_summary.rpt").write_text("old")
+    notes = [
+        root / "report/notes/review/README.md",
+        root / "report/notes_2026/review/baseline.sdf.gz",
+        root / "feature/notes_2026/review/qor_summary.json",
+    ]
+    for path in notes:
+        path.parent.mkdir(parents=True)
+        path.write_text("review")
+    log = root / "log/sta-corner-0.log"
+    results = [
+        root / "feature/sta.db.json",
+        root / "analysis/qor_metrics.json",
+        root / "checklist.json",
+    ]
+    for path in [log, *results]:
+        path.write_text("old")
+
+    def initialize(*args, **kwargs):
+        assert not any(path.exists() for path in [stale.parent, log, *results])
+        return object()
+
+    corner = root / "report/MAX_125/Cworst/qor_summary.rpt"
+
+    def execute(*args):
+        log.write_text("current diagnostics")
+        corner.parent.mkdir(parents=True)
+        corner.write_text("new")
+        for path in results:
+            path.write_text("new")
+        if outcome == "crash":
+            raise RuntimeError("corner crashed")
+        return outcome == "success"
+
+    def run():
+        if workers == 1:
+            return sta.runner.run_sta(workspace, step)
+        return sta.run_parallel_sta(workspace, step, None, workers)
+
+    monkeypatch.setattr(sta.runner, "get_eda_instance", initialize)
+    monkeypatch.setattr(sta.runner, "collect_sta_signoff_items", lambda *_: [{}])
+    monkeypatch.setattr(sta.runner, "run_prepared_sta", execute)
+    if outcome == "crash":
+        with pytest.raises(RuntimeError, match="corner crashed"):
+            run()
+    else:
+        assert run() is (outcome == "success")
+    assert all(path.read_text() == "review" for path in notes)
+    assert log.read_text() == "current diagnostics"
+    published = [corner, *results]
+    assert [p for p in published if p.exists()] == (published if outcome == "success" else [])
 
 
 def _slow_worker(_db, _snapshot, _job, log_path):
@@ -331,8 +411,55 @@ def _short_worker(_db, _snapshot, _job, log_path):
     time.sleep(0.1)
 
 
+def test_serial_sta_reports_each_corner_around_native_execution(monkeypatch, capsys):
+    def run(_module, _context, **job):
+        print(f"timing {job['corner']}")
+
+    ticks = iter([0.0, 1.0, 1.0, 3.0])
+    monkeypatch.setattr(sta, "time", SimpleNamespace(monotonic=ticks.__next__))
+    monkeypatch.setattr(sta, "run_timing_corner", run)
+    execute = sta.serial_timing_runner(object(), 2)
+    execute({}, corner="MAX_125/Cworst")
+    execute({}, corner="MIN_m40/Cbest")
+    assert capsys.readouterr().out.splitlines() == [
+        "[progress] corners 0/2 completed (active: MAX_125/Cworst)",
+        "timing MAX_125/Cworst",
+        "[progress] corners 1/2 completed (latest: MAX_125/Cworst 1.0s)",
+        "[progress] corners 1/2 completed (active: MIN_m40/Cbest)",
+        "timing MIN_m40/Cbest",
+        "[progress] corners 2/2 completed (latest: MIN_m40/Cbest 2.0s)",
+    ]
+
+
+def _logging_worker(release, _snapshot, _job, log_path):
+    with log_path.open("a") as stream:
+        stream.write("loading\npropagating clocks\n  \n")
+    assert release.wait(15)
+
+
+def test_worker_heartbeat_samples_fresh_output_then_elapsed_time(tmp_path, capsys):
+    log = tmp_path / "sta-corner-0.log"
+    log.write_text("old result\n")
+    release = multiprocessing.get_context("spawn").Event()
+    lines = []
+
+    def check():
+        lines.extend(capsys.readouterr().out.splitlines())
+        if any("propagating clocks" in line for line in lines[:-1]):
+            release.set()
+
+    jobs = [(release, None, {"corner": "MAX_125/Cworst"}, log)]
+    corner_runner.run_corner_processes(_logging_worker, jobs, 1, check, heartbeat_interval=0.01)
+    assert log.read_text() == "loading\npropagating clocks\n  \n"
+    assert lines[0] == "[progress] corners 0/1 completed (active: MAX_125/Cworst)"
+    sample = "[progress] corners 0/1 completed (active: MAX_125/Cworst; propagating clocks)"
+    assert lines.count(sample) == 1
+    assert lines[-2].startswith("[progress] corners 0/1 completed (active: MAX_125/Cworst ")
+    assert lines[-1].startswith("[progress] corners 1/1 completed (latest: MAX_125/Cworst ")
+
+
 @pytest.mark.parametrize("headroom, expected", [(0, 1), (2048, 2), (100000, 3)])
-def test_memory_headroom_limits_dispatch(tmp_path, monkeypatch, headroom, expected):
+def test_memory_headroom_limits_dispatch(tmp_path, monkeypatch, headroom, expected, capsys):
     monkeypatch.setattr(corner_runner, "memory_headroom_mb", lambda: headroom)
     monkeypatch.setattr(corner_runner, "get_process_rss_mb", lambda _: 0)
     maximum = 0
@@ -345,6 +472,9 @@ def test_memory_headroom_limits_dispatch(tmp_path, monkeypatch, headroom, expect
     corner_runner.run_corner_processes(_short_worker, tasks, 3, check)
     assert maximum == expected
     assert len(list(tmp_path.glob("*.log"))) == 5
+    assert [line.split()[2] for line in capsys.readouterr().out.splitlines()] == [
+        f"{n}/5" for n in range(6)
+    ]
 
 
 def test_memory_reserves_host_and_cgroup_headroom(tmp_path, monkeypatch):

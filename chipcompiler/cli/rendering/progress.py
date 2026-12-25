@@ -17,6 +17,7 @@ from chipcompiler.data import StateEnum, is_finished_step_state
 from chipcompiler.data.types import ADVISORY_FLOW_STEPS
 from chipcompiler.engine.observers import event_sink_for_workspace
 from chipcompiler.utility.log import flush_cstdio
+from chipcompiler.utility.tool_log import LogMark, read_log_lines
 
 
 def supports_color(stream, mode, env=None):
@@ -81,7 +82,8 @@ def latest_log_line(path):
 
 
 class _IncrementalLogTail:
-    def __init__(self, path, step_name, stale_after=10.0):
+    def __init__(self, path, step_name, stale_after=10.0, since: LogMark | None = None):
+        self.since = since
         self.path = path
         self.step_name = step_name
         self.stale_after = stale_after
@@ -146,14 +148,17 @@ class _IncrementalLogTail:
         self.change_id = change_id
 
         try:
-            with open(self.path, encoding="utf-8", errors="replace") as f:
+            with open(self.path, "rb") as f:
+                if self.since is not None:
+                    self.offset = self.since.offset_in(f, os.fstat(f.fileno()))
+                    self.since = None
                 f.seek(self.offset)
-                chunk = f.read()
+                chunk = f.read().decode("utf-8", errors="replace")
                 self.offset = f.tell()
         except OSError:
             return []
 
-        self.fingerprint = self._fingerprint(stat.st_size)
+        self.fingerprint = self._fingerprint(self.offset)
         self.head = self._head()
         if not chunk:
             return []
@@ -370,6 +375,7 @@ def _render_step_completion(
     verbose=False,
     runtime=None,
     log_path=None,
+    since: LogMark | None = None,
 ):
     step_token = step.name
     if log_path is None:
@@ -407,13 +413,7 @@ def _render_step_completion(
             renderer.render_failure_context(format_failure(failure, color=color))
         if verbose:
             _maybe_render_failure_context(
-                renderer,
-                log_path,
-                rel_log,
-                step_token,
-                project,
-                run_id,
-                color,
+                renderer, log_path, rel_log, step_token, project, run_id, color, since
             )
     return finished
 
@@ -451,9 +451,8 @@ class RunProgressEventSink:
         self._delegate = delegate
         self._stop_event = None
         self._monitor = None
-        # (name, tool) -> (step token, log path) of started, uncompleted
-        # steps, in start order.
-        self._running: dict[tuple[str, str], tuple[str, str]] = {}
+        # Keep the attempt boundary across monitor restarts, in step start order.
+        self._running: dict[tuple[str, str], tuple[str, str | os.PathLike, LogMark | None]] = {}
         self.fatal_observer = bool(getattr(delegate, "fatal_observer", False))
 
     @property
@@ -472,7 +471,8 @@ class RunProgressEventSink:
         self._stop_monitor()
         step_token = step.name
         key = (step.name, step.tool)
-        self._running[key] = (step_token, getattr(getattr(step, "log", None), "file", "") or "")
+        log_path = getattr(getattr(step, "log", None), "file", "") or ""
+        self._running[key] = (step_token, log_path, LogMark.take(log_path))
         self._renderer.start_step(step_token, step.tool)
         self._start_monitor(key, "starting step...")
         try:
@@ -484,7 +484,7 @@ class RunProgressEventSink:
 
     def on_step_completed(self, step, state, error=None):
         self._stop_monitor()
-        self._running.pop((step.name, step.tool), None)
+        running = self._running.pop((step.name, step.tool), None)
         self._renderer.clear()
         self._delegate_call("on_step_completed", step, state, error)
         _render_step_completion(
@@ -495,7 +495,9 @@ class RunProgressEventSink:
             self._project,
             self._run_id,
             self._color,
-            verbose=self._verbose,
+            verbose=self._verbose and running is not None,
+            log_path=running[1] if running else None,
+            since=running[2] if running else None,
         )
         self._resume_monitor()
 
@@ -542,7 +544,7 @@ class RunProgressEventSink:
             self._start_monitor(key, f"running {self._running[key][0]}...")
 
     def _start_monitor(self, key, status):
-        step_token, log_path = self._running[key]
+        step_token, log_path, since = self._running[key]
         # On a terminal the monitor is a forked process: the parent renderer
         # never sees its writes. Put the first transient line through the
         # parent, so the parent's clear() removes whatever the monitor wrote.
@@ -552,6 +554,7 @@ class RunProgressEventSink:
             log_path,
             step_token,
             isolated=self._isolated,
+            since=since,
         )
 
     def _stop_monitor(self):
@@ -619,8 +622,9 @@ def _monitor_log_progress(
     stop_event,
     interval=_LOG_POLL_INTERVAL,
     stale_after=_LOG_STALE_AFTER,
+    since: LogMark | None = None,
 ):
-    tail = _IncrementalLogTail(log_path, step_name, stale_after=stale_after)
+    tail = _IncrementalLogTail(log_path, step_name, stale_after=stale_after, since=since)
     while not stop_event.is_set():
         renderer.running(tail.poll())
         stop_event.wait(interval)
@@ -638,6 +642,7 @@ def _start_log_monitor(
     isolated=False,
     interval=_LOG_POLL_INTERVAL,
     stale_after=_LOG_STALE_AFTER,
+    since: LogMark | None = None,
 ):
     if isolated:
         ctx = multiprocessing.get_context("fork")
@@ -647,7 +652,7 @@ def _start_log_monitor(
     monitor = worker_cls(
         target=_monitor_log_progress,
         args=(renderer, log_path, step_name, stop_event),
-        kwargs={"interval": interval, "stale_after": stale_after},
+        kwargs={"interval": interval, "stale_after": stale_after, "since": since},
         daemon=True,
     )
     monitor.start()
@@ -662,19 +667,14 @@ def _stop_log_monitor(stop_event, monitor, timeout=2.0):
         monitor.join(timeout=timeout)
 
 
-def _maybe_render_failure_context(renderer, log_path, rel_log, step_token, project, run_id, color):
-    if not log_path or not os.path.isfile(log_path):
-        return
-    try:
-        with open(log_path, errors="replace") as f:
-            raw = f.read()
-    except OSError:
-        return
-    log_lines = raw.splitlines()
-    if not log_lines:
+def _maybe_render_failure_context(
+    renderer, log_path, rel_log, step_token, project, run_id, color, since: LogMark | None = None
+):
+    log_lines = read_log_lines(log_path, since) or []
+    if not any(log_lines):
         return
 
-    ctx_lines = extract_error_context(log_lines)
+    ctx_lines = [line for line in extract_error_context(log_lines) if line.text]
     full_cmd = disclosure_cmd(f"ecc log {step_token}", project, run_id)
     block = format_error_context(rel_log, ctx_lines, full_cmd, color=color)
     renderer.render_failure_context(block)

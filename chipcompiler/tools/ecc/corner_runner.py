@@ -9,14 +9,18 @@ import multiprocessing
 import os
 import sys
 import time
+from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
 
 from chipcompiler.engine.memory import get_process_rss_mb, read_memory_status
 from chipcompiler.engine.worker import arm_parent_death_signal
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.utility.log import redirect_stdio_to_file
 from chipcompiler.utility.threads import env_thread_budget, thread_budget
+from chipcompiler.utility.tool_log import read_log_tail_since
 
 
 def corner_workers(workspace) -> int:
@@ -76,58 +80,124 @@ def isolated_corner_module(
         module.close()
 
 
+def emit_corner_progress(
+    completed: int,
+    total: int,
+    *,
+    latest: str | None = None,
+    elapsed_s: float | None = None,
+    active: Sequence[str] = (),
+    detail: str = "",
+) -> None:
+    """Publish one flushed line to the parent step log."""
+    parts = []
+    if latest:
+        duration = f" {elapsed_s:.1f}s" if elapsed_s is not None else ""
+        parts.append(f"latest: {latest}{duration}")
+    if active:
+        parts.append(f"active: {', '.join(active)}")
+    if detail:
+        parts.append(detail)
+    suffix = f" ({'; '.join(parts)})" if parts else ""
+    print(f"[progress] corners {completed}/{total} completed{suffix}", flush=True)
+
+
+@dataclass
+class _ActiveCorner:
+    log_path: Path
+    label: str
+    started_at: float = field(default_factory=time.monotonic)
+    last_line: str = ""
+
+
+def _heartbeat(completed: int, total: int, active: Sequence[_ActiveCorner], now: float) -> None:
+    for corner in active:
+        lines, _ = read_log_tail_since(corner.log_path, None)
+        if lines and lines[-1] != corner.last_line:
+            corner.last_line = lines[-1]
+            emit_corner_progress(completed, total, active=[corner.label], detail=lines[-1][:120])
+            return
+    elapsed = [f"{corner.label} {now - corner.started_at:.0f}s" for corner in active]
+    emit_corner_progress(completed, total, active=elapsed)
+
+
 def run_corner_processes(
     target: Callable[..., None],
     jobs: Sequence[tuple],
     workers: int,
     check: Callable[[], None],
+    *,
+    completed_offset: int = 0,
+    total_corners: int | None = None,
+    heartbeat_interval: float = 25.0,
 ) -> None:
     """Run `target(*job)` per job in spawned processes; the last job item is its log path."""
     context = multiprocessing.get_context("spawn")
-    active = []
-    pending = iter(jobs)
-    exhausted = False
+    active = {}
+    pending = deque(jobs)
+    completed = completed_offset
+    total = completed + len(jobs) if total_corners is None else total_corners
+    last_progress = None
     estimated_memory = max(1024, get_process_rss_mb(os.getpid()) * 2)
     try:
-        while active or not exhausted:
+        while active or pending:
             check()
             if active:
                 estimated_memory = max(
                     estimated_memory,
-                    *(get_process_rss_mb(process.pid) * 1.5 for process, _ in active),
+                    *(get_process_rss_mb(process.pid) * 1.5 for process in active),
                 )
-            while len(active) < workers and not exhausted:
+            while pending and len(active) < workers:
                 if active:
                     pending_memory = sum(
                         max(0, estimated_memory - get_process_rss_mb(process.pid))
-                        for process, _ in active
+                        for process in active
                     )
                     if memory_headroom_mb() < estimated_memory + pending_memory:
                         break
-                args = next(pending, None)
-                if args is None:
-                    exhausted = True
-                    break
+                args = pending.popleft()
+                log_path = Path(args[-1])
+                job = args[2] if len(args) > 2 and isinstance(args[2], dict) else {}
+                label = job.get("corner") or job.get("corner_label") or log_path.stem
+                log_path.unlink(missing_ok=True)
                 process = context.Process(target=target, args=args)
                 process.start()
-                active.append((process, args[-1]))
-            for process, log_path in active[:]:
+                active[process] = _ActiveCorner(log_path, label)
+            if last_progress is None:
+                emit_corner_progress(completed, total, active=[c.label for c in active.values()])
+                last_progress = time.monotonic()
+            for process in list(active):
                 if process.exitcode is None:
                     continue
                 process.join()
-                active.remove((process, log_path))
+                corner = active.pop(process)
                 exitcode = process.exitcode
                 process.close()
                 if exitcode != 0:
-                    raise RuntimeError(f"Corner worker exited with {exitcode}; log: {log_path}")
+                    raise RuntimeError(
+                        f"Corner worker exited with {exitcode}; log: {corner.log_path}"
+                    )
+                completed += 1
+                last_progress = time.monotonic()
+                emit_corner_progress(
+                    completed,
+                    total,
+                    latest=corner.label,
+                    elapsed_s=last_progress - corner.started_at,
+                    active=[c.label for c in active.values()],
+                )
             if active:
+                now = time.monotonic()
+                if now - last_progress >= heartbeat_interval:
+                    _heartbeat(completed, total, list(active.values()), now)
+                    last_progress = now
                 time.sleep(0.05)
         check()
     finally:
-        for process, _log_path in active:
+        for process in active:
             if process.is_alive():
                 process.terminate()
-        for process, _log_path in active:
+        for process in active:
             process.join(timeout=5)
             if process.is_alive():
                 process.kill()

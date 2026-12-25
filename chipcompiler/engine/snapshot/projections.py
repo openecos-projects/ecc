@@ -8,6 +8,7 @@ in the workspace files.
 
 import hashlib
 import math
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, TypeGuard
 
@@ -18,6 +19,7 @@ from chipcompiler.tools.ecc.power_artifacts import (
     power_report_source_path,
     step_power_summary_path,
 )
+from chipcompiler.tools.ecc.sta_artifacts import read_sta_published_corners
 from chipcompiler.tools.ecc.sta_qor import STA_REPORT_FILENAMES
 from chipcompiler.utility import JsonReadError, json_read_strict
 
@@ -180,7 +182,7 @@ def collect_workspace_projections(workspace: Any, workspace_id: str) -> dict[str
                     ("timing_paths", timing_root / "timing_paths.json"),
                 )
             )
-        if step_id.lower() == "sta":
+        if step_id.lower() == "sta" and succeeded:
             for relative_corner, feature_dir in _sta_corner_directories(step_dir, root):
                 report_dir = step_dir / "report" / relative_corner
                 for report_name in STA_REPORT_FILENAMES:
@@ -345,15 +347,31 @@ def _sta_corner_directories(step_dir: Path, root: Path) -> list[tuple[Path, Path
     feature_root = step_dir / "feature"
     if not feature_root.is_dir() or _has_symlink(feature_root, root):
         return []
+    published = read_sta_published_corners(feature_root)
+    candidates = (
+        (feature_root / corner / rc for corner, rc in published)
+        if published is not None
+        else _legacy_sta_directories(feature_root, root)
+    )
+    corners: list[tuple[Path, Path]] = []
+    for rc_dir in candidates:
+        if _has_symlink(rc_dir, root) or not rc_dir.is_dir():
+            continue
+        if any((rc_dir / name).is_file() for name in ("qor_summary.json", "timing_paths.json")):
+            corners.append((rc_dir.relative_to(feature_root), rc_dir))
+            if len(corners) >= _STA_CORNER_LIMIT:
+                break
+    return corners
+
+
+def _legacy_sta_directories(feature_root: Path, root: Path) -> Iterator[Path]:
     try:
         process_directories = sorted(feature_root.iterdir(), key=lambda path: path.name)
     except OSError:
-        return []
-    corners: list[tuple[Path, Path]] = []
+        return
     for process_dir in process_directories:
         if (
-            len(corners) >= _STA_CORNER_LIMIT
-            or not _safe_segment(process_dir.name)
+            not _safe_segment(process_dir.name)
             or not process_dir.is_dir()
             or _has_symlink(process_dir, root)
         ):
@@ -363,17 +381,8 @@ def _sta_corner_directories(step_dir: Path, root: Path) -> list[tuple[Path, Path
         except OSError:
             continue
         for rc_dir in rc_directories:
-            if not _safe_segment(rc_dir.name) or not rc_dir.is_dir() or _has_symlink(rc_dir, root):
-                continue
-            if not any(
-                (rc_dir / filename).is_file()
-                for filename in ("qor_summary.json", "timing_paths.json")
-            ):
-                continue
-            corners.append((Path(process_dir.name) / rc_dir.name, rc_dir))
-            if len(corners) >= _STA_CORNER_LIMIT:
-                return corners
-    return corners
+            if _safe_segment(rc_dir.name):
+                yield rc_dir
 
 
 def _safe_segment(value: object) -> TypeGuard[str]:

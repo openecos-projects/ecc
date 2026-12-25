@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from chipcompiler.data import (
     StateEnum,
+    StepEnum,
     Workspace,
     WorkspaceStep,
     is_finished_step_state,
@@ -28,8 +29,9 @@ from chipcompiler.data.handshake import (
     load_response,
 )
 from chipcompiler.data.step import recorded_step_directory
+from chipcompiler.data.step.cleanup import discard_step_analysis_and_checklist
 from chipcompiler.engine.workspace.provenance import drop_inherited_steps
-from chipcompiler.utility.path import path_is_within
+from chipcompiler.utility.path import optional_path, path_is_within
 
 if TYPE_CHECKING:
     from chipcompiler.engine.flow.runner import EngineFlow
@@ -339,7 +341,9 @@ def _run_selected(
                 steps=steps,
                 rerun=rerun,
                 observer=observer,
-                prepare_step=lambda step: _reset_output_dir(output_dirs[step.name]),
+                prepare_step=lambda step: _reset_step_artifacts(
+                    step, output_dirs[step.name], workspace=flow.workspace
+                ),
             )
 
     from chipcompiler.engine.execution import ExecutionPlan, execute
@@ -411,6 +415,29 @@ def _validated_output_dirs(workspace: Workspace, steps: list[WorkspaceStep]) -> 
             )
         output_dirs.append(resolved)
     return output_dirs
+
+
+def _reset_step_artifacts(step: WorkspaceStep, output_dir: Path, *, workspace: Workspace) -> None:
+    """Invalidate results only when the selected step is about to execute."""
+    from chipcompiler.engine.workspace.reset import _reset_step_subflow
+
+    _reset_output_dir(output_dir)
+    directory = output_dir.parent  # Already validated against step.directory.
+    subflow = optional_path(getattr(getattr(step, "subflow", None), "path", None))
+    if (
+        subflow is not None
+        and not subflow.is_symlink()
+        and subflow.parent.resolve() == directory
+        and subflow.is_file()
+    ):
+        _reset_step_subflow(step)
+
+    if step.name == StepEnum.STA.value:
+        from chipcompiler.tools.ecc.sta_artifacts import discard_sta_step_artifacts
+
+        discard_sta_step_artifacts(step, workspace=workspace, clear_corner_logs=True)
+    else:
+        discard_step_analysis_and_checklist(step)
 
 
 def _reset_output_dir(output_dir: Path) -> None:
