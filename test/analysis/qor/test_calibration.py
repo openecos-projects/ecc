@@ -5,6 +5,7 @@ from chipcompiler.analysis.qor.calibration import (
     clamp01,
     psi_cost,
     psi_target,
+    suggested_frequency_mhz,
 )
 
 
@@ -61,3 +62,30 @@ class TestClamp01:
         assert clamp01(-0.5) == 0.0
         assert clamp01(0.25) == 0.25
         assert clamp01(1.5) == 1.0
+
+
+class TestSuggestedFrequencyMhz:
+    # Guard band = 0.20 * 20ns = 4ns with the default fraction.
+    def test_slack_inside_the_guard_band_suggests_nothing(self):
+        assert suggested_frequency_mhz(20.0, 0.0, 0.20) is None
+        assert suggested_frequency_mhz(20.0, 2.0, 0.20) is None
+        assert suggested_frequency_mhz(20.0, 4.0, 0.20) is None  # band edge
+
+    def test_failing_setup_retargets_slower_with_the_guard_kept(self):
+        # period = 20 - (-2) + 4 = 26ns -> 38.46 MHz.
+        assert suggested_frequency_mhz(20.0, -2.0, 0.20) == pytest.approx(1000 / 26)
+
+    def test_excess_margin_retargets_faster_with_the_guard_kept(self):
+        # period = 20 - 16.622 + 4 = 7.378ns -> 135.54 MHz.
+        assert suggested_frequency_mhz(20.0, 16.622, 0.20) == pytest.approx(1000 / 7.378, rel=1e-6)
+
+    def test_impossible_slack_is_not_invented_into_a_target(self):
+        # Slack beyond the period implies a non-positive retarget period.
+        assert suggested_frequency_mhz(20.0, 25.0, 0.20) is None
+
+    def test_invalid_inputs_yield_no_suggestion(self):
+        assert suggested_frequency_mhz(0.0, -1.0, 0.20) is None
+        assert suggested_frequency_mhz(-20.0, -1.0, 0.20) is None
+        assert suggested_frequency_mhz(float("nan"), -1.0, 0.20) is None
+        assert suggested_frequency_mhz(20.0, float("inf"), 0.20) is None
+        assert suggested_frequency_mhz(20.0, -1.0, float("nan")) is None

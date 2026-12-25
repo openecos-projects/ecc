@@ -158,6 +158,15 @@ def format_text_report(
         )
     )
     lines.append(_row("Achieved Fmax", _fmt(timing.fmax_mhz, "MHz"), "Max operating frequency"))
+    if timing.suggested_frequency_mhz is not None:
+        lines.append(
+            _row(
+                "Suggested Fmax",
+                _fmt(timing.suggested_frequency_mhz, "MHz"),
+                f"Retarget with over-provision guard (period: "
+                f"{_fmt(timing.suggested_period_ns, 'ns')})",
+            )
+        )
     lines.append(
         _row(
             "Setup Slack (WNS / TNS)",
