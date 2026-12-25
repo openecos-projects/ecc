@@ -221,22 +221,26 @@ def test_insert_buffer_accepts_io_drivers_hierarchical_loads_and_explicit_nets(e
 def test_insert_buffer_rejects_name_collisions_before_touching_the_design(ecc):
     module, tmp_path = ecc
     before = _netlist(module, tmp_path, "before.v")
-    for edit in (
-        # An explicit net name that already exists...
-        InsertBuffer(
-            name="eco_buf0", cell_master="BUF2", net="n1", driver_pin="u0/Y", output_net="y"
+    for edit, code in (
+        (
+            InsertBuffer(
+                name="eco_buf0", cell_master="BUF2", net="n1", driver_pin="u0/Y", output_net="y"
+            ),
+            "OUTPUT_NET_EXISTS",
         ),
-        # ...and a buffer instance name that already exists.
-        InsertBuffer(name="u1", cell_master="BUF2", net="n1", driver_pin="u0/Y"),
+        (
+            InsertBuffer(name="u1", cell_master="BUF2", net="n1", driver_pin="u0/Y"),
+            "INSTANCE_EXISTS",
+        ),
     ):
-        with pytest.raises(EcoPlanError, match="already exists"):
+        with pytest.raises(EcoPlanError, match=code):
             insert_buffer(module, edit)
         assert _netlist(module, tmp_path, "after.v") == before
 
     # A generated net name that already exists is rejected just the same.
     assert module.create_net("n1__eco_buf0_in")
     before = _netlist(module, tmp_path, "before.v")
-    with pytest.raises(EcoPlanError, match="input_net already exists"):
+    with pytest.raises(EcoPlanError, match="INPUT_NET_EXISTS"):
         insert_buffer(
             module, InsertBuffer(name="eco_buf0", cell_master="BUF2", net="n1", driver_pin="u0/Y")
         )
