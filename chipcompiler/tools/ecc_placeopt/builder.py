@@ -1,0 +1,790 @@
+"""Step construction, CLI flag assembly, and configuration plumbing for ecc-placeopt."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from chipcompiler.data import EccStep, SkippableStepEnum, StepEnum, ToolName, Workspace
+from chipcompiler.data.step import new_step_directory
+from chipcompiler.data.workspace.sta_liberty import select_liberty_group
+from chipcompiler.tools.ecc import builder as ecc_builder
+from chipcompiler.tools.ecc.timing_constraints import step_tcl_path
+from chipcompiler.tools.subflow import SubFlow, stage_template
+from chipcompiler.utility import json_read, json_read_strict, json_write
+from chipcompiler.utility.path import require_path
+
+__all__ = [
+    "PLACEOPT_CMD_MANIFEST_NAME",
+    "PLACEOPT_TELEMETRY_NAME",
+    "PlaceOptModeSpec",
+    "PlaceOptSubFlow",
+    "build_placeopt_argv",
+    "build_step",
+    "build_step_config",
+    "build_step_space",
+    "deferred_step",
+    "placeopt_cmd_manifest_path",
+    "placeopt_dp_config_path",
+    "placeopt_macro_ppa_path",
+    "placeopt_macro_tcl_path",
+    "placeopt_staging_def",
+    "placeopt_staging_verilog",
+    "placeopt_telemetry_path",
+    "prepare_native_dreamplace_config",
+    "resolve_placeopt_mode",
+    "resolve_step_mode",
+    "step_shape",
+]
+
+PLACEOPT_CMD_MANIFEST_NAME = "placeopt_cmd.json"
+PLACEOPT_DP_CONFIG_NAME = "dreamplace_placeopt.json"
+PLACEOPT_TELEMETRY_NAME = "telemetry.json"
+PLACEOPT_STAGING_DEF_NAME = "placeopt_output.def"
+PLACEOPT_STAGING_VERILOG_NAME = "placeopt_output.v"
+PLACEOPT_MACRO_TCL_NAME = "macro_location.tcl"
+PLACEOPT_MACRO_PPA_NAME = "macro_ppa.json"
+
+_VALID_DR_MODES = frozenset({"fresh", "resident", "verified-native-gr"})
+_DR_MODE_ALIASES = {"verified_native_gr": "verified-native-gr"}
+_VALID_STA_BACKENDS = frozenset({"opensta", "ista_inc", "ista"})
+
+
+@dataclass(frozen=True)
+class PlaceOptModeSpec:
+    """Resolved ``ecc-placeopt`` CLI execution mode for one ``ecc`` step."""
+
+    mode: str
+    resume_from: str | None = None
+    stop_after: str | None = None
+    needs_sta: bool = True
+    needs_cts_config: bool = False
+    needs_rt_config: bool = False
+    needs_dp_config: bool = True
+    needs_sizer_config: bool = True
+    writes_verilog: bool = True
+
+
+_STEP_MODE_SPECS: Mapping[str, PlaceOptModeSpec] = {
+    "unified_flow": PlaceOptModeSpec(
+        mode="unified_flow",
+        needs_sta=True,
+        needs_cts_config=True,
+        needs_rt_config=True,
+        needs_dp_config=True,
+        needs_sizer_config=True,
+        writes_verilog=True,
+    ),
+    ToolName.PLACEOPT.value: PlaceOptModeSpec(
+        mode="unified_flow",
+        needs_sta=True,
+        needs_cts_config=True,
+        needs_rt_config=True,
+        needs_dp_config=True,
+        needs_sizer_config=True,
+        writes_verilog=True,
+    ),
+    StepEnum.MACRO_PLACEMENT.value: PlaceOptModeSpec(
+        mode="macro_placement",
+        needs_sta=False,
+        needs_dp_config=True,
+        needs_sizer_config=False,
+        writes_verilog=False,
+    ),
+    StepEnum.PREPLACE.value: PlaceOptModeSpec(
+        mode="unified_flow",
+        stop_after="preplace",
+        needs_sta=True,
+        needs_dp_config=False,
+        needs_sizer_config=True,
+        writes_verilog=True,
+    ),
+    StepEnum.PLACEMENT.value: PlaceOptModeSpec(
+        mode="place_opt_unified",
+        needs_sta=True,
+        needs_dp_config=True,
+        needs_sizer_config=True,
+        writes_verilog=True,
+    ),
+    StepEnum.DIFF_SIZING.value: PlaceOptModeSpec(
+        mode="diff_sizing",
+        needs_sta=True,
+        needs_dp_config=True,
+        needs_sizer_config=True,
+        writes_verilog=True,
+    ),
+    SkippableStepEnum.DIFF_OPT.value: PlaceOptModeSpec(
+        mode="diff_opt",
+        needs_sta=True,
+        needs_dp_config=True,
+        needs_sizer_config=True,
+        writes_verilog=True,
+    ),
+    StepEnum.CTS.value: PlaceOptModeSpec(
+        mode="ccopt_unified",
+        resume_from="cts",
+        stop_after="cts",
+        needs_sta=True,
+        needs_cts_config=True,
+        needs_dp_config=False,
+        needs_sizer_config=True,
+        writes_verilog=True,
+    ),
+    StepEnum.LEGALIZATION.value: PlaceOptModeSpec(
+        mode="legalization",
+        needs_sta=False,
+        needs_dp_config=True,
+        needs_sizer_config=False,
+        writes_verilog=False,
+    ),
+    SkippableStepEnum.TIMING_OPT.value: PlaceOptModeSpec(
+        mode="route_opt_unified",
+        resume_from="global_route",
+        stop_after="post_gr",
+        needs_sta=True,
+        needs_cts_config=False,
+        needs_rt_config=True,
+        needs_dp_config=False,
+        needs_sizer_config=True,
+        writes_verilog=True,
+    ),
+    StepEnum.ROUTING.value: PlaceOptModeSpec(
+        mode="route_opt_unified",
+        resume_from="global_route",
+        needs_sta=True,
+        needs_cts_config=False,
+        needs_rt_config=True,
+        needs_dp_config=False,
+        needs_sizer_config=True,
+        writes_verilog=True,
+    ),
+}
+
+
+def resolve_placeopt_mode(
+    step_name: str,
+    *,
+    explicit_mode: str | None = None,
+) -> PlaceOptModeSpec:
+    """Map an ``ecc`` step name (or explicit override) to its CLI mode spec."""
+    if explicit_mode:
+        cleaned = explicit_mode.strip()
+        if cleaned in _STEP_MODE_SPECS:
+            return _STEP_MODE_SPECS[cleaned]
+        return PlaceOptModeSpec(
+            mode=cleaned,
+            needs_sta=cleaned not in {"legalization", "macro_placement"},
+            needs_cts_config=cleaned in {"unified_flow", "ccopt_unified"},
+            needs_rt_config=cleaned in {"unified_flow", "route_opt_unified"},
+            needs_dp_config=cleaned
+            in {
+                "unified_flow",
+                "place_opt_unified",
+                "placement",
+                "legalization",
+                "macro_placement",
+            },
+            needs_sizer_config=cleaned not in {"legalization", "macro_placement"},
+            writes_verilog=cleaned not in {"legalization", "macro_placement"},
+        )
+    return _STEP_MODE_SPECS.get(step_name, _STEP_MODE_SPECS["unified_flow"])
+
+
+class PlaceOptSubFlow(SubFlow):
+    """Two-stage sub-flow (execute binary, publish artifacts) for ecc-placeopt steps."""
+
+    def stages(self) -> tuple[str, ...]:
+        return ("run placeopt", "save data")
+
+    def build_sub_flow(self) -> list[dict[str, Any]]:
+        self.workspace_step.subflow.steps = [stage_template(name) for name in self.stages()]
+        self.save()
+        return self.workspace_step.subflow.steps
+
+    def reset_stages(self) -> list[dict[str, Any]]:
+        self.workspace_step.subflow.steps = [stage_template(name) for name in self.stages()]
+        self.save()
+        return self.workspace_step.subflow.steps
+
+
+def step_shape(
+    workspace: Workspace,
+    step_name: str,
+    output_def: Path | None = None,
+    output_verilog: Path | None = None,
+    *,
+    step_directory: Path | None = None,
+) -> tuple[Path, Path, Path]:
+    """Canonical ``ecc_placeopt`` step directory and default output paths."""
+    directory = step_directory or Path(workspace.directory) / new_step_directory(
+        step_name, ToolName.PLACEOPT.value
+    )
+    if output_def is None:
+        output_def = directory / "output" / f"{workspace.design.name}_{step_name}.def.gz"
+    if output_verilog is None:
+        output_verilog = directory / "output" / f"{workspace.design.name}_{step_name}.v.gz"
+    return directory, output_def, output_verilog
+
+
+def deferred_step(
+    workspace: Workspace,
+    step_name: str,
+    input_def: Path | None,
+    input_verilog: Path | None,
+    input_db: Path | str | None,
+    output_def: Path | None = None,
+    output_verilog: Path | None = None,
+    *,
+    step_directory: Path | None = None,
+) -> EccStep:
+    """Path-only ``ecc_placeopt`` step for deferred creation."""
+    directory, output_def, output_verilog = step_shape(
+        workspace, step_name, output_def, output_verilog, step_directory=step_directory
+    )
+    return ecc_builder.build_step(
+        workspace=workspace,
+        step_name=step_name,
+        input_def=input_def,
+        input_verilog=input_verilog,
+        input_db=input_db,
+        output_def=output_def,
+        output_verilog=output_verilog,
+        tool=ToolName.PLACEOPT.value,
+        step_directory=directory,
+    )
+
+
+def build_step(
+    workspace: Workspace,
+    step_name: str,
+    input_def: Path | None,
+    input_verilog: Path | None,
+    input_db: Path | str | None = None,
+    output_def: Path | None = None,
+    output_verilog: Path | None = None,
+    output_gds: Path | None = None,
+    *,
+    step_directory: Path | None = None,
+    input_gds: Path | None = None,
+) -> EccStep:
+    directory, output_def, output_verilog = step_shape(
+        workspace, step_name, output_def, output_verilog, step_directory=step_directory
+    )
+    step = ecc_builder.build_step(
+        workspace=workspace,
+        step_name=step_name,
+        input_def=input_def,
+        input_verilog=input_verilog,
+        input_db=input_db,
+        output_def=output_def,
+        output_verilog=output_verilog,
+        output_gds=output_gds,
+        tool=ToolName.PLACEOPT.value,
+        step_directory=directory,
+        input_gds=input_gds,
+    )
+    script_dir = step.script.dir or directory / "script"
+    step.script.main = script_dir / PLACEOPT_CMD_MANIFEST_NAME
+    step.report.step = (step.report.dir or directory / "report") / PLACEOPT_TELEMETRY_NAME
+    if step_name == StepEnum.PREPLACE.value:
+        step.output.db = None
+    return step
+
+
+def build_step_space(step: EccStep) -> None:
+    ecc_builder.build_step_space(step)
+    workdir = _step_workdir(step)
+    workdir.mkdir(parents=True, exist_ok=True)
+
+
+def _step_workdir(step: EccStep) -> Path:
+    workdir = step.data.workdir_for(step.name)
+    if workdir is not None:
+        return Path(workdir)
+    if step.data.dir is not None:
+        return Path(step.data.dir) / "placeopt"
+    return require_path(step.directory, "placeopt step directory") / "data" / "placeopt"
+
+
+def placeopt_cmd_manifest_path(step: EccStep) -> Path:
+    if step.script.main is not None:
+        return Path(step.script.main)
+    script_dir = require_path(step.script.dir, "placeopt script directory")
+    return script_dir / PLACEOPT_CMD_MANIFEST_NAME
+
+
+def placeopt_dp_config_path(step: EccStep) -> Path:
+    script_dir = step.script.dir or (
+        require_path(step.directory, "placeopt step directory") / "script"
+    )
+    return Path(script_dir) / PLACEOPT_DP_CONFIG_NAME
+
+
+def placeopt_telemetry_path(step: EccStep) -> Path:
+    if step.report.step is not None:
+        return Path(step.report.step)
+    report_dir = require_path(step.report.dir, "placeopt report directory")
+    return report_dir / PLACEOPT_TELEMETRY_NAME
+
+
+def placeopt_staging_def(step: EccStep) -> Path:
+    return _step_workdir(step) / PLACEOPT_STAGING_DEF_NAME
+
+
+def placeopt_staging_verilog(step: EccStep) -> Path:
+    return _step_workdir(step) / PLACEOPT_STAGING_VERILOG_NAME
+
+
+def placeopt_macro_tcl_path(step: EccStep) -> Path:
+    output_dir = require_path(step.output.dir, "placeopt output directory")
+    return output_dir / PLACEOPT_MACRO_TCL_NAME
+
+
+def placeopt_macro_ppa_path(step: EccStep) -> Path:
+    report_dir = require_path(step.report.dir, "placeopt report directory")
+    return report_dir / PLACEOPT_MACRO_PPA_NAME
+
+
+def _read_json_optional(path: Path | str | None) -> dict[str, Any]:
+    if not path:
+        return {}
+    resolved = Path(path)
+    if not resolved.is_file():
+        return {}
+    data = json_read(resolved)
+    return data if isinstance(data, dict) else {}
+
+
+def _resolve_pdk_relative(workspace: Workspace, raw: object) -> Path | None:
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    path = Path(text).expanduser()
+    if path.is_absolute():
+        return path
+    pdk_root = getattr(workspace.pdk, "root", None)
+    if pdk_root:
+        candidate = Path(pdk_root) / path
+        if candidate.exists():
+            return candidate
+        return candidate
+    return Path(workspace.directory) / path
+
+
+def _select_sta_corner_libs(
+    workspace: Workspace,
+    corner: str,
+    rc_corner: str = "",
+) -> list[Path]:
+    sta_config = _read_json_optional(workspace.config.get(StepEnum.STA.value))
+    groups = sta_config.get("liberty", [])
+    if not isinstance(groups, list) or not groups:
+        return []
+    if not any(isinstance(g, dict) and g.get("corner") == corner for g in groups):
+        return []
+    selected = select_liberty_group(groups, corner, rc_corner)
+    if selected is None:
+        return []
+    paths: list[Path] = []
+    for key in ("path", "min_path" if corner == "MIN" else "max_path"):
+        entries = selected.get(key, [])
+        if isinstance(entries, Sequence) and not isinstance(entries, (str, bytes)):
+            for entry in entries:
+                if entry:
+                    paths.append(Path(entry))
+    return paths
+
+
+def _collect_late_libs(workspace: Workspace, sizer_cfg: Mapping[str, Any]) -> list[Path]:
+    setup_stage = sizer_cfg.get("setup_stage", {})
+    rc_corner = ""
+    if isinstance(setup_stage, Mapping):
+        gr_rc = setup_stage.get("global_routing_rc", {})
+        if isinstance(gr_rc, Mapping):
+            rc_corner = str(gr_rc.get("corner", "")).partition("/")[2]
+    for corner in ("TYP", "MAX"):
+        libs = _select_sta_corner_libs(workspace, corner, rc_corner)
+        if libs:
+            return libs
+    return [Path(path) for path in (workspace.pdk.libs or []) if path]
+
+
+def _collect_early_libs(workspace: Workspace, sizer_cfg: Mapping[str, Any]) -> list[Path]:
+    hold_stage = sizer_cfg.get("hold_stage", {})
+    rc_corner = ""
+    if isinstance(hold_stage, Mapping):
+        gr_rc = hold_stage.get("global_routing_rc", {})
+        if isinstance(gr_rc, Mapping):
+            rc_corner = str(gr_rc.get("corner", "")).partition("/")[2]
+    return _select_sta_corner_libs(workspace, "MIN", rc_corner)
+
+
+def _extract_route_layers(
+    workspace: Workspace, sizer_cfg: Mapping[str, Any]
+) -> tuple[str | None, str | None]:
+    min_layer = sizer_cfg.get("min_route_layer")
+    max_layer = sizer_cfg.get("max_route_layer")
+    routing_cfg = _read_json_optional(workspace.config.get(StepEnum.ROUTING.value))
+    rt_section = routing_cfg.get("RT", {})
+    if isinstance(rt_section, Mapping):
+        if not min_layer:
+            min_layer = rt_section.get("-bottom_routing_layer")
+        if not max_layer:
+            max_layer = rt_section.get("-top_routing_layer")
+    return (
+        str(min_layer).strip() if min_layer else None,
+        str(max_layer).strip() if max_layer else None,
+    )
+
+
+def _finite_float(value: object, *, field_name: str) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        parsed = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"ecc-placeopt {field_name} must be numeric, got {value!r}") from exc
+    if not math.isfinite(parsed):
+        raise ValueError(f"ecc-placeopt {field_name} must be finite, got {value!r}")
+    return parsed
+
+
+def _positive_int(value: object, *, field_name: str) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        parsed = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"ecc-placeopt {field_name} must be an integer, got {value!r}") from exc
+    if parsed <= 0:
+        raise ValueError(f"ecc-placeopt {field_name} must be positive, got {value!r}")
+    return parsed
+
+
+def _extract_captbl_fields(
+    workspace: Workspace, sizer_cfg: Mapping[str, Any]
+) -> tuple[Path | None, Path | None, float | None, float | None]:
+    pdk_captbl = getattr(workspace.pdk, "captbl", None)
+    pdk_early_captbl = getattr(workspace.pdk, "early_res_captbl", None)
+
+    late_raw = sizer_cfg.get("captbl") or pdk_captbl
+    early_raw = sizer_cfg.get("early_res_captbl") or pdk_early_captbl
+    late_temp = _finite_float(sizer_cfg.get("late_temp_c"), field_name="late_temp_c")
+    early_temp = _finite_float(sizer_cfg.get("early_temp_c"), field_name="early_temp_c")
+    return (
+        _resolve_pdk_relative(workspace, late_raw),
+        _resolve_pdk_relative(workspace, early_raw),
+        late_temp,
+        early_temp,
+    )
+
+
+def _extract_dont_use(sizer_cfg: Mapping[str, Any]) -> list[str]:
+    raw = sizer_cfg.get("dont_use", [])
+    if isinstance(raw, str):
+        return [raw.strip()] if raw.strip() else []
+    if isinstance(raw, Sequence):
+        return [str(item).strip() for item in raw if str(item).strip()]
+    return []
+
+
+def resolve_step_mode(
+    workspace: Workspace,
+    step: EccStep,
+    *,
+    explicit_mode: str | None = None,
+) -> PlaceOptModeSpec:
+    """Resolve the single effective ``PlaceOptModeSpec`` shared by builder, manifest, and runner."""
+    sizer_cfg = _read_json_optional(workspace.config.get("sizer"))
+    placeopt_cfg = sizer_cfg.get("placeopt", {})
+    if not isinstance(placeopt_cfg, Mapping):
+        placeopt_cfg = {}
+    mode_override = explicit_mode or (
+        str(placeopt_cfg["mode"]).strip() if placeopt_cfg.get("mode") else None
+    )
+    return resolve_placeopt_mode(step.name, explicit_mode=mode_override)
+
+
+def _normalize_native_dreamplace_dict(
+    raw: Mapping[str, Any],
+    spec: PlaceOptModeSpec,
+) -> dict[str, Any]:
+    """Normalize a workspace DreamPlace JSON baseline for native ``ecc-placeopt`` loading.
+
+    Raw ``ecc`` defaults (e.g. ``dreamplace_ecc.json``) carry legacy Python-resolver
+    sentinels (``timing_surrogate_mode="auto"``, ``sizing_parameterization="logits"``,
+    ``buffering_candidate_strategy="continuous"``, ``joint_segment_virtual_density_enabled=0``)
+    that native ``config_loader`` / ``flow_config`` reject when marked explicit.
+    """
+    params = dict(raw)
+
+    # Always resolve unsupported "auto" sentinel for timing_surrogate_mode.
+    surrogate = str(params.get("timing_surrogate_mode", "") or "").strip().lower()
+    if surrogate in {"", "auto"}:
+        params["timing_surrogate_mode"] = "lut_only"
+
+    if spec.mode in {"unified_flow", "place_opt_unified", "placement"}:
+        params.setdefault("flow_kind", "placement")
+        timing_opt_on = params.get("timing_opt_enabled", 0)
+        if str(timing_opt_on).strip().lower() not in {"0", "false", "off", "no", ""}:
+            if str(params.get("sizing_parameterization", "logits")).strip().lower() == "logits":
+                params["sizing_parameterization"] = "real_size"
+            if (
+                str(params.get("buffering_candidate_strategy", "continuous")).strip().lower()
+                == "continuous"
+            ):
+                params["buffering_candidate_strategy"] = "discrete_net_gradient"
+            if not params.get("joint_segment_virtual_density_enabled"):
+                params["joint_segment_virtual_density_enabled"] = 1
+    elif spec.mode == "diff_sizing":
+        params["flow_kind"] = "sizing"
+        params["placement_sizing_mode"] = "size_only"
+        params["sizing_parameterization"] = "real_size"
+        params["timing_opt_enabled"] = 0
+    elif spec.mode == "diff_opt":
+        params["flow_kind"] = "placement"
+        if str(params.get("sizing_parameterization", "logits")).strip().lower() == "logits":
+            params["sizing_parameterization"] = "real_size"
+        if (
+            str(params.get("buffering_candidate_strategy", "continuous")).strip().lower()
+            == "continuous"
+        ):
+            params["buffering_candidate_strategy"] = "discrete_net_gradient"
+        if not params.get("joint_segment_virtual_density_enabled"):
+            params["joint_segment_virtual_density_enabled"] = 1
+    elif spec.mode in {"macro_placement", "legalization"}:
+        params["with_sta"] = 0
+        params["timing_opt_enabled"] = 0
+        params["diff_timing_driven_placement"] = 0
+        params["differentiable_timing_obj"] = 0
+        params["timing_eval_flag"] = 0
+        params["timing_placement_carrier"] = "direct_loss"
+
+    return params
+
+
+def prepare_native_dreamplace_config(
+    workspace: Workspace,
+    step: EccStep,
+    spec: PlaceOptModeSpec,
+) -> Path | None:
+    """Write a native-compatible step DreamPlace JSON under ``<step>/script/``."""
+    raw_path = workspace.config.get("dreamplace")
+    if not raw_path:
+        return None
+    raw_data = json_read_strict(Path(raw_path))
+    if not isinstance(raw_data, Mapping):
+        raise ValueError(
+            f"ecc-placeopt dreamplace config {raw_path} must be a JSON object, "
+            f"got {type(raw_data).__name__}"
+        )
+    normalized = _normalize_native_dreamplace_dict(raw_data, spec)
+    out_path = placeopt_dp_config_path(step)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if not json_write(file_path=out_path, data=normalized):
+        raise OSError(f"Failed to write native ecc-placeopt config: {out_path}")
+    return out_path
+
+
+def build_placeopt_argv(
+    workspace: Workspace,
+    step: EccStep,
+    *,
+    input_def: Path | None = None,
+    output_def: Path | None = None,
+    output_verilog: Path | None = None,
+    telemetry_json: Path | None = None,
+    explicit_mode: str | None = None,
+    mode_spec: PlaceOptModeSpec | None = None,
+    dr_mode: str | None = None,
+    sta_backend: str | None = None,
+    sta_threads: int | None = None,
+    rt_threads: int | None = None,
+    checkpoint_dir: Path | None = None,
+) -> list[str]:
+    """Assemble the exact CLI argument list (excluding executable) for ``ecc-placeopt``."""
+    sizer_path = workspace.config.get("sizer")
+    sizer_cfg = _read_json_optional(sizer_path)
+    placeopt_cfg = sizer_cfg.get("placeopt", {})
+    if not isinstance(placeopt_cfg, Mapping):
+        placeopt_cfg = {}
+
+    spec = (
+        mode_spec
+        if mode_spec is not None
+        else resolve_step_mode(workspace, step, explicit_mode=explicit_mode)
+    )
+
+    argv: list[str] = ["--mode", spec.mode]
+    if spec.resume_from:
+        argv.extend(["--resume-from", spec.resume_from])
+    if spec.stop_after:
+        argv.extend(["--stop-after", spec.stop_after])
+
+    if spec.needs_dp_config and workspace.config.get("dreamplace"):
+        native_dp_cfg = prepare_native_dreamplace_config(workspace, step, spec)
+        if native_dp_cfg is not None:
+            argv.extend(["--config", str(native_dp_cfg)])
+
+    db_cfg = workspace.config.get("db")
+    if db_cfg:
+        argv.extend(["--db-config", str(db_cfg)])
+
+    if spec.needs_sizer_config and sizer_path:
+        argv.extend(["--sizer-config", str(sizer_path)])
+
+    cts_cfg = workspace.config.get(StepEnum.CTS.value)
+    if spec.needs_cts_config and cts_cfg:
+        argv.extend(["--cts-config", str(cts_cfg)])
+
+    rt_cfg = workspace.config.get(StepEnum.ROUTING.value)
+    if spec.needs_rt_config and rt_cfg:
+        argv.extend(["--rt-config", str(rt_cfg)])
+
+    resolved_in_def = input_def or step.input.def_
+    if resolved_in_def:
+        argv.extend(["--def", str(resolved_in_def)])
+
+    design_name = workspace.design.top_module or workspace.design.name
+    argv.extend(["--design", str(design_name)])
+    argv.extend(["--result-dir", str(_step_workdir(step))])
+
+    if spec.needs_sta:
+        backend = (sta_backend or str(placeopt_cfg.get("sta_backend", "opensta"))).strip().lower()
+        if backend not in _VALID_STA_BACKENDS:
+            raise ValueError(
+                f"invalid ecc-placeopt sta_backend {backend!r}; expected one of "
+                f"{sorted(_VALID_STA_BACKENDS)}"
+            )
+        argv.extend(["--sta-backend", backend])
+
+        resolved_sta_threads = sta_threads or _positive_int(
+            placeopt_cfg.get("sta_threads"), field_name="sta_threads"
+        )
+        if resolved_sta_threads is not None:
+            argv.extend(["--sta-threads", str(resolved_sta_threads)])
+
+        resolved_rt_threads = rt_threads or _positive_int(
+            placeopt_cfg.get("rt_threads"), field_name="rt_threads"
+        )
+        if resolved_rt_threads is not None:
+            argv.extend(["--rt-threads", str(resolved_rt_threads)])
+
+        sdc_path = step_tcl_path(workspace, step)
+        if sdc_path is not None:
+            argv.extend(["--sdc", str(sdc_path)])
+
+        for lib in _collect_late_libs(workspace, sizer_cfg):
+            argv.extend(["--lib", str(lib)])
+        for min_lib in _collect_early_libs(workspace, sizer_cfg):
+            argv.extend(["--min-lib", str(min_lib)])
+
+        late_captbl, early_captbl, late_temp, early_temp = _extract_captbl_fields(
+            workspace, sizer_cfg
+        )
+        if late_captbl is not None:
+            argv.extend(["--captbl", str(late_captbl)])
+        if early_captbl is not None:
+            argv.extend(["--early-res-captbl", str(early_captbl)])
+        if late_temp is not None:
+            argv.extend(["--late-temp-c", f"{late_temp:g}"])
+        if early_temp is not None:
+            argv.extend(["--early-temp-c", f"{early_temp:g}"])
+
+        min_layer, max_layer = _extract_route_layers(workspace, sizer_cfg)
+        if min_layer:
+            argv.extend(["--min-route-layer", min_layer])
+        if max_layer:
+            argv.extend(["--max-route-layer", max_layer])
+
+        hold_margin = _finite_float(
+            sizer_cfg.get("hold_margin", placeopt_cfg.get("hold_margin")),
+            field_name="hold_margin",
+        )
+        if hold_margin is not None:
+            argv.extend(["--hold-margin", f"{hold_margin:g}"])
+
+        max_fanout = _positive_int(sizer_cfg.get("max_fanout"), field_name="max_fanout")
+        if max_fanout is not None:
+            argv.extend(["--max-fanout", str(max_fanout)])
+
+        max_util = _finite_float(sizer_cfg.get("max_utilization"), field_name="max_utilization")
+        if max_util is not None:
+            if not (0.0 < max_util <= 1.0):
+                raise ValueError(f"ecc-placeopt max_utilization must be in (0, 1], got {max_util}")
+            argv.extend(["--max-utilization", f"{max_util:g}"])
+
+        for pattern in _extract_dont_use(sizer_cfg):
+            argv.extend(["--dont-use", pattern])
+
+    if spec.needs_rt_config:
+        if "enable_detailed_route" in placeopt_cfg:
+            enable_dr = placeopt_cfg["enable_detailed_route"]
+            if isinstance(enable_dr, bool):
+                argv.extend(["--enable-detailed-route", "1" if enable_dr else "0"])
+            elif isinstance(enable_dr, int) and enable_dr in (0, 1):
+                argv.extend(["--enable-detailed-route", str(enable_dr)])
+            else:
+                raise ValueError(
+                    f"invalid ecc-placeopt enable_detailed_route {enable_dr!r}; "
+                    "expected bool or 0/1"
+                )
+        resolved_dr_mode = dr_mode or (
+            str(placeopt_cfg["dr_mode"]).strip().lower() if placeopt_cfg.get("dr_mode") else None
+        )
+        if resolved_dr_mode is not None:
+            resolved_dr_mode = _DR_MODE_ALIASES.get(resolved_dr_mode, resolved_dr_mode)
+            if resolved_dr_mode not in _VALID_DR_MODES:
+                raise ValueError(
+                    f"invalid ecc-placeopt dr_mode {resolved_dr_mode!r}; expected one of "
+                    f"{sorted(_VALID_DR_MODES)}"
+                )
+            argv.extend(["--dr-mode", resolved_dr_mode])
+
+    if checkpoint_dir is not None:
+        argv.extend(["--checkpoint-dir", str(checkpoint_dir)])
+
+    resolved_out_def = output_def or placeopt_staging_def(step)
+    argv.extend(["--output-def", str(resolved_out_def)])
+
+    if spec.writes_verilog:
+        resolved_out_v = output_verilog or placeopt_staging_verilog(step)
+        argv.extend(["--output-verilog", str(resolved_out_v)])
+
+    if spec.mode == "macro_placement":
+        argv.extend(["--macro-tcl", str(placeopt_macro_tcl_path(step))])
+        argv.extend(["--ppa", str(placeopt_macro_ppa_path(step))])
+
+    resolved_tel = telemetry_json or placeopt_telemetry_path(step)
+    argv.extend(["--telemetry-json", str(resolved_tel)])
+    return argv
+
+
+def build_step_config(workspace: Workspace, step: EccStep) -> None:
+    """Persist the deterministic ``ecc-placeopt`` invocation manifest and subflow."""
+    manifest_path = placeopt_cmd_manifest_path(step)
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    spec = resolve_step_mode(workspace, step)
+    argv = build_placeopt_argv(workspace, step, mode_spec=spec)
+    payload = {
+        "schema_version": 1,
+        "step_name": step.name,
+        "tool": ToolName.PLACEOPT.value,
+        "mode": spec.mode,
+        "resume_from": spec.resume_from,
+        "stop_after": spec.stop_after,
+        "writes_verilog": spec.writes_verilog,
+        "argv": argv,
+        "staging_def": str(placeopt_staging_def(step)),
+        "staging_verilog": str(placeopt_staging_verilog(step)) if spec.writes_verilog else None,
+        "telemetry_json": str(placeopt_telemetry_path(step)),
+    }
+    json_write(file_path=manifest_path, data=payload)
+
+    subflow = PlaceOptSubFlow(workspace=workspace, workspace_step=step)
+    subflow.build_sub_flow()

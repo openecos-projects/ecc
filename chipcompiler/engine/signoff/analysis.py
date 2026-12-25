@@ -124,6 +124,11 @@ class CollectorAnalysisMixin:
             from chipcompiler.tools.ecc_sizer.metrics import build_step_metrics
 
             checker_class = SizerChecklist
+        elif step.tool == ToolName.PLACEOPT:
+            from chipcompiler.tools.ecc_placeopt.checklist import PlaceOptChecklist
+            from chipcompiler.tools.ecc_placeopt.metrics import build_step_metrics
+
+            checker_class = PlaceOptChecklist
         elif step.tool == ToolName.DREAMPLACE:
             from chipcompiler.tools.ecc.metrics import build_step_metrics
             from chipcompiler.tools.ecc_dreamplace.checklist import DreamplaceChecklist

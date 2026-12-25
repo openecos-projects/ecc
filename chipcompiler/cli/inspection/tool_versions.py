@@ -84,6 +84,22 @@ def klayout_version() -> str:
     return distribution_version("klayout")
 
 
+def placeopt_version() -> str:
+    from chipcompiler.tools.ecc_placeopt.utility import (
+        get_placeopt_runtime,
+        parse_placeopt_version,
+    )
+
+    command, env = get_placeopt_runtime()
+    if not command:
+        return NOT_INSTALLED
+    output = _query(command + ["--version"], env)
+    if not output:
+        return UNKNOWN
+    parsed = parse_placeopt_version(output)
+    return parsed.version if parsed is not None else output.splitlines()[0].strip()
+
+
 def kepler_formal_version() -> str:
     from chipcompiler.tools.kepler_formal.utility import get_kepler_formal_runtime
 
@@ -98,6 +114,7 @@ def tool_versions() -> dict[str, str]:
     return {
         "yosys": yosys_version(),
         "sizer": sizer_version(),
+        "placeopt": placeopt_version(),
         "klayout": klayout_version(),
         "kepler_formal": kepler_formal_version(),
     }

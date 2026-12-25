@@ -453,6 +453,7 @@ class ToolName(StrEnum):
     ECC = "ecc"
     DREAMPLACE = "dreamplace"
     SIZER = "sizer"
+    PLACEOPT = "placeopt"
     KEPLER_FORMAL = "kepler_formal"
     # Post-harden physical signoff/finishing tool and layout-image backend.
     KLAYOUT = "klayout"
