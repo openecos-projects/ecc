@@ -74,16 +74,14 @@ def _load_step(workspace, name, *, resetting=False):
     return step, output
 
 
-def _geometry_schema_version(output: Path) -> int:
+def _geometry_schema_version(output: Path) -> int | None:
     # Shape IDs belong to the published geometry, not the edit patch format.
     try:
         fields = read_manifest(output / "geometry" / GEOMETRY_MANIFEST_FILENAME)
-    except (OSError, UnicodeDecodeError):
-        return 2
-    version = fields.get("schema_version", "2")
-    if version not in ("1", "2"):
-        raise ValueError(f"Unsupported geometry schema_version: {version!r}")
-    return int(version)
+    except (OSError, ValueError):
+        return None
+    version = fields.get("schema_version")
+    return int(version) if version in ("1", "2") else None
 
 
 def _worker(workspace, step, action, patch, source, stage):

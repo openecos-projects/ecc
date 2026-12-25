@@ -535,12 +535,6 @@ class ECCToolsModule:
     ) -> dict[str, Any]:
         apply = self.ecc.layout_edit_apply
         kwargs = schema_kwargs(apply, "geometry_schema_version", geometry_schema_version)
-        if (
-            geometry_schema_version == 2
-            and not kwargs
-            and any("shape_id" in op.get("target", {}) for op in patch["ops"])
-        ):
-            raise ValueError("Installed ecc_py cannot resolve v2 geometry shape IDs")
         return json.loads(
             apply(json.dumps(patch), dry_run=dry_run, snap_to_grid=snap_to_grid, **kwargs)
         )

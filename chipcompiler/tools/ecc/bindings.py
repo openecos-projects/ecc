@@ -20,4 +20,6 @@ def schema_kwargs(function: Callable, key: str, version: int | None) -> dict[str
         supported = key in parameters or any(
             p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values()
         )
+    if not supported and version == 2:
+        raise ValueError(f"Installed ecc_py does not support {key}=2")
     return {key: version} if supported else {}

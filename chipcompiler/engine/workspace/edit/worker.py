@@ -9,9 +9,24 @@ from chipcompiler.engine.worker import arm_parent_death_signal, spawn, terminate
 from chipcompiler.engine.workspace.edit.patch import canonical_patch
 from chipcompiler.tools.ecc.bindings import schema_kwargs
 from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.geometry import read_manifest
+
+
+def _rejected(code: str, message: str):
+    return {"ok": False, "diagnostics": [{"severity": "error", "code": code, "message": message}]}
 
 
 def execute(request, stage):
+    version = request.get("geometry_schema_version")
+    if version is None:
+        patch = request.get("patch")
+        if patch and any("shape_id" in op.get("target", {}) for op in patch["ops"]):
+            return _rejected(
+                "geometry_schema_unknown",
+                "Cannot resolve shape_id without a valid source geometry manifest schema_version",
+            )
+        version = 2
+
     module = ECCToolsModule()
     module.init_config(request["config"], str(stage), str(stage))
     module.init_techlef(request["tech"])
@@ -22,22 +37,12 @@ def execute(request, stage):
     action = request["action"]
     if action == "inspect":
         return design
-    version = request.get("geometry_schema_version", 2)
     result = {}
     if action != "reset":
         patch = request["patch"]
         dbu = design["dbu_per_micron"]
         if patch["units"] == "dbu" and patch.get("dbu_per_micron", dbu) != dbu:
-            return {
-                "ok": False,
-                "diagnostics": [
-                    {
-                        "severity": "error",
-                        "code": "dbu_mismatch",
-                        "message": "Patch DBU per micron differs from the loaded design",
-                    }
-                ],
-            }
+            return _rejected("dbu_mismatch", "Patch DBU per micron differs from the loaded design")
         patch = canonical_patch(patch, dbu)
         result = module.layout_edit_apply(
             patch,
@@ -57,10 +62,11 @@ def execute(request, stage):
         **schema_kwargs(module.geometry_snapshot_save, "schema_version", version),
     ):
         raise OSError("Could not export geometry")
-    if not (stage / "geometry/geometry.manifest").is_file() or (
-        thumbnail and not thumbnail.is_file()
-    ):
+    manifest = stage / "geometry/geometry.manifest"
+    if not manifest.is_file() or (thumbnail and not thumbnail.is_file()):
         raise OSError("Geometry exporter did not produce the requested outputs")
+    if version == 2 and read_manifest(manifest).get("schema_version") != "2":
+        raise OSError("Expected schema_version=2 in the exported geometry manifest")
     return result
 
 

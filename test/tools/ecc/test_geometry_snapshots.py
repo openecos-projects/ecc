@@ -37,6 +37,23 @@ def native_snapshot():
     return module
 
 
+def test_legacy_snapshot_binding_rejects_explicit_v2(tmp_path):
+    module = object.__new__(ECCToolsModule)
+    module.ecc = Mock()
+    saved = []
+
+    def save(output_dir):
+        saved.append(output_dir)
+        return True
+
+    module.ecc.geometry_snapshot_save = save
+    assert module.geometry_snapshot_save(tmp_path)
+    assert module.geometry_snapshot_save(tmp_path, schema_version=1)
+    with pytest.raises(ValueError, match="ecc_py.*schema_version=2"):
+        module.geometry_snapshot_save(tmp_path, schema_version=2)
+    assert saved == [tmp_path, tmp_path]
+
+
 def test_direct_thumbnail_is_independent_of_snapshot_and_preserves_hardlinks(tmp_path):
     module = object.__new__(ECCToolsModule)
     module.ecc = Mock()
