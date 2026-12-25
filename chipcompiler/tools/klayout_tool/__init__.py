@@ -11,7 +11,15 @@ from .utility import is_eda_exist
 from .viewer import view_gds
 
 #: KLayout steps read PDK decks/scripts and optional step parameters.
-STEP_CONFIG_READS: dict[str, tuple[ConfigRead, ...]] = {}
+#: ``chip_finish`` additionally reads floorplan IO-cell / bondpad settings so
+#: preflight and bounded-flow invalidation track native bondpad configuration.
+STEP_CONFIG_READS: dict[str, tuple[ConfigRead, ...]] = {
+    "chip_finish": (
+        ConfigRead("floorplan", ("io_placer", "mode")),
+        ConfigRead("floorplan", ("io_placer", "io_cell", "definition_file_path")),
+        ConfigRead("floorplan", ("io_placer", "io_cell", "bond_pad")),
+    ),
+}
 
 __all__ = [
     "STEP_CONFIG_READS",

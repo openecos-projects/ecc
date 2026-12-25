@@ -503,10 +503,9 @@ def refresh_workspace_config(workspace: Workspace) -> None:
 
     refresh_rcx_config(workspace)
     generate_timing_scripts(workspace)
-    db = json_read(workspace.config["db"])
-    db["INPUT"]["sdc_path"] = str(workspace.pdk.sdc or "")
-    if not json_write(workspace.config["db"], db):
-        raise OSError(f"Failed to write DB config: {workspace.config['db']}")
+    from .floorplan_pdn import sync_bondpad_libraries
+
+    sync_bondpad_libraries(workspace, write_sdc=True)
     record_derived_config(workspace)
 
 
@@ -648,6 +647,9 @@ def update_step_config(workspace: Workspace, step: WorkspaceStep) -> None:
         from .rcx_config import refresh_rcx_config
 
         refresh_rcx_config(workspace)
+        from .floorplan_pdn import sync_bondpad_libraries
+
+        sync_bondpad_libraries(workspace, write_sdc=False)
 
     if step.name == StepEnum.ROUTING.value and isinstance(step.data, EccData):
         router = json_read(workspace.config[f"{StepEnum.ROUTING.value}"])
@@ -665,6 +667,9 @@ def update_step_config(workspace: Workspace, step: WorkspaceStep) -> None:
         from .rcx_config import refresh_rcx_config
 
         refresh_rcx_config(workspace)
+        from .floorplan_pdn import sync_bondpad_libraries
+
+        sync_bondpad_libraries(workspace, write_sdc=False)
         rcx = json_read(workspace.config[f"{StepEnum.RCX.value}"])
         if not rcx:
             raise FileNotFoundError(

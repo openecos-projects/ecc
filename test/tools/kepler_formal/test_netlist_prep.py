@@ -426,3 +426,60 @@ def test_physical_cell_names_requires_configured_lef_to_exist(tmp_path):
 
     with pytest.raises(FileNotFoundError):
         physical_cell_names(pdk)
+
+
+def test_physical_cell_names_strips_cover_and_pinless_pad_overlays_only(tmp_path):
+    from chipcompiler.tools.kepler_formal.netlist_prep import pinless_overlay_names
+
+    lef = tmp_path / "pads.lef"
+    lef.write_text(
+        "MACRO PAD_P50_DUP_LINE_B\n"
+        "  CLASS PAD ;\n"
+        "  OBS\n    LAYER MET4 ;\n      RECT 4.5 68.6 25.5 72.415 ;\n  END\n"
+        "END PAD_P50_DUP_LINE_B\n"
+        "MACRO PAD_50X69_STAGGER_B\n"
+        "  CLASS COVER ;\n"
+        "  OBS\n    LAYER MET4 ;\n      RECT 4.5 68.6 25.5 72.415 ;\n  END\n"
+        "END PAD_50X69_STAGGER_B\n"
+        "MACRO COVER_BUMP_ACTIVE\n"
+        "  CLASS COVER BUMP ;\n"
+        "  PIN SIG\n    DIRECTION INOUT ;\n  END SIG\n"
+        "END COVER_BUMP_ACTIVE\n"
+        "MACRO PAD_INPUT_ABSTRACT\n"
+        "  CLASS PAD INPUT ;\n"
+        "END PAD_INPUT_ABSTRACT\n"
+        "MACRO PAD_POWER_ABSTRACT\n"
+        "  CLASS PAD POWER ;\n"
+        "END PAD_POWER_ABSTRACT\n"
+        "MACRO PAD_X$\n"
+        "  CLASS PAD ;\n"
+        "END PAD_X$\n"
+        "MACRO PAD_X[1]\n"
+        "  CLASS COVER BUMP ;\n"
+        "END PAD_X[1]\n"
+        "MACRO PDBSDU\n"
+        "  CLASS PAD ;\n"
+        "  PIN PAD\n    DIRECTION INOUT ;\n    PORT\n"
+        "      LAYER MET4 ;\n        RECT 4.5 68.6 25.5 72.415 ;\n    END\n  END PAD\n"
+        "END PDBSDU"
+    )
+    pdk = SimpleNamespace(lefs=[lef], fillers=[], tap_cell="", end_cap="")
+    names = physical_cell_names(pdk)
+    assert names == {"PAD_P50_DUP_LINE_B", "PAD_50X69_STAGGER_B", "PAD_X$", "PAD_X[1]"}
+    assert pinless_overlay_names(pdk) == names
+
+    # Empty-port overlays are stripped while unexpectedly connected overlays stay intact.
+    source = tmp_path / "gate.v"
+    source.write_text(
+        "module top(input in_sig);\n"
+        "  PAD_P50_DUP_LINE_B IO_BOND_u0 ();\n"
+        "  PAD_P50_DUP_LINE_B u_unexpected_conn (.SIG(in_sig));\n"
+        "  COVER_BUMP_ACTIVE u_bump (.SIG(in_sig));\n"
+        "endmodule\n"
+    )
+    target = tmp_path / "gate_compare.v"
+    prepare_netlist(source, target, set(), empty_port_only_cells=pinless_overlay_names(pdk))
+    out = target.read_text()
+    assert "IO_BOND_u0" not in out
+    assert "u_unexpected_conn (.SIG(in_sig))" in out
+    assert "u_bump (.SIG(in_sig))" in out

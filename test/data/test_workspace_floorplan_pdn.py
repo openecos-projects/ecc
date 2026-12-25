@@ -338,19 +338,20 @@ def test_ics55_v2_io_cell_enables_io_pads_source_mode_and_pad_anchors():
 
 
 @pytest.mark.parametrize(
-    "strip_sources",
-    [True, False],
-    ids=["pre-source", "pre-pad-sources"],
+    "legacy_stage",
+    ["pre-source", "pre-pad-sources", "pre-bond-pads"],
 )
 def test_pristine_legacy_ics55_v2_io_cell_definition_upgrades_while_user_edits_survive(
-    tmp_path, floorplan, pdk, strip_sources
+    tmp_path, floorplan, pdk, legacy_stage
 ):
     shipped_path = _CONFIGS_DIR / "pdk" / "ics55-v2" / "io_cell" / "io_cell_definition.json"
     legacy_data = deepcopy(json_read(shipped_path))
-    if strip_sources:
+    legacy_data.pop("bond_pads", None)
+    if legacy_stage in ("pre-source", "pre-pad-sources"):
+        legacy_data.pop("pad_sources", None)
+    if legacy_stage == "pre-source":
         for member in legacy_data["power_groups"][0]["members"]:
             member.pop("source", None)
-    legacy_data.pop("pad_sources", None)
 
     config_dir = tmp_path / "config"
     config_dir.mkdir()
@@ -427,3 +428,93 @@ def test_batch_mode_switch_preserves_explicit_source_mode_and_public_default(
     record = _public_parameter_record(workspace, source_schema, StepEnum.PRE_FLOORPLAN.value)
     assert record["value"] == "mesh"
     assert record["default"] == "io_pads"
+
+
+def test_bondpad_lef_and_gds_sync_is_reversible_and_preserves_explicit_overrides(
+    tmp_path, minimal_ics55_pdk_factory
+):
+    from chipcompiler.data import EccStep
+    from chipcompiler.data.workspace import load_workspace, update_step_config
+    from chipcompiler.tools.ecc.gds_merge import workspace_gds_libraries
+
+    pdk_root = minimal_ics55_pdk_factory(tmp_path / "pdk")
+    pad_lef = pdk_root / "IP" / "IO" / "lef" / "IC055L_PAD_1P6M_5IM_T4M2.lef"
+    pad_lef.parent.mkdir(parents=True, exist_ok=True)
+    pad_lef.write_text("MACRO PAD_P50_DUP_LINE_B\n  CLASS PAD ;\nEND PAD_P50_DUP_LINE_B\n")
+    pad_gds = pdk_root / "IP" / "IO" / "gds" / "IC055L_PAD_1P6M_5IM_T4M2.gds"
+    pad_gds.parent.mkdir(parents=True, exist_ok=True)
+    pad_gds.write_bytes(b"fake-pad-gds")
+    std_gds = pdk_root / "IP" / "STD" / "std.gds"
+    std_gds.parent.mkdir(parents=True, exist_ok=True)
+    std_gds.write_bytes(b"fake-std-gds")
+
+    rtl = tmp_path / "gcd.v"
+    rtl.write_text("module gcd(input clk, output y); assign y = clk; endmodule\n")
+    ws_dir = tmp_path / "workspace"
+    workspace = create_workspace(
+        directory=str(ws_dir),
+        origin_def="",
+        origin_verilog=str(rtl),
+        pdk="ics55",
+        parameters=get_design_parameters("ics55", "gcd").data,
+        pdk_root=str(pdk_root),
+    )
+    assert workspace is not None
+    workspace.pdk.bondpad_lef = pad_lef
+    workspace.pdk.bondpad_gds = pad_gds
+    workspace.pdk.gds = [std_gds]
+
+    mode_schema = lookup_schema("floorplan.io_placer.mode")
+    bp_schema = lookup_schema("floorplan.io_placer.io_cell.bond_pad.enable")
+    assert mode_schema is not None and bp_schema is not None
+
+    # 1. Enable io_cell + bond_pad -> pad LEF added to DB & DreamPlace; pad GDS merged.
+    update_workspace_param_value(workspace, mode_schema, "io_cell")
+    update_workspace_param_value(workspace, bp_schema, value=True)
+    assert save_parameter(workspace.parameters)
+    refresh_workspace_config(workspace)
+
+    assert str(pad_lef) in json_read(workspace.config["db"])["INPUT"]["lef_paths"]
+    assert str(pad_lef) in json_read(workspace.config["dreamplace"])["lef_input"]
+    assert pad_gds in workspace_gds_libraries(workspace)
+
+    # 2. Reload workspace, then disable bond_pad -> auto-injected pad LEF cleanly removed.
+    reloaded = load_workspace(ws_dir)
+    assert reloaded is not None
+    reloaded.pdk.bondpad_lef = pad_lef
+    reloaded.pdk.bondpad_gds = pad_gds
+    reloaded.pdk.gds = [std_gds]
+    update_workspace_param_value(reloaded, bp_schema, value=False)
+    assert save_parameter(reloaded.parameters)
+    refresh_workspace_config(reloaded)
+
+    assert str(pad_lef) not in json_read(reloaded.config["db"])["INPUT"]["lef_paths"]
+    assert str(pad_lef) not in json_read(reloaded.config["dreamplace"])["lef_input"]
+    assert pad_gds not in workspace_gds_libraries(reloaded)
+
+    # 3. Explicit config_overrides LEF lists are preserved across refresh AND update_step_config.
+    user_db_lef = str(tmp_path / "userdb.lef")
+    user_dp_lef = str(tmp_path / "userdp.lef")
+    reloaded.parameters.data.setdefault("config_overrides", {}).update(
+        {
+            "db": {"INPUT": {"lef_paths": [user_db_lef]}},
+            "dreamplace": {"lef_input": [user_dp_lef]},
+        }
+    )
+    update_workspace_param_value(reloaded, bp_schema, value=True)
+    assert save_parameter(reloaded.parameters)
+    refresh_workspace_config(reloaded)
+    assert json_read(reloaded.config["db"])["INPUT"]["lef_paths"] == [user_db_lef, str(pad_lef)]
+    assert json_read(reloaded.config["dreamplace"])["lef_input"] == [user_dp_lef, str(pad_lef)]
+
+    step = EccStep(name=StepEnum.PRE_FLOORPLAN.value)
+    update_step_config(reloaded, step)
+    assert json_read(reloaded.config["db"])["INPUT"]["lef_paths"] == [user_db_lef, str(pad_lef)]
+    assert json_read(reloaded.config["dreamplace"])["lef_input"] == [user_dp_lef, str(pad_lef)]
+
+    # 4. Shipped ics55-v2 definition includes PVDDANA1 and PVSS3 in bond_pads.hosts.
+    shipped_def = json_read(
+        _CONFIGS_DIR / "pdk" / "ics55-v2" / "io_cell" / "io_cell_definition.json"
+    )
+    assert shipped_def["bond_pads"]["hosts"]["PVDDANA1"] == "standard"
+    assert shipped_def["bond_pads"]["hosts"]["PVSS3"] == "standard"
