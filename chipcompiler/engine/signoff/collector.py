@@ -295,7 +295,9 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
         harden = directories.path(StepEnum.HARDEN.value)
         harden_output = harden / "output"
         if StepEnum.HARDEN.value in local_steps:
-            timing = check_harden_timing_models(harden, config_dir / "sta_ecc.json", design=design)
+            timing = check_harden_timing_models(
+                harden, config_dir / "sta_ecc.json", design=design, top_module=top_module
+            )
             if timing == "timing_models_incomplete":
                 issues.append(
                     SignoffPackageIssue(

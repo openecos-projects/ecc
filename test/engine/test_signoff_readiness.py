@@ -349,7 +349,19 @@ def test_ancestor_freshness_and_sta_use_only_resolved_producers(root):
 
 @pytest.mark.parametrize(
     "damage",
-    ["typ", "min", "empty", "manifest", "directory", "coverage", "absolute", "parent", "schema"],
+    [
+        "typ",
+        "min",
+        "empty",
+        "manifest",
+        "directory",
+        "coverage",
+        "absolute",
+        "parent",
+        "schema",
+        "cross_scenario_alias",
+        "late_early_alias",
+    ],
 )
 def test_broken_harden_catalog_blocks_gates_and_package(root, capsys, damage):
     catalog = root / "harden_ecc/output/timing_models"
@@ -373,6 +385,12 @@ def test_broken_harden_catalog_blocks_gates_and_package(root, capsys, damage):
             data["models"].pop()
         elif damage == "schema":
             data["schema_version"] = 1
+        elif damage in {"cross_scenario_alias", "late_early_alias"}:
+            typical, worst = data["models"]
+            (catalog / worst["min_path"]).unlink()
+            worst["min_path"] = (
+                typical["min_path"] if damage == "cross_scenario_alias" else worst["path"]
+            )
         else:
             data["models"][0]["path"] = (
                 str(catalog.parent / "gcd_harden.lib")
@@ -389,6 +407,15 @@ def test_broken_harden_catalog_blocks_gates_and_package(root, capsys, damage):
         i.label == "Harden timing models" and i.required and i.kind == "resource"
         for i in result.issues
     )
+
+
+@pytest.mark.parametrize(
+    ("stem", "expected"), [("chip_top", "complete"), ("soc", "timing_models_incomplete")]
+)
+def test_harden_timing_models_use_top_module_not_design(tmp_path, stem, expected):
+    for name, content in _timing_models(stem).items():
+        _write(tmp_path / "output/timing_models" / name, content)
+    assert check_harden_timing_models(tmp_path, design="soc", top_module="chip_top") == expected
 
 
 def test_legacy_harden_only_requires_nonempty_default(root):

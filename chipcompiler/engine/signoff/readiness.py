@@ -261,7 +261,7 @@ def evaluate_workspace_freshness(
 
 
 def check_harden_timing_models(
-    harden_dir: Path, sta_config_path: Path | None = None, *, design: str
+    harden_dir: Path, sta_config_path: Path | None = None, *, design: str, top_module: str = ""
 ) -> str:
     catalog = harden_dir / "output/timing_models"
     if not catalog.is_dir():
@@ -274,19 +274,27 @@ def check_harden_timing_models(
     models = manifest.get("models")
     if manifest.get("schema_version") != 2 or not isinstance(models, list) or not models:
         return _INCOMPLETE
+    model_stem = top_module or design
+    if not model_stem:
+        return _INCOMPLETE
     covered = set()
     for model in models:
         if not isinstance(model, dict):
             return _INCOMPLETE
-        for key in ("path", "min_path"):
-            value = model.get(key)
-            if not isinstance(value, str) or Path(value).is_absolute() or ".." in Path(value).parts:
-                return _INCOMPLETE
-            if not _nonempty(catalog / value):
-                return _INCOMPLETE
         corner, rc = model.get("corner"), model.get("rc_corner")
         if not isinstance(corner, str) or not isinstance(rc, str) or "temperature" not in model:
             return _INCOMPLETE
-        covered.add(sta_qor.sta_artifact_directory(catalog, corner, model["temperature"], rc))
+        scenario_dir = sta_qor.sta_artifact_directory(catalog, corner, model["temperature"], rc)
+        if scenario_dir is None:
+            return _INCOMPLETE
+        expected_dir = scenario_dir.resolve()
+        for key, expected_file in (
+            ("path", expected_dir / f"{model_stem}.lib"),
+            ("min_path", expected_dir / f"{model_stem}_min.lib"),
+        ):
+            candidate = resolve_relative_child(catalog, scenario_dir, model.get(key))
+            if candidate is None or candidate != expected_file or not _nonempty(candidate):
+                return _INCOMPLETE
+        covered.add(scenario_dir)
     expected = _corners(sta_config_path, catalog) if sta_config_path else []
     return "complete" if all(path in covered for _, path in expected) else _INCOMPLETE

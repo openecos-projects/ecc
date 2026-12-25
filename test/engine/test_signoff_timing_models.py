@@ -7,12 +7,12 @@ from chipcompiler.engine.signoff import SignoffPackageOptions
 from test.test_signoff_package import _make_engine_flow, _make_signoff_workspace, _write
 
 
-def _timing_models() -> dict[str, str]:
+def _timing_models(stem: str = "gcd") -> dict[str, str]:
     files = {}
     models = []
     for corner, temperature, rc in [("TYP", 25, "TYPICAL"), ("MAX", 125, "RCworst")]:
         directory = f"{corner}_{temperature}/{rc}"
-        path, min_path = f"{directory}/gcd.lib", f"{directory}/gcd_min.lib"
+        path, min_path = f"{directory}/{stem}.lib", f"{directory}/{stem}_min.lib"
         files[path], files[min_path] = f"{corner} max", f"{corner} min"
         models.append(
             {

@@ -119,9 +119,13 @@ def check(command_input, ctx: CommandContext) -> CommandResult:
         except (FlowInputStepError, ImportError, ValueError):
             review = {}
 
-    design = getattr(getattr(workspace, "design", None), "name", "")
+    workspace_design = getattr(workspace, "design", None)
+    design = getattr(workspace_design, "name", "")
+    top_module = getattr(workspace_design, "top_module", "") or design
     gates = {
-        "flow_complete": _flow_gate(root, flow_data=selected_flow, design=design, lineage=lineage),
+        "flow_complete": _flow_gate(
+            root, flow_data=selected_flow, design=design, top_module=top_module, lineage=lineage
+        ),
         "qor_available": _qor_gate(root),
         "checklist_ready": _checklist_gate(review),
         "drc_clean": _metric_checker_gate(root, "drc", flow_data=selected_flow, lineage=lineage),
@@ -214,6 +218,7 @@ def _flow_gate(
     *,
     flow_data: dict | None = None,
     design: str = "",
+    top_module: str = "",
     lineage: SignoffLineageContext | None = None,
 ) -> dict:
     data = _read(root / "home" / "flow.json") if flow_data is None else flow_data
@@ -237,7 +242,7 @@ def _flow_gate(
             design = design or str(data.get("design", ""))
             directory = _step_directories(root, flow_data=data).path("harden")
             timing = check_harden_timing_models(
-                directory, root / "config/sta_ecc.json", design=design
+                directory, root / "config/sta_ecc.json", design=design, top_module=top_module
             )
             if timing == "timing_models_incomplete":
                 return {
