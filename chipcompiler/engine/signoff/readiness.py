@@ -264,6 +264,8 @@ def check_harden_timing_models(
     harden_dir: Path, sta_config_path: Path | None = None, *, design: str, top_module: str = ""
 ) -> str:
     catalog = harden_dir / "output/timing_models"
+    if catalog.is_symlink():
+        return _INCOMPLETE
     if not catalog.is_dir():
         items = json_read(harden_dir / CHECKLIST_FILENAME).get("checklist", [])
         recorded = {i.get("id") for i in items if isinstance(i, dict)}
@@ -277,6 +279,8 @@ def check_harden_timing_models(
     model_stem = top_module or design
     if not model_stem:
         return _INCOMPLETE
+    catalog_root = catalog.resolve()
+    seen_files: set[tuple[int, int]] = set()
     covered = set()
     for model in models:
         if not isinstance(model, dict):
@@ -287,14 +291,27 @@ def check_harden_timing_models(
         scenario_dir = sta_qor.sta_artifact_directory(catalog, corner, model["temperature"], rc)
         if scenario_dir is None:
             return _INCOMPLETE
-        expected_dir = scenario_dir.resolve()
-        for key, expected_file in (
-            ("path", expected_dir / f"{model_stem}.lib"),
-            ("min_path", expected_dir / f"{model_stem}_min.lib"),
+        expected_dir = catalog_root / scenario_dir.relative_to(catalog)
+        if (
+            scenario_dir.is_symlink()
+            or scenario_dir.parent.is_symlink()
+            or scenario_dir.resolve() != expected_dir
+        ):
+            return _INCOMPLETE
+        for key, filename in (
+            ("path", f"{model_stem}.lib"),
+            ("min_path", f"{model_stem}_min.lib"),
         ):
             candidate = resolve_relative_child(catalog, scenario_dir, model.get(key))
-            if candidate is None or candidate != expected_file or not _nonempty(candidate):
+            if candidate is None or candidate != expected_dir / filename:
                 return _INCOMPLETE
+            if (scenario_dir / filename).is_symlink() or not candidate.is_file():
+                return _INCOMPLETE
+            st = candidate.stat()
+            identity = (st.st_dev, st.st_ino)
+            if st.st_size <= 0 or identity in seen_files:
+                return _INCOMPLETE
+            seen_files.add(identity)
         covered.add(scenario_dir)
     expected = _corners(sta_config_path, catalog) if sta_config_path else []
     return "complete" if all(path in covered for _, path in expected) else _INCOMPLETE

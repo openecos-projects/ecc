@@ -1,7 +1,9 @@
 """Readiness must follow the producer's live outputs, not saved checklist verdicts."""
 
 import json
+import os
 import shutil
+import tarfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -46,9 +48,9 @@ def root(tmp_path: Path) -> Path:
     return parent
 
 
-def _collect(root):
+def _collect(root, *, archive=False):
     return SignoffPackageCollector(load_workspace(root, read_only=True)).collect(
-        SignoffPackageOptions(archive=False, materialize=False)
+        SignoffPackageOptions(archive=archive, materialize=archive)
     )
 
 
@@ -347,6 +349,27 @@ def test_ancestor_freshness_and_sta_use_only_resolved_producers(root):
     assert items["quality.sta.setup_closed"]["source"]["workspace_id"] == root.name
 
 
+@pytest.fixture
+def catalog(root):
+    catalog = root / "harden_ecc/output/timing_models"
+    for name, content in _timing_models().items():
+        _write(catalog / name, content)
+    _rate_physical_gates(root)
+    return catalog
+
+
+def test_harden_archive_contains_declared_timing_models(root, catalog):
+    result = _collect(root, archive=True)
+    assert result.ok
+    assert result.archive_path and Path(result.archive_path).is_file()
+    models = json_read(catalog / "manifest.json")["models"]
+    expected = {model[key] for model in models for key in ("path", "min_path")}
+    prefix = f"{Path(result.package_dir).name}/harden/timing_models"
+    with tarfile.open(result.archive_path, "r:gz") as archive:
+        for name in expected | {"manifest.json"}:
+            assert archive.getmember(f"{prefix}/{name}").isfile()
+
+
 @pytest.mark.parametrize(
     "damage",
     [
@@ -361,14 +384,13 @@ def test_ancestor_freshness_and_sta_use_only_resolved_producers(root):
         "schema",
         "cross_scenario_alias",
         "late_early_alias",
+        "symlink_dir",
+        "hardlink_min",
     ],
 )
-def test_broken_harden_catalog_blocks_gates_and_package(root, capsys, damage):
-    catalog = root / "harden_ecc/output/timing_models"
-    for name, content in _timing_models().items():
-        _write(catalog / name, content)
-    _rate_physical_gates(root)
+def test_broken_harden_catalog_blocks_gates_and_package(root, catalog, capsys, damage):
     manifest = catalog / "manifest.json"
+    worst_dir = catalog / "MAX_125/RCworst"
     if damage == "directory":
         shutil.rmtree(catalog)
     elif damage == "manifest":
@@ -376,9 +398,15 @@ def test_broken_harden_catalog_blocks_gates_and_package(root, capsys, damage):
     elif damage == "typ":
         (catalog / "TYP_25/TYPICAL/gcd.lib").unlink()
     elif damage == "min":
-        (catalog / "MAX_125/RCworst/gcd_min.lib").unlink()
+        (worst_dir / "gcd_min.lib").unlink()
     elif damage == "empty":
-        (catalog / "MAX_125/RCworst/gcd.lib").write_bytes(b"")
+        (worst_dir / "gcd.lib").write_bytes(b"")
+    elif damage == "symlink_dir":
+        shutil.rmtree(worst_dir)
+        worst_dir.symlink_to("../TYP_25/TYPICAL", target_is_directory=True)
+    elif damage == "hardlink_min":
+        (worst_dir / "gcd_min.lib").unlink()
+        os.link(worst_dir / "gcd.lib", worst_dir / "gcd_min.lib")
     else:
         data = json_read(manifest)
         if damage == "coverage":
@@ -407,6 +435,9 @@ def test_broken_harden_catalog_blocks_gates_and_package(root, capsys, damage):
         i.label == "Harden timing models" and i.required and i.kind == "resource"
         for i in result.issues
     )
+    if damage == "symlink_dir":
+        archive = _collect(root, archive=True)
+        assert not archive.ok and archive.archive_path is None
 
 
 @pytest.mark.parametrize(
