@@ -51,15 +51,21 @@ class StaTimingPaths:
     paths: tuple[dict, ...]
 
 
-def target_frequency_record(feature: object, source_path: str) -> dict | None:
-    """The configured STA target as a report-only metric with its feature evidence."""
+def _sdc_target_frequency_mhz(feature: object) -> float | None:
     constraints = feature.get("constraints") if isinstance(feature, dict) else None
     sdc = constraints.get("sdc") if isinstance(constraints, dict) else None
     if not isinstance(sdc, dict) or sdc.get("availability") != "available":
         return None
     try:
-        value = clock_frequency(sdc.get("target_frequency_mhz"))
+        return clock_frequency(sdc.get("target_frequency_mhz"))
     except ValueError:
+        return None
+
+
+def target_frequency_record(feature: object, source_path: str) -> dict | None:
+    """The configured STA target as a report-only metric with its feature evidence."""
+    value = _sdc_target_frequency_mhz(feature)
+    if value is None:
         return None
     return {
         "id": "sta_target_frequency_mhz",
@@ -81,6 +87,16 @@ def target_frequency_record(feature: object, source_path: str) -> dict | None:
             "selector": "/constraints/sdc/target_frequency_mhz",
         },
     }
+
+
+def target_period_ns(feature: object) -> float | None:
+    """The configured STA target period (ns) from available SDC evidence.
+
+    The retarget suggestion must rest on the constraints the STA actually ran
+    with; a workspace parameter default is not evidence of that.
+    """
+    frequency = _sdc_target_frequency_mhz(feature)
+    return 1000.0 / frequency if frequency else None
 
 
 def temperature_token(temperature) -> str:
