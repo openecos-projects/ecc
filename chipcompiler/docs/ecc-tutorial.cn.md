@@ -272,6 +272,8 @@ rc=0
 # 插入综合级检查（向 ecc.toml 的 [flow] 写入 insert_steps = ["lec@synthesis"]）
 ecc flow edit --insert lec@synthesis --yes
 
+# 使用与当前 PDK 和工艺角匹配的工艺文件绝对路径。
+ecc param set emir.technology_file_path /path/to/process.tech
 ecc run --preset rtl2gds
 ```
 

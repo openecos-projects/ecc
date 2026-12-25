@@ -438,13 +438,20 @@ def execute_fresh_run(
                 return failed_workspace(f"step workspace creation failed at {missing}")
 
             # Workspace creation has now resolved project and command-line PDK overrides.
-            from chipcompiler.cli.project.run_preflight import streamout_warnings
-
-            warning_records.extend(
-                streamout_warnings(
-                    getattr(workspace, "pdk", None), (s["name"] for s in persisted_steps)
-                )
+            from chipcompiler.cli.project.run_preflight import (
+                emir_technology_remediation,
+                streamout_warnings,
             )
+
+            step_names = {s["name"] for s in persisted_steps}
+            # Only execution needs the file. Check before committing a replacement
+            # so a configuration error leaves the original workspace intact.
+            if execute_flow and "emir" in step_names:
+                from chipcompiler.utility import json_read
+
+                if problem := emir_technology_remediation(json_read(workspace.config["emir"])):
+                    return failed_workspace(problem)
+            warning_records.extend(streamout_warnings(getattr(workspace, "pdk", None), step_names))
 
             # add_step saves the ledger without the options projection.
             # Write it once here, so the first workspace load finds a

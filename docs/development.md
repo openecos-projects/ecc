@@ -839,13 +839,12 @@ Inspect the native log and report together. No separate antenna JSON is needed.
 
 The EMIR stage consumes `NN_power_analysis_ecc/data/pw/power_reporter/instance_power.tsv`
 and the filler physical database. Set `emir.technology_file_path` to the absolute
-path of a real `process.tech`, using `ecc param set` or `[emir]` in `ecc.toml`.
-The value is replayed into `config/emir_ecc.json` when creating or refreshing the
-workspace; editing only that generated JSON is not persistent. The default is
-an empty template value; workspace refresh supplies the packaged synthetic
-technology copy for flow testing, not foundry signoff. The emir step checklist
-surfaces both provenance facts: `quality.emir.technology` warns on the
-placeholder copy, and `quality.emir.supply_coverage` warns while
+path of a process technology file using `ecc param set` or `[params.emir]` in
+`ecc.toml`. Use `--workspace NAME` for an existing workspace. Both CLI preflight
+and the EMIR worker reject missing files and the legacy workspace copy at
+`config/ics55_synthetic.tech`. The checklist warns under
+`quality.emir.technology` for the synthetic fixture and under
+`quality.emir.supply_coverage` while
 `emir.allow_unmapped_pg_pins` enables the exploratory mode. Supply sources come from iFP's
 `NN_post_floorplan_ecc/data/fp/pdn_generator/power.ploc`, passed as `ploc_file_path`
 without enabling `add_ploc_from_top_def`. These are ideal sources at PDN stripe
@@ -868,12 +867,9 @@ contact's net, never reassigned. Review `report/supply_coverage.tsv` and
 totals. IR/EM report headers identify this mode; execution success is not
 full-chip signoff. Logical DEF connection, voltage and solver checks still apply.
 
-Every workspace gets `config/ics55_synthetic.tech`, copied from the packaged
-`chipcompiler/tools/ecc/configs/defaults/`, and EMIR falls back to it whenever
-`technology_file_path` is empty. Its resistance and EM limits are invented test
-data, **not foundry data**: a successful run on it verifies execution and data
-handoff only, and its IR/EM numbers must not be used for signoff. Point
-`emir.technology_file_path` at real foundry data before trusting any number.
+Flow tests can explicitly select `test/fixtures/emir/ics55_synthetic.tech` by
+absolute path. Its resistance and EM limits are synthetic. Use the results
+only to verify execution and data handoff.
 
 Any step of the rtl2gds chain can be excluded from a workspace at creation
 time, not only the three optional steps — placement-parasitic optimization

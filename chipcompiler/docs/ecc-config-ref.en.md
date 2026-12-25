@@ -35,7 +35,7 @@ Each run's workspace has a shared `config/` directory where the JSON configurati
 │   ├── params.toml        # schema_version 4; parameter hub (see §1)
 │   ├── flow.json          # schema_version 3; step status
 │   └── config-derived-manifest.json # hashes from the last config derivation
-├── config/                # ← this document's focus: 11 JSON files + Tcl handoff + packaged EMIR tech file
+├── config/                # ← this document's focus: 11 JSON files + Tcl handoff
 │   ├── db_ecc.json        # database build (loads LEF/DEF/netlist/LIB/SDC; shared by every ecc step)
 │   ├── floorplan_ecc.json # floorplanning
 │   ├── cts_ecc.json       # clock tree synthesis
@@ -47,8 +47,7 @@ Each run's workspace has a shared `config/` directory where the JSON configurati
 │   ├── sizer_ecc.json     # ECC Sizer hold-pass options
 │   ├── dreamplace_ecc.json# DreamPlace baseline; each DreamPlace step resolves its own copy (below)
 │   ├── emir_ecc.json      # iEMIR technology-file selection
-│   ├── macro_location.tcl # macro-placement Tcl handoff (see §1.5; written by macro_placement or the macro.placements parameter)
-│   └── ics55_synthetic.tech # packaged default technology file copied for EMIR
+│   └── macro_location.tcl # macro-placement Tcl handoff (see §1.5; written by macro_placement or the macro.placements parameter)
 ├── NN_synthesis_yosys/
 │   └── data/global_var.tcl  # the synthesis step's "config" (Tcl variables, not JSON)
 ├── NN_lec@synthesis_kepler_formal/  # inserted RTL-vs-netlist SEC check (data/lec_config.yaml, data/rtl.f)
@@ -1326,14 +1325,15 @@ present, the signoff package includes the report once at
 ### 13.5 emir (iEMIR)
 
 `emir_ecc.json` exposes `technology_file_path`, `ploc_file_path`, and
-`supply_ground_nets`. When the
-technology path is empty, workspace refresh fills it with the workspace-local
-`config/ics55_synthetic.tech` copy created from the packaged resource. Explicit
-paths are preserved. Preflight for an `emir` selection requires the configured
-path to exist. Change it with:
+`supply_ground_nets`. Set the absolute path to an existing process technology
+file for the selected PDK and corner. A run that includes `emir` fails before
+tool execution if the field is empty or still points to the legacy
+`config/ics55_synthetic.tech` copy. Workspace creation and runs that exclude
+`emir` do not require this file.
 
 ```bash
 ecc param list --step emir
+ecc param set emir.technology_file_path /path/to/process.tech
 ecc param set emir.technology_file_path /path/to/process.tech --workspace NAME
 # For a flow entered after floorplanning, supply its matching PLOC explicitly.
 ecc param set emir.ploc_file_path /path/to/power.ploc --workspace NAME
@@ -1352,7 +1352,6 @@ absolute path outside EMIR's output directory; ECC passes it unchanged and
 does not copy or regenerate it. The PLOC must match the input power grid.
 Changing project parameters alone does not update an existing workspace:
 select it with `--workspace NAME`, then run `ecc run --workspace NAME --only emir`.
-The bundled synthetic technology is flow-test data, not foundry signoff data.
 
 `supply_ground_nets` defaults to `{}`. It maps DEF power-net names to
 return-ground **net names** only where Liberty leaves them unspecified; it
@@ -1515,7 +1514,7 @@ harden has no dedicated `ecc param` schema; it only reuses workflow-generated `d
 
 ### 15.12 emir
 
-The only reviewed `emir_ecc.json` field is the process technology file:
+Use the project command for new workspaces or add `--workspace NAME` for an existing one.
 
 ```bash
 ecc param list --step emir
@@ -1523,10 +1522,8 @@ ecc param set emir.technology_file_path /path/to/process.tech
 ecc param set emir.technology_file_path /path/to/process.tech --workspace NAME
 ```
 
-When the field is empty, workspace refresh selects the workspace-local
-`config/ics55_synthetic.tech`; an explicitly configured path must exist before
-the step runs. EMIR is advisory, so record any incomplete analysis rather than
-assuming it blocks Harden.
+The technology file is required for runs that include `emir`. The analysis
+results remain advisory. See §13.5 for details.
 
 ## 16. Configuration inspection and modification cheat sheet
 

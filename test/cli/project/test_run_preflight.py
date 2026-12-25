@@ -1,3 +1,5 @@
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -180,18 +182,54 @@ def test_fresh_target_pdk_preflight_does_not_require_generated_sdc(tmp_path, mon
     assert issues == []
 
 
-def test_config_preflight_reports_missing_emir_technology_file(tmp_path):
+def test_fresh_run_requires_emir_technology_before_execution(
+    tmp_path, create_cli_project, minimal_ics55_pdk_factory, capsys, monkeypatch
+):
+    from chipcompiler.cli import main as cli_main
+
+    project = create_cli_project(pdk_root=minimal_ics55_pdk_factory(tmp_path / "pdk"))
+    monkeypatch.setattr("chipcompiler.engine.execute", lambda *a, **kw: pytest.fail("ran tools"))
+    args = ["--project", project, "--json"]
+    capsys.readouterr()
+    assert cli_main.run(["run", *args]) == 1
+    error = json.loads(capsys.readouterr().out)[0]
+    assert "ecc param set emir.technology_file_path" in error["reason"]
+    assert not Path(error["workspace"]).exists()
+
+    # A workspace can be prepared first and configured before running. A failed
+    # overwrite must also leave that workspace available for the correction.
+    assert cli_main.run(["workspace", "create", "first", *args]) == 0
+    workspace = Path(json.loads(capsys.readouterr().out)[0]["workspace"])
+    ledger = workspace / "home/flow.json"
+    original = ledger.read_bytes()
+    assert cli_main.run(["run", "--workspace", "first", "--overwrite", *args]) == 1
+    assert "emir.technology_file_path" in capsys.readouterr().out
+    assert ledger.read_bytes() == original
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_config_preflight_reports_missing_emir_technology_file(tmp_path, legacy):
     config_dir = tmp_path / "workspace" / "config"
     config_dir.mkdir(parents=True)
     (config_dir / "db_ecc.json").write_text("{}")
     emir_config = config_dir / "emir_ecc.json"
-    emir_config.write_text("{}")
+    if legacy:
+        # An imported workspace may retain the original absolute path.
+        test_file = tmp_path / "original" / "config" / "ics55_synthetic.tech"
+        test_file.parent.mkdir(parents=True)
+        test_file.touch()
+        emir_config.write_text(json.dumps({"technology_file_path": str(test_file)}))
+        reason = "EMIR still points to the legacy workspace test file."
+    else:
+        emir_config.write_text("{}")
+        reason = "EMIR technology file is unset."
     workspace = SimpleNamespace(
         directory=tmp_path / "workspace",
         config={"emir": emir_config},
     )
     emir_step = SimpleNamespace(name="emir", tool="ecc")
 
+    assert real_config_issues(workspace, [SimpleNamespace(name="synthesis", tool="yosys")]) == []
     issues = real_config_issues(workspace, [emir_step])
 
     assert issues == [
@@ -200,7 +238,10 @@ def test_config_preflight_reports_missing_emir_technology_file(tmp_path):
             "status": "fail",
             "required": True,
             "detail": str(emir_config),
-            "remediation": "Set technology_file_path in config/emir_ecc.json.",
+            "remediation": (
+                f"{reason} Run `ecc param set emir.technology_file_path /path/to/process.tech` "
+                "and add `--workspace NAME` for an existing workspace."
+            ),
         }
     ]
 

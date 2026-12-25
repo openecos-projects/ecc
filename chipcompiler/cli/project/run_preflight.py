@@ -282,6 +282,19 @@ def tool_issues(selected_steps, *, static: bool = False) -> list[dict]:
     ]
 
 
+def emir_technology_remediation(emir) -> str | None:
+    """Check the effective configuration before a fresh run or a rerun."""
+    from chipcompiler.data.config_params.emir import technology_file_problem
+
+    value = emir.get("technology_file_path") if isinstance(emir, dict) else None
+    if problem := technology_file_problem(value):
+        return (
+            f"{problem} Run `ecc param set emir.technology_file_path /path/to/process.tech`"
+            " and add `--workspace NAME` for an existing workspace."
+        )
+    return None
+
+
 def config_issues(workspace, selected_steps) -> list[dict]:
     """Validate workspace config files and external paths they reference."""
     from chipcompiler.data.workspace import step_config_paths
@@ -321,23 +334,8 @@ def config_issues(workspace, selected_steps) -> list[dict]:
     if "emir" in selected_names:
         emir_path = config.get("emir")
         emir = json_read(emir_path) if emir_path else {}
-        technology_file = emir.get("technology_file_path") if isinstance(emir, dict) else ""
-        if not technology_file:
-            issues.append(
-                _issue(
-                    "config-emir",
-                    str(emir_path or "emir_ecc.json"),
-                    "Set technology_file_path in config/emir_ecc.json.",
-                )
-            )
-        elif not Path(technology_file).is_file():
-            issues.append(
-                _issue(
-                    "config-emir",
-                    str(technology_file),
-                    "Restore the EMIR technology file or update config/emir_ecc.json.",
-                )
-            )
+        if remediation := emir_technology_remediation(emir):
+            issues.append(_issue("config-emir", str(emir_path or "emir_ecc.json"), remediation))
         if (
             "post_floorplan" in selected_names
             and isinstance(emir, dict)

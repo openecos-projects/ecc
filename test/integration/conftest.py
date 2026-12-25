@@ -28,7 +28,10 @@ def run_workspace_flow(
 ):
     workspace_dir = workspace_base / workspace_suffix
     # Let create_workspace derive process defaults from the selected adaptation.
-    parameters = {"design": design_name, "top_module": design_name, "clock": "clk"}
+    parameters: dict = {"design": design_name, "top_module": design_name, "clock": "clk"}
+    if pdk_name == "ics55":
+        technology = REPO_ROOT / "test/fixtures/emir/ics55_synthetic.tech"
+        parameters["config_overrides"] = {"emir": {"technology_file_path": str(technology)}}
 
     if pdk_root is None:
         pdk = get_pdk(pdk_name=pdk_name)
