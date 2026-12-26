@@ -1,6 +1,8 @@
 import json
 import os
+from multiprocessing import Process
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -42,9 +44,7 @@ def test_corner_exits_recorded_before_close_and_arbitrated(
         def close():
             assert len(records) == 1
 
-        process = SimpleNamespace(
-            exitcode=rc, pid=999, start=lambda: None, join=lambda: None, close=close
-        )
+        process = Mock(spec=Process, exitcode=rc, pid=999, close=close)
         context = SimpleNamespace(Process=lambda **_: process)
         monkeypatch.setattr(corner_runner.multiprocessing, "get_context", lambda _: context)
         log = tmp_path / "corner.log"
