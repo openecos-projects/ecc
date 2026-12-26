@@ -1109,6 +1109,152 @@ def test_late_libs_prefer_max_corner_for_ics55_v2_and_match_ss_io(tmp_path):
     assert late_single == [str(std_tt), str(pll_lib)]
 
 
+def test_rcx_preroute_captab_auto_discovery_and_temperature_resolution(tmp_path):
+    """Auto-discover OPEN_CAPTAB 1.0 pre-route CapTables and STA/RCX temperatures cleanly."""
+    ws = _make_workspace(tmp_path, sizer_cfg={})
+    tech_dir = tmp_path / "pdk" / "techfile"
+    signoff_dir = tech_dir / "signoff"
+    preroute_dir = tech_dir / "preRoute"
+    signoff_dir.mkdir(parents=True)
+    preroute_dir.mkdir(parents=True)
+
+    # Signoff pattern tables lack pre-route markers; sibling preRoute/*.captab carry OPEN_CAPTAB.
+    for corner_name in ("TYP", "RCbest", "RCworst", "Cbest", "Cworst"):
+        (signoff_dir / f"demo_{corner_name}.captab").write_text(
+            "SIGNOFF_2P5D_PATTERN_TABLE\n", encoding="utf-8"
+        )
+        (preroute_dir / f"demo_{corner_name}.captab").write_text(
+            "# OpenCapTab 1.0\nFORMAT   OPEN_CAPTAB 1.0\nTEMP_C   25.0\n", encoding="utf-8"
+        )
+
+    rcx_json = tmp_path / "ws" / "config" / "rcx_ecc.json"
+    rcx_json.write_text(
+        json.dumps(
+            {
+                "corners": [
+                    {
+                        "name": "TYPICAL",
+                        "temperature": [25],
+                        "captab_file": str(signoff_dir / "demo_TYP.captab"),
+                    },
+                    {
+                        "name": "RCbest",
+                        "temperature": [-40, 125],
+                        "captab_file": str(signoff_dir / "demo_RCbest.captab"),
+                    },
+                    {
+                        "name": "RCworst",
+                        "temperature": [-40, 125],
+                        "captab_file": str(signoff_dir / "demo_RCworst.captab"),
+                    },
+                    {
+                        "name": "Cbest",
+                        "temperature": [-40, 125],
+                        "captab_file": str(signoff_dir / "demo_Cbest.captab"),
+                    },
+                    {
+                        "name": "Cworst",
+                        "temperature": [-40, 125],
+                        "captab_file": str(signoff_dir / "demo_Cworst.captab"),
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    ws.config[StepEnum.RCX.value] = rcx_json
+    Path(ws.config[StepEnum.STA.value]).write_text(
+        json.dumps(
+            {
+                "liberty": [
+                    {
+                        "corner": "MAX",
+                        "temperature": 125,
+                        "path": [str(tmp_path / "pdk" / "lib" / "std_typ.lib")],
+                    },
+                    {
+                        "corner": "MIN",
+                        "temperature": -40,
+                        "path": [str(tmp_path / "pdk" / "lib" / "std_min.lib")],
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    in_def = tmp_path / "in.def"
+    in_def.write_text("VERSION 5.8 ;\nDESIGN demo_top ;\nEND DESIGN\n", encoding="utf-8")
+    step = build_step(ws, StepEnum.ROUTING.value, in_def, None)
+    build_step_space(step)
+    argv = build_placeopt_argv(ws, step)
+
+    assert argv[argv.index("--captbl") + 1] == str(preroute_dir / "demo_Cworst.captab")
+    assert argv[argv.index("--early-res-captbl") + 1] == str(preroute_dir / "demo_Cbest.captab")
+    assert "--early-captbl" not in argv
+    assert argv[argv.index("--late-temp-c") + 1] == "125"
+    assert argv[argv.index("--early-temp-c") + 1] == "-40"
+
+    # Corner fallback (no Cworst/Cbest -> RCworst) and RCX temperature fallback when STA has none.
+    rcx_json.write_text(
+        json.dumps(
+            {
+                "corners": [
+                    {
+                        "name": "RCbest",
+                        "temperature": [-20, 110],
+                        "preroute_captab_file": str(preroute_dir / "demo_RCbest.captab"),
+                    },
+                    {
+                        "name": "RCworst",
+                        "temperature": [-20, 110],
+                        "captab_file": str(preroute_dir / "demo_RCworst.captab"),
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    Path(ws.config[StepEnum.STA.value]).write_text(
+        json.dumps(
+            {
+                "liberty": [
+                    {"corner": "TYP", "path": [str(tmp_path / "pdk" / "lib" / "std_typ.lib")]}
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    argv_fb = build_placeopt_argv(ws, step)
+    assert argv_fb[argv_fb.index("--captbl") + 1] == str(preroute_dir / "demo_RCworst.captab")
+    assert argv_fb[argv_fb.index("--early-res-captbl") + 1] == str(
+        preroute_dir / "demo_RCworst.captab"
+    )
+    assert argv_fb[argv_fb.index("--late-temp-c") + 1] == "110"
+    assert argv_fb[argv_fb.index("--early-temp-c") + 1] == "-20"
+
+    # Explicit sizer_ecc.json overrides always win over RCX auto-discovery.
+    explicit_late = tmp_path / "pdk" / "rc" / "late.captbl"
+    explicit_early = tmp_path / "pdk" / "rc" / "early.captbl"
+    Path(ws.config["sizer"]).write_text(
+        json.dumps(
+            {
+                "captbl": str(explicit_late),
+                "early_captbl": str(explicit_early),
+                "late_temp_c": 85,
+                "early_temp_c": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    argv_ov = build_placeopt_argv(ws, step)
+    assert argv_ov[argv_ov.index("--captbl") + 1] == str(explicit_late)
+    assert argv_ov[argv_ov.index("--early-captbl") + 1] == str(explicit_early)
+    assert "--early-res-captbl" not in argv_ov
+    assert argv_ov[argv_ov.index("--late-temp-c") + 1] == "85"
+    assert argv_ov[argv_ov.index("--early-temp-c") + 1] == "0"
+
+
 def test_real_binary_smoke_if_configured():
     binary = os.environ.get(ECC_PLACEOPT_BINARY_ENV, "").strip()
     if not binary or not Path(binary).is_file():

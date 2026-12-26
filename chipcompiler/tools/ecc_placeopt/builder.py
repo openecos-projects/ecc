@@ -612,22 +612,187 @@ def _positive_int(value: object, *, field_name: str) -> int | None:
     return parsed
 
 
+_OPEN_CAPTAB_HEADER_RE = re.compile(r"^\s*FORMAT\s+OPEN_CAPTAB\b")
+_LEGACY_CAPTAB_MARKERS = ("PROCESS_VARIATION", "BASIC_CAP_TABLE")
+_PREROUTE_CAPTAB_SUBDIRS = ("preRoute", "preroute", "pre_route")
+_LATE_CAPTAB_CORNER_ORDER = ("cworst", "rcworst", "typical", "typ")
+_EARLY_CAPTAB_CORNER_ORDER = ("cbest", "rcworst", "rcbest", "typical", "typ")
+
+
+def _is_preroute_captable_file(path: Path) -> bool:
+    """Return True if ``path`` exists and its header declares a pre-route CapTable format."""
+    if not path.is_file():
+        return False
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for _ in range(16):
+                line = fh.readline()
+                if not line:
+                    break
+                if _OPEN_CAPTAB_HEADER_RE.match(line) or any(
+                    marker in line for marker in _LEGACY_CAPTAB_MARKERS
+                ):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def _resolve_corner_preroute_captab(
+    workspace: Workspace, corner_cfg: Mapping[str, Any]
+) -> Path | None:
+    """Resolve a pre-route CapTable (OPEN_CAPTAB 1.0 or legacy .captbl) for one RCX corner."""
+    candidates: list[Path] = []
+    preroute_path = _resolve_pdk_relative(workspace, corner_cfg.get("preroute_captab_file"))
+    if preroute_path is not None:
+        candidates.append(preroute_path)
+    captab_path = _resolve_pdk_relative(workspace, corner_cfg.get("captab_file"))
+    if captab_path is not None:
+        candidates.append(captab_path)
+        if captab_path.parent.name.lower() == "signoff":
+            for subdir in _PREROUTE_CAPTAB_SUBDIRS:
+                candidates.append(captab_path.parent.parent / subdir / captab_path.name)
+    for candidate in candidates:
+        if _is_preroute_captable_file(candidate):
+            return candidate
+    return None
+
+
+def _parse_corner_temperatures(raw: object) -> list[float]:
+    temps: list[float] = []
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        val = float(raw)
+        if math.isfinite(val):
+            temps.append(val)
+    elif isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
+        for item in raw:
+            if isinstance(item, (int, float)) and not isinstance(item, bool):
+                val = float(item)
+                if math.isfinite(val):
+                    temps.append(val)
+    return temps
+
+
+def _sta_corner_temperature(workspace: Workspace, corner: str) -> float | None:
+    sta_cfg = _read_json_optional(workspace.config.get(StepEnum.STA.value))
+    groups = sta_cfg.get("liberty", [])
+    if not isinstance(groups, list):
+        return None
+    target = corner.strip().upper()
+    for group in groups:
+        if not isinstance(group, Mapping):
+            continue
+        if str(group.get("corner", "")).strip().upper() != target:
+            continue
+        temps = _parse_corner_temperatures(group.get("temperature"))
+        if temps:
+            return temps[0]
+    return None
+
+
+def _discover_rcx_captables(
+    workspace: Workspace,
+) -> tuple[
+    tuple[Path, Mapping[str, Any]] | None,
+    tuple[Path, Mapping[str, Any]] | None,
+]:
+    """Auto-discover late and early pre-route CapTables from ``rcx_ecc.json``."""
+    rcx_cfg = _read_json_optional(workspace.config.get(StepEnum.RCX.value))
+    corners = rcx_cfg.get("corners", [])
+    if not isinstance(corners, list):
+        return None, None
+
+    by_name: dict[str, tuple[Path, Mapping[str, Any]]] = {}
+    ordered: list[tuple[Path, Mapping[str, Any]]] = []
+    for entry in corners:
+        if not isinstance(entry, Mapping):
+            continue
+        resolved = _resolve_corner_preroute_captab(workspace, entry)
+        if resolved is None:
+            continue
+        pair = (resolved, entry)
+        ordered.append(pair)
+        name_key = str(entry.get("name", "")).strip().lower()
+        if name_key and name_key not in by_name:
+            by_name[name_key] = pair
+
+    if not ordered:
+        return None, None
+
+    late_pick: tuple[Path, Mapping[str, Any]] | None = None
+    for name in _LATE_CAPTAB_CORNER_ORDER:
+        if name in by_name:
+            late_pick = by_name[name]
+            break
+    if late_pick is None:
+        late_pick = ordered[0]
+
+    early_pick: tuple[Path, Mapping[str, Any]] | None = None
+    for name in _EARLY_CAPTAB_CORNER_ORDER:
+        if name in by_name:
+            early_pick = by_name[name]
+            break
+    if early_pick is None:
+        early_pick = late_pick
+
+    return late_pick, early_pick
+
+
 def _extract_captbl_fields(
     workspace: Workspace, sizer_cfg: Mapping[str, Any]
-) -> tuple[Path | None, Path | None, float | None, float | None]:
+) -> tuple[Path | None, Path | None, Path | None, float | None, float | None]:
     pdk_captbl = getattr(workspace.pdk, "captbl", None)
-    pdk_early_captbl = getattr(workspace.pdk, "early_res_captbl", None)
+    pdk_early_res_captbl = getattr(workspace.pdk, "early_res_captbl", None)
+    pdk_early_captbl = getattr(workspace.pdk, "early_captbl", None)
 
-    late_raw = sizer_cfg.get("captbl") or pdk_captbl
-    early_raw = sizer_cfg.get("early_res_captbl") or pdk_early_captbl
+    late_captbl = _resolve_pdk_relative(workspace, sizer_cfg.get("captbl") or pdk_captbl)
+    early_res_captbl = _resolve_pdk_relative(
+        workspace, sizer_cfg.get("early_res_captbl") or pdk_early_res_captbl
+    )
+    early_captbl = _resolve_pdk_relative(
+        workspace, sizer_cfg.get("early_captbl") or pdk_early_captbl
+    )
     late_temp = _finite_float(sizer_cfg.get("late_temp_c"), field_name="late_temp_c")
     early_temp = _finite_float(sizer_cfg.get("early_temp_c"), field_name="early_temp_c")
-    return (
-        _resolve_pdk_relative(workspace, late_raw),
-        _resolve_pdk_relative(workspace, early_raw),
-        late_temp,
-        early_temp,
+
+    rcx_late: tuple[Path, Mapping[str, Any]] | None = None
+    rcx_early: tuple[Path, Mapping[str, Any]] | None = None
+    if (
+        late_captbl is None
+        or (early_res_captbl is None and early_captbl is None)
+        or late_temp is None
+        or early_temp is None
+    ):
+        rcx_late, rcx_early = _discover_rcx_captables(workspace)
+
+    if late_captbl is None and rcx_late is not None:
+        late_captbl = rcx_late[0]
+    if early_res_captbl is None and early_captbl is None and rcx_early is not None:
+        early_res_captbl = rcx_early[0]
+
+    has_any_captbl = (
+        late_captbl is not None or early_res_captbl is not None or early_captbl is not None
     )
+    if has_any_captbl:
+        if late_temp is None:
+            late_temp = _sta_corner_temperature(workspace, "MAX")
+        if late_temp is None and rcx_late is not None:
+            rcx_late_temps = _parse_corner_temperatures(rcx_late[1].get("temperature"))
+            if rcx_late_temps:
+                late_temp = max(rcx_late_temps)
+        if late_temp is None:
+            late_temp = 25.0
+
+        if early_temp is None:
+            early_temp = _sta_corner_temperature(workspace, "MIN")
+        if early_temp is None and rcx_early is not None:
+            rcx_early_temps = _parse_corner_temperatures(rcx_early[1].get("temperature"))
+            if rcx_early_temps:
+                early_temp = min(rcx_early_temps)
+        if early_temp is None:
+            early_temp = -40.0
+
+    return (late_captbl, early_res_captbl, early_captbl, late_temp, early_temp)
 
 
 def _extract_dont_use(sizer_cfg: Mapping[str, Any]) -> list[str]:
@@ -895,13 +1060,15 @@ def build_placeopt_argv(
         for min_lib in _collect_early_libs(workspace, sizer_cfg):
             argv.extend(["--min-lib", str(min_lib)])
 
-        late_captbl, early_captbl, late_temp, early_temp = _extract_captbl_fields(
+        late_captbl, early_res_captbl, early_captbl, late_temp, early_temp = _extract_captbl_fields(
             workspace, sizer_cfg
         )
         if late_captbl is not None:
             argv.extend(["--captbl", str(late_captbl)])
+        if early_res_captbl is not None:
+            argv.extend(["--early-res-captbl", str(early_res_captbl)])
         if early_captbl is not None:
-            argv.extend(["--early-res-captbl", str(early_captbl)])
+            argv.extend(["--early-captbl", str(early_captbl)])
         if late_temp is not None:
             argv.extend(["--late-temp-c", f"{late_temp:g}"])
         if early_temp is not None:
