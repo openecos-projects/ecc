@@ -10,6 +10,17 @@ REASON = "the path contains whitespace, which Sizer (preplace, timing_optimizati
 
 
 def _new_project(tmp_path, monkeypatch, directory="project", *, preset=None):
+    from chipcompiler.data import SkippableStepEnum, StepEnum, ToolName
+    from chipcompiler.rtl2gds import builder as rtl2gds_builder
+
+    # Exercise the legacy Sizer whitespace guard even though default rtl2gds uses ecc-placeopt.
+    sizer_chain = tuple(
+        (step, ToolName.SIZER.value)
+        if step in {StepEnum.PREPLACE, SkippableStepEnum.TIMING_OPT}
+        else (step, tool)
+        for step, tool in rtl2gds_builder._RTL2GDS_CHAIN
+    )
+    monkeypatch.setattr(rtl2gds_builder, "_RTL2GDS_CHAIN", sizer_chain)
     monkeypatch.delenv("ECC_PDK_ROOT", raising=False)
     project_dir = tmp_path / directory
     project_dir.parent.mkdir(parents=True, exist_ok=True)

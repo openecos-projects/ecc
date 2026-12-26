@@ -110,6 +110,20 @@ def _build_deferred_step(
     """
     from chipcompiler.tools.ecc import builder as ecc_builder
 
+    if eda == ToolName.PLACEOPT:
+        from chipcompiler.tools.ecc_placeopt.builder import deferred_step as placeopt_deferred_step
+
+        return placeopt_deferred_step(
+            workspace,
+            step_name,
+            input_def,
+            input_verilog,
+            input_db,
+            output_def,
+            output_verilog,
+            step_directory=step_directory,
+        )
+
     if eda == ToolName.SIZER:
         # The sizer builder module owns its step shape; importing it is safe
         # (rosettakit is imported lazily inside its functions).

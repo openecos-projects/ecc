@@ -242,11 +242,11 @@ def test_create_workspace_persists_dynamic_flow_steps(
         "drc",
     ]
     assert [step["tool"] for step in flow_data["steps"]] == [
-        "dreamplace",
-        "dreamplace",
+        "placeopt",
+        "placeopt",
         "ecc",
-        "dreamplace",
-        "sizer",
+        "placeopt",
+        "placeopt",
         "ecc",
         "ecc",
         "ecc",

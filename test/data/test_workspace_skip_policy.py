@@ -118,7 +118,7 @@ def test_create_workspace_skip_timing_opt_chains_route_after_legalization(
 
     flow_data = json_read(workspace_dir / "home" / "flow.json")
     assert [(step["name"], step["tool"]) for step in flow_data["steps"]] == [
-        ("legalization", "dreamplace"),
+        ("legalization", "placeopt"),
         ("routing", "ecc"),
     ]
 

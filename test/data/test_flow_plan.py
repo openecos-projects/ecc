@@ -23,9 +23,9 @@ def test_plan_marks_skipped_and_optional_steps():
 
     assert plan == FlowPlan(
         steps=(
-            PlannedStep("placement", "dreamplace", enabled=True, optional=False),
-            PlannedStep("diff_opt", "dreamplace", enabled=False, optional=True),
-            PlannedStep("diff_sizing", "dreamplace", enabled=True, optional=False),
+            PlannedStep("placement", "placeopt", enabled=True, optional=False),
+            PlannedStep("diff_opt", "placeopt", enabled=False, optional=True),
+            PlannedStep("diff_sizing", "placeopt", enabled=True, optional=False),
         ),
         available=frozenset(
             {
@@ -155,13 +155,13 @@ def test_an_inserted_step_follows_its_step_and_is_enabled_with_it():
     )
 
     assert plan.steps == (
-        PlannedStep("placement", "dreamplace", enabled=True, optional=False),
+        PlannedStep("placement", "placeopt", enabled=True, optional=False),
         PlannedStep("lec@placement", "kepler_formal", enabled=True, optional=True, inserted=True),
-        PlannedStep("diff_opt", "dreamplace", enabled=True, optional=True),
-        PlannedStep("diff_sizing", "dreamplace", enabled=True, optional=False),
+        PlannedStep("diff_opt", "placeopt", enabled=True, optional=True),
+        PlannedStep("diff_sizing", "placeopt", enabled=True, optional=False),
         PlannedStep("cts", "ecc", enabled=False, optional=False),
         PlannedStep("lec@cts", "kepler_formal", enabled=False, optional=True, inserted=True),
-        PlannedStep("legalization", "dreamplace", enabled=True, optional=False),
+        PlannedStep("legalization", "placeopt", enabled=True, optional=False),
     )
     # An inserted step is declared by insert_steps, never skipped.
     assert (plan.skip_steps, plan.insert_steps) == (("cts",), ("lec@placement", "lec@cts"))

@@ -503,8 +503,8 @@ def test_workspace_spec_create_and_update_materialize_step_directories(
         "synthesis_yosys",
         "pre_floorplan_ecc",
         "macro_placement_ecc",
-        "preplace_sizer",
-        "timing_optimization_sizer",
+        "preplace_placeopt",
+        "timing_optimization_placeopt",
         "routing_ecc",
         "harden_ecc",
     ]

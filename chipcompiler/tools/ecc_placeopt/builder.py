@@ -10,6 +10,8 @@ from typing import Any
 
 from chipcompiler.data import EccStep, SkippableStepEnum, StepEnum, ToolName, Workspace
 from chipcompiler.data.step import new_step_directory
+from chipcompiler.data.step_parameters import step_parameter_view
+from chipcompiler.data.workspace.parameters import apply_dreamplace_overrides
 from chipcompiler.data.workspace.sta_liberty import select_liberty_group
 from chipcompiler.tools.ecc import builder as ecc_builder
 from chipcompiler.tools.ecc.timing_constraints import step_tcl_path
@@ -289,8 +291,7 @@ def build_step(
     script_dir = step.script.dir or directory / "script"
     step.script.main = script_dir / PLACEOPT_CMD_MANIFEST_NAME
     step.report.step = (step.report.dir or directory / "report") / PLACEOPT_TELEMETRY_NAME
-    if step_name == StepEnum.PREPLACE.value:
-        step.output.db = None
+    step.output.db = None
     return step
 
 
@@ -546,8 +547,16 @@ def _normalize_native_dreamplace_dict(
         params["placement_sizing_mode"] = "size_only"
         params["sizing_parameterization"] = "real_size"
         params["timing_opt_enabled"] = 0
+        params["with_sta"] = 1
+        params["timing_action_gradient_mode"] = "lut_action"
+        params["diff_sizing_continuous_steps"] = 0
+        if params.get("diff_sizing_optimization_flows") is None:
+            params["diff_sizing_optimization_flows"] = [
+                ["quad", 50, {"wns": 500.0, "tns": 5.0, "cap": 1.0, "slew": 1.0}, 1.0]
+            ]
     elif spec.mode == "diff_opt":
         params["flow_kind"] = "placement"
+        params["with_sta"] = 1
         if str(params.get("sizing_parameterization", "logits")).strip().lower() == "logits":
             params["sizing_parameterization"] = "real_size"
         if (
@@ -568,6 +577,54 @@ def _normalize_native_dreamplace_dict(
     return params
 
 
+def _workspace_parameter_data(workspace: Workspace) -> dict[str, Any]:
+    params_obj = getattr(workspace, "parameters", None)
+    if params_obj is None:
+        return {}
+    param_path = getattr(params_obj, "path", None)
+    if param_path and Path(param_path).is_file():
+        if str(param_path).endswith(".toml"):
+            from chipcompiler.data.parameter import load_parameter
+
+            loaded = load_parameter(Path(param_path)).data
+            return dict(loaded) if isinstance(loaded, Mapping) else {}
+        loaded = json_read(Path(param_path))
+        return dict(loaded) if isinstance(loaded, Mapping) else {}
+    data = getattr(params_obj, "data", None)
+    return dict(data) if isinstance(data, Mapping) else {}
+
+
+def _populate_native_design_inputs(
+    workspace: Workspace,
+    step: EccStep,
+    params: dict[str, Any],
+) -> None:
+    """Populate ``design_inputs`` required by native ``diff_sizing`` / ``diff_opt`` STA."""
+    sizer_cfg = _read_json_optional(workspace.config.get("sizer"))
+    existing = params.get("design_inputs")
+    design_inputs: dict[str, Any] = dict(existing) if isinstance(existing, Mapping) else {}
+
+    tech_lef = getattr(workspace.pdk, "tech", None)
+    lefs = list(getattr(workspace.pdk, "lefs", None) or [])
+    libs = _collect_late_libs(workspace, sizer_cfg)
+    sdc_path = step_tcl_path(workspace, step)
+    sta_config = workspace.config.get(StepEnum.STA.value)
+
+    if tech_lef:
+        design_inputs.setdefault("tech_lef_path", str(tech_lef))
+    if lefs:
+        design_inputs.setdefault("lef_paths", [str(path) for path in lefs])
+    if libs:
+        design_inputs["lib_paths"] = [str(path) for path in libs]
+    if sdc_path is not None:
+        design_inputs["sdc_path"] = str(sdc_path)
+    if sta_config:
+        design_inputs.setdefault("sta_config", str(sta_config))
+    design_inputs.setdefault("work_dir", str(_step_workdir(step) / "native_sta"))
+    design_inputs.setdefault("timing_mode", "model_only")
+    params["design_inputs"] = design_inputs
+
+
 def prepare_native_dreamplace_config(
     workspace: Workspace,
     step: EccStep,
@@ -583,7 +640,14 @@ def prepare_native_dreamplace_config(
             f"ecc-placeopt dreamplace config {raw_path} must be a JSON object, "
             f"got {type(raw_data).__name__}"
         )
-    normalized = _normalize_native_dreamplace_dict(raw_data, spec)
+    merged: dict[str, Any] = dict(raw_data)
+    param_data = _workspace_parameter_data(workspace)
+    if param_data:
+        view = step_parameter_view(param_data, step.name)
+        merged = apply_dreamplace_overrides(merged, view)
+    normalized = _normalize_native_dreamplace_dict(merged, spec)
+    if spec.mode in {"diff_sizing", "diff_opt"}:
+        _populate_native_design_inputs(workspace, step, normalized)
     out_path = placeopt_dp_config_path(step)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     if not json_write(file_path=out_path, data=normalized):
@@ -702,10 +766,16 @@ def build_placeopt_argv(
         if max_layer:
             argv.extend(["--max-route-layer", max_layer])
 
-        hold_margin = _finite_float(
-            sizer_cfg.get("hold_margin", placeopt_cfg.get("hold_margin")),
-            field_name="hold_margin",
+        hold_stage = sizer_cfg.get("hold_stage")
+        hold_stage_margin = (
+            hold_stage.get("hold_margin") if isinstance(hold_stage, Mapping) else None
         )
+        raw_hold_margin = (
+            hold_stage_margin
+            if hold_stage_margin is not None
+            else sizer_cfg.get("hold_margin", placeopt_cfg.get("hold_margin"))
+        )
+        hold_margin = _finite_float(raw_hold_margin, field_name="hold_margin")
         if hold_margin is not None:
             argv.extend(["--hold-margin", f"{hold_margin:g}"])
 

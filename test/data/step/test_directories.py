@@ -70,7 +70,7 @@ def test_a_recorded_directory_is_where_the_step_is_built(tmp_path):
     lec = flow.get_workspace_step("lec@synthesis")
     assert place is not None and isinstance(lec, KeplerFormalStep)
     assert (_directory_name(place), _directory_name(lec)) == (
-        "07_placement_dreamplace",
+        "07_placement_placeopt",
         "02_lec@synthesis_kepler_formal",
     )
 

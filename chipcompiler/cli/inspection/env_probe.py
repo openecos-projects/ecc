@@ -249,8 +249,7 @@ def probe_ecc_placeopt() -> ProbeResult:
         return ProbeResult(
             "ecc-placeopt",
             FAIL,
-            required=False,
-            detail="optional unified C++20 placement/CTS/routing/timing optimizer",
+            detail="required by placement, legalization, and timing optimization steps",
             remediation=get_placeopt_not_found_error(),
         )
     runtime_cmd, runtime_env = get_placeopt_runtime()
@@ -260,7 +259,6 @@ def probe_ecc_placeopt() -> ProbeResult:
         return ProbeResult(
             "ecc-placeopt",
             FAIL,
-            required=False,
             detail=" ".join(command),
             remediation="ecc-placeopt --version failed; verify the binary and runtime libraries.",
             installed_at=installed_at,
@@ -270,7 +268,6 @@ def probe_ecc_placeopt() -> ProbeResult:
     return ProbeResult(
         "ecc-placeopt",
         PASS,
-        required=False,
         detail=detail,
         installed_at=installed_at,
     )

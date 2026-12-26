@@ -180,6 +180,6 @@ def test_routing_links_legality_to_the_last_legalizing_step(tmp_path):
     _step, request = _request(_wired_flow(tmp_path), StepEnum.ROUTING.value)
 
     assert {item: source.step_directory for item, source in request.upstream.items()} == {
-        DesignState.LEGAL: "11_timing_optimization_sizer",
+        DesignState.LEGAL: "11_timing_optimization_placeopt",
         DesignState.CLOCK_TREE: "09_cts_ecc",
     }

@@ -8,6 +8,7 @@ import os
 import stat
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -18,6 +19,7 @@ from chipcompiler.data import (
     StateEnum,
     StepEnum,
     ToolName,
+    Workspace,
 )
 from chipcompiler.tools import ecc_placeopt, eda
 from chipcompiler.tools.ecc_placeopt import (
@@ -51,7 +53,7 @@ def _make_executable(path: Path, body: str) -> Path:
     return path
 
 
-def _make_workspace(tmp_path: Path, *, sizer_cfg: dict | None = None) -> SimpleNamespace:
+def _make_workspace(tmp_path: Path, *, sizer_cfg: dict[str, Any] | None = None) -> Workspace:
     ws_dir = tmp_path / "ws"
     cfg_dir = ws_dir / "config"
     pdk_dir = tmp_path / "pdk"
@@ -115,21 +117,24 @@ def _make_workspace(tmp_path: Path, *, sizer_cfg: dict | None = None) -> SimpleN
     )
     sizer_json.write_text(json.dumps(sizer_payload), encoding="utf-8")
 
-    return SimpleNamespace(
-        directory=ws_dir,
-        design=SimpleNamespace(name="demo_top", top_module="demo_top"),
-        pdk=SimpleNamespace(root=pdk_dir, libs=[typ_lib], tech=None, lefs=[], sdc=sdc_file),
-        config={
-            "db": db_json,
-            "dreamplace": dp_json,
-            "sizer": sizer_json,
-            StepEnum.CTS.value: cts_json,
-            StepEnum.ROUTING.value: rt_json,
-            StepEnum.STA.value: sta_json,
-        },
-        flow=SimpleNamespace(read_only=False, data={"steps": []}),
-        parameters=SimpleNamespace(data={}, path=None),
-        options={},
+    return cast(
+        Workspace,
+        SimpleNamespace(
+            directory=ws_dir,
+            design=SimpleNamespace(name="demo_top", top_module="demo_top"),
+            pdk=SimpleNamespace(root=pdk_dir, libs=[typ_lib], tech=None, lefs=[], sdc=sdc_file),
+            config={
+                "db": db_json,
+                "dreamplace": dp_json,
+                "sizer": sizer_json,
+                StepEnum.CTS.value: cts_json,
+                StepEnum.ROUTING.value: rt_json,
+                StepEnum.STA.value: sta_json,
+            },
+            flow=SimpleNamespace(read_only=False, data={"steps": []}),
+            parameters=SimpleNamespace(data={}, path=None),
+            options={},
+        ),
     )
 
 
@@ -162,8 +167,7 @@ def test_binary_discovery_precedence(tmp_path, monkeypatch):
 
 def test_parse_placeopt_version():
     line = (
-        "ecc-placeopt 0.1.0 (a85a6b07deadbeef, ECC-DreamPlace 90e33037, "
-        "LibTorch 2.11.0, CUDA=off)"
+        "ecc-placeopt 0.1.0 (a85a6b07deadbeef, ECC-DreamPlace 90e33037, LibTorch 2.11.0, CUDA=off)"
     )
     parsed = parse_placeopt_version(line)
     assert parsed is not None
@@ -284,8 +288,8 @@ pathlib.Path(arg("--telemetry-json")).write_text(json.dumps({
     build_step_config(ws, step)
 
     assert run_step(ws, step) is True
-    assert Path(step.output.def_).is_file()
-    assert Path(step.output.verilog).is_file()
+    assert step.output.def_ is not None and Path(step.output.def_).is_file()
+    assert step.output.verilog is not None and Path(step.output.verilog).is_file()
     with gzip.open(step.output.def_, "rt", encoding="utf-8") as fh:
         assert "DESIGN demo_top" in fh.read()
 
@@ -347,7 +351,7 @@ def test_doctor_probe_and_tool_versions(tmp_path, monkeypatch):
     probe = env_probe.probe_ecc_placeopt()
     assert probe.component == "ecc-placeopt"
     assert probe.status == env_probe.PASS
-    assert probe.required is False
+    assert probe.required is True
     assert "v0.1.0" in probe.detail
     assert "CUDA=off" in probe.detail
     assert tool_versions.placeopt_version() == "0.1.0"
@@ -402,7 +406,7 @@ def test_default_dreamplace_json_normalized_for_native_modes(tmp_path):
         assert emitted["joint_segment_virtual_density_enabled"] == 1
         assert emitted["flow_kind"] == "placement"
 
-    # 2. diff_sizing mode normalization
+    # 2. diff_sizing mode normalization + design_inputs wiring
     ds_step = build_step(ws, StepEnum.DIFF_SIZING.value, in_def, None)
     build_step_space(ds_step)
     build_step_config(ws, ds_step)
@@ -412,6 +416,13 @@ def test_default_dreamplace_json_normalized_for_native_modes(tmp_path):
     assert ds_cfg["sizing_parameterization"] == "real_size"
     assert ds_cfg["timing_surrogate_mode"] == "lut_only"
     assert ds_cfg["timing_opt_enabled"] == 0
+    assert ds_cfg["with_sta"] == 1
+    assert ds_cfg["timing_action_gradient_mode"] == "lut_action"
+    assert ds_cfg["diff_sizing_continuous_steps"] == 0
+    assert isinstance(ds_cfg["diff_sizing_optimization_flows"], list)
+    assert ds_cfg["design_inputs"]["lib_paths"]
+    assert ds_cfg["design_inputs"]["sdc_path"]
+    assert ds_cfg["design_inputs"]["timing_mode"] == "model_only"
 
     # 3. macro_placement / legalization disable STA and Star carrier
     for step_name in (StepEnum.MACRO_PLACEMENT.value, StepEnum.LEGALIZATION.value):
@@ -592,7 +603,7 @@ ppa.write_text(json.dumps({"executed": False, "status": "skipped"}))
     build_step_space(step)
     build_step_config(ws, step)
     assert run_step(ws, step) is True
-    assert Path(step.output.def_).suffix == ".gz"
+    assert step.output.def_ is not None and Path(step.output.def_).suffix == ".gz"
     with gzip.open(step.output.def_, "rt", encoding="utf-8") as fh:
         assert "DESIGN demo_top" in fh.read()
 
@@ -744,11 +755,64 @@ pathlib.Path(arg("--output-def")).write_text("VERSION 5.8 ;\\nDESIGN demo_top ;\
     assert list(bad_workdir.glob(".input_*.def")) == []
 
 
+def test_legalization_preserves_input_verilog_for_downstream_steps(tmp_path, monkeypatch):
+    """Geometry-only legalization passes through input.verilog to output.verilog."""
+    ws = _make_workspace(tmp_path)
+    in_def = tmp_path / "cts.def"
+    in_def.write_text("VERSION 5.8 ;\nDESIGN demo_top ;\nEND DESIGN\n", encoding="utf-8")
+    in_v = tmp_path / "cts.v"
+    in_v.write_text("module demo_top(input clk); endmodule\n", encoding="utf-8")
+
+    fake_bin = _make_executable(
+        tmp_path / "leg_bin" / "ecc-placeopt",
+        """#!/usr/bin/env python3
+import pathlib, sys
+args = sys.argv[1:]
+assert "--output-verilog" not in args
+pathlib.Path(args[args.index("--output-def") + 1]).write_text(
+    "VERSION 5.8 ;\\nDESIGN demo_top ;\\nEND DESIGN\\n"
+)
+""",
+    )
+    monkeypatch.setenv(ECC_PLACEOPT_BINARY_ENV, str(fake_bin))
+
+    step = build_step(ws, StepEnum.LEGALIZATION.value, in_def, in_v)
+    build_step_space(step)
+    build_step_config(ws, step)
+    assert step.output.db is None
+    assert run_step(ws, step) is True
+    assert step.output.def_ is not None and Path(step.output.def_).is_file()
+    assert step.output.verilog is not None and Path(step.output.verilog).is_file()
+    with gzip.open(step.output.verilog, "rt", encoding="utf-8") as fh:
+        assert "module demo_top" in fh.read()
+
+
+def test_hold_stage_margin_and_workspace_place_params(tmp_path):
+    """Canonical hold_stage.hold_margin and place.* parameters propagate into placeopt."""
+    ws = _make_workspace(
+        tmp_path,
+        sizer_cfg={"hold_stage": {"hold_margin": 0.12}},
+    )
+    ws.parameters.data = {"dreamplace": {"target_density": 0.65}}
+    in_def = tmp_path / "in.def"
+    in_def.write_text("VERSION 5.8 ;\nDESIGN demo_top ;\nEND DESIGN\n", encoding="utf-8")
+
+    step = build_step(ws, StepEnum.PLACEMENT.value, in_def, None)
+    build_step_space(step)
+    build_step_config(ws, step)
+    manifest = json.loads(placeopt_cmd_manifest_path(step).read_text(encoding="utf-8"))
+    argv = manifest["argv"]
+    assert argv[argv.index("--hold-margin") + 1] == "0.12"
+    dp_cfg = json.loads(placeopt_dp_config_path(step).read_text(encoding="utf-8"))
+    assert dp_cfg["target_density"] == pytest.approx(0.65)
+
+
 def test_real_binary_smoke_if_configured():
     binary = os.environ.get(ECC_PLACEOPT_BINARY_ENV, "").strip()
     if not binary or not Path(binary).is_file():
         pytest.skip("ECC_PLACEOPT_BINARY not set")
     probe = env_probe.probe_ecc_placeopt()
     assert probe.status == env_probe.PASS
+    assert probe.required is True
     assert "v0.1.0" in probe.detail
     assert tool_versions.placeopt_version().startswith("0.1.")

@@ -325,8 +325,22 @@ def run_step(
                 _publish_artifact(staging_def, output_def)
                 if spec.writes_verilog and output_verilog is not None:
                     _publish_artifact(staging_verilog, output_verilog)
-            elif step.input.def_ is not None and os.path.isfile(step.input.def_):
-                _publish_input_copy(Path(step.input.def_), output_def)
+                elif (
+                    not spec.writes_verilog
+                    and step.output.verilog is not None
+                    and step.input.verilog is not None
+                    and os.path.isfile(step.input.verilog)
+                ):
+                    _publish_input_copy(Path(step.input.verilog), Path(step.output.verilog))
+            else:
+                if step.input.def_ is not None and os.path.isfile(step.input.def_):
+                    _publish_input_copy(Path(step.input.def_), output_def)
+                if (
+                    step.output.verilog is not None
+                    and step.input.verilog is not None
+                    and os.path.isfile(step.input.verilog)
+                ):
+                    _publish_input_copy(Path(step.input.verilog), Path(step.output.verilog))
             build_step_metrics(workspace, step)
         except OSError:
             logger.exception("Failed to publish ecc-placeopt outputs for step %s", step.name)

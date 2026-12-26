@@ -84,10 +84,10 @@ def test_build_flow_range_slices_the_canonical_chain():
     flow = builder_module.build_flow_range("diff_sizing", "routing")
 
     assert [(step, tool) for step, tool, _state in flow] == [
-        (StepEnum.DIFF_SIZING, "dreamplace"),
+        (StepEnum.DIFF_SIZING, "placeopt"),
         (StepEnum.CTS, "ecc"),
-        (StepEnum.LEGALIZATION, "dreamplace"),
-        (SkippableStepEnum.TIMING_OPT, "sizer"),
+        (StepEnum.LEGALIZATION, "placeopt"),
+        (SkippableStepEnum.TIMING_OPT, "placeopt"),
         (StepEnum.ROUTING, "ecc"),
     ]
 

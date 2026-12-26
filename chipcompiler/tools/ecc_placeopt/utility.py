@@ -116,7 +116,11 @@ def find_placeopt_root() -> Path | None:
 
 def _has_bundled_runtime(binary: Path) -> bool:
     prefix = binary.parent.parent if binary.parent.name == "bin" else binary.parent
-    return (prefix / "lib" / "ecc-placeopt").is_dir() or (prefix / "libexec").is_dir()
+    return (
+        (prefix / "lib" / "ecc-placeopt").is_dir()
+        or (prefix / "lib64" / "ecc-placeopt").is_dir()
+        or (prefix / "libexec").is_dir()
+    )
 
 
 def get_placeopt_runtime() -> tuple[list[str], dict[str, str]]:
