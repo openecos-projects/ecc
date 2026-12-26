@@ -87,6 +87,12 @@ jobs:
       sizer_archive: ${{ steps.resolve.outputs.sizer_archive }}
       sizer_root_marker: ${{ steps.resolve.outputs.sizer_root_marker }}
       sizer_sha256: ${{ steps.resolve.outputs.sizer_sha256 }}
+      placeopt_repo: ${{ steps.resolve.outputs.placeopt_repo }}
+      placeopt_release: ${{ steps.resolve.outputs.placeopt_release }}
+      placeopt_git_commit: ${{ steps.resolve.outputs.placeopt_git_commit }}
+      placeopt_archive: ${{ steps.resolve.outputs.placeopt_archive }}
+      placeopt_root_marker: ${{ steps.resolve.outputs.placeopt_root_marker }}
+      placeopt_sha256: ${{ steps.resolve.outputs.placeopt_sha256 }}
       kepler_formal_repo: ${{ steps.resolve.outputs.kepler_formal_repo }}
       kepler_formal_workflow: ${{ steps.resolve.outputs.kepler_formal_workflow }}
       kepler_formal_version: ${{ steps.resolve.outputs.kepler_formal_version }}
@@ -170,7 +176,7 @@ jobs:
   test:
     name: Test
     environment: *ci-environment
-    needs: [check-version, list-versions, prepare-test-tools, pdk, sizer]
+    needs: [check-version, list-versions, prepare-test-tools, pdk, sizer, placeopt]
     runs-on: ubuntu-latest
     container: quay.io/pypa/manylinux_2_34_x86_64
     steps:
@@ -223,6 +229,33 @@ jobs:
           test "$(readlink -f "$sizer_path")" = "$(readlink -f "$CHIPCOMPILER_ECC_SIZER_ROOT/bin/Sizer")"
           test -f "${CHIPCOMPILER_ECC_SIZER_ROOT}/src/sizer_os.tcl"
           test -x "${CHIPCOMPILER_ECC_SIZER_ROOT}/libexec/Sizer"
+
+      - name: Setup ecc-placeopt
+        uses: actions/download-artifact@v8
+        with:
+          name: ecc-placeopt
+          path: ${{ runner.temp }}/ecc-placeopt-input
+
+      - name: Extract ecc-placeopt
+        shell: bash
+        run: |
+          printf '%s  %s\n' '${{ needs.placeopt.outputs.sha256 }}' \
+            "$RUNNER_TEMP/ecc-placeopt-input/${{ needs.list-versions.outputs.placeopt_archive }}" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/ecc-placeopt"
+          tar -xzf "$RUNNER_TEMP/ecc-placeopt-input/${{ needs.list-versions.outputs.placeopt_archive }}" \
+            -C "$RUNNER_TEMP/ecc-placeopt"
+          marker="$(find "$RUNNER_TEMP/ecc-placeopt" -type f -path "*/${{ needs.list-versions.outputs.placeopt_root_marker }}" -print -quit)"
+          test -n "$marker"
+          tool_root="${marker%/${{ needs.list-versions.outputs.placeopt_root_marker }}}"
+          echo "${tool_root}/bin" >> "$GITHUB_PATH"
+          echo "CHIPCOMPILER_ECC_PLACEOPT_ROOT=${tool_root}" >> "$GITHUB_ENV"
+
+      - name: Verify ecc-placeopt
+        shell: bash
+        run: |
+          placeopt_path="$(command -v ecc-placeopt)"
+          test "$(readlink -f "$placeopt_path")" = "$(readlink -f "$CHIPCOMPILER_ECC_PLACEOPT_ROOT/bin/ecc-placeopt")"
+          "${CHIPCOMPILER_ECC_PLACEOPT_ROOT}/bin/ecc-placeopt" --version
 
       - name: Setup kepler-formal
         id: install
@@ -476,6 +509,52 @@ jobs:
           name: ecc-sizer
           path: ecc-sizer.tar.gz
 
+  placeopt:
+    name: Fetch ecc-placeopt
+    environment: *ci-environment
+    needs: list-versions
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PLACEOPT_REPO: ${{ needs.list-versions.outputs.placeopt_repo }}
+      PLACEOPT_RELEASE: ${{ needs.list-versions.outputs.placeopt_release }}
+      PLACEOPT_ARCHIVE: ${{ needs.list-versions.outputs.placeopt_archive }}
+      PLACEOPT_ROOT_MARKER: ${{ needs.list-versions.outputs.placeopt_root_marker }}
+      PLACEOPT_SHA256: ${{ needs.list-versions.outputs.placeopt_sha256 }}
+    outputs:
+      release: ${{ steps.download.outputs.release }}
+      sha256: ${{ steps.download.outputs.sha256 }}
+    steps:
+      - name: Download ecc-placeopt release archive
+        id: download
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Downloading ${PLACEOPT_ARCHIVE} from ${PLACEOPT_REPO} release ${PLACEOPT_RELEASE}"
+          gh release download "$PLACEOPT_RELEASE" \
+            --repo "$PLACEOPT_REPO" \
+            --pattern "$PLACEOPT_ARCHIVE"
+          test -s "$PLACEOPT_ARCHIVE"
+          printf '%s  %s\n' "$PLACEOPT_SHA256" "$PLACEOPT_ARCHIVE" | sha256sum -c -
+          verify_dir="${RUNNER_TEMP}/ecc-placeopt-verify"
+          mkdir -p "$verify_dir"
+          tar -xzf "$PLACEOPT_ARCHIVE" -C "$verify_dir"
+          marker="$(find "$verify_dir" -type f -path "*/${PLACEOPT_ROOT_MARKER}" -print -quit)"
+          if [ -z "$marker" ] || [ ! -x "$marker" ]; then
+            echo "::error::Downloaded ecc-placeopt archive is missing executable ${PLACEOPT_ROOT_MARKER}"
+            exit 1
+          fi
+          rm -rf "$verify_dir"
+          echo "release=$PLACEOPT_RELEASE" >> "$GITHUB_OUTPUT"
+          echo "sha256=$PLACEOPT_SHA256" >> "$GITHUB_OUTPUT"
+
+      - name: Upload ecc-placeopt
+        uses: actions/upload-artifact@v7
+        with:
+          name: ecc-placeopt
+          path: ${{ needs.list-versions.outputs.placeopt_archive }}
+          compression-level: 0
+
   e2e-designs:
     name: List e2e designs
     environment: *ci-environment
@@ -511,7 +590,7 @@ jobs:
   e2e-packaged-flow:
     name: E2E (${{ matrix.design }})
     environment: *ci-environment
-    needs: [list-versions, build-pyinstaller, pdk, sizer, e2e-designs]
+    needs: [list-versions, build-pyinstaller, pdk, sizer, placeopt, e2e-designs]
     if: github.event_name != 'push'
     strategy:
       fail-fast: false
@@ -593,6 +672,34 @@ jobs:
           test "$(readlink -f "$sizer_path")" = "$(readlink -f "$CHIPCOMPILER_ECC_SIZER_ROOT/bin/Sizer")"
           test -f "${CHIPCOMPILER_ECC_SIZER_ROOT}/src/sizer_os.tcl"
           test -x "${CHIPCOMPILER_ECC_SIZER_ROOT}/libexec/Sizer"
+
+      - name: Download ecc-placeopt artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: ecc-placeopt
+          path: ${{ runner.temp }}/e2e-input
+
+      - name: Setup ecc-placeopt
+        shell: bash
+        run: |
+          printf '%s  %s\n' '${{ needs.placeopt.outputs.sha256 }}' \
+            "$RUNNER_TEMP/e2e-input/${{ needs.list-versions.outputs.placeopt_archive }}" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/ecc-placeopt"
+          tar -xzf "$RUNNER_TEMP/e2e-input/${{ needs.list-versions.outputs.placeopt_archive }}" \
+            -C "$RUNNER_TEMP/ecc-placeopt"
+          rm "$RUNNER_TEMP/e2e-input/${{ needs.list-versions.outputs.placeopt_archive }}"
+          marker="$(find "$RUNNER_TEMP/ecc-placeopt" -type f -path "*/${{ needs.list-versions.outputs.placeopt_root_marker }}" -print -quit)"
+          test -n "$marker"
+          tool_root="${marker%/${{ needs.list-versions.outputs.placeopt_root_marker }}}"
+          echo "${tool_root}/bin" >> "$GITHUB_PATH"
+          echo "CHIPCOMPILER_ECC_PLACEOPT_ROOT=${tool_root}" >> "$GITHUB_ENV"
+
+      - name: Verify ecc-placeopt
+        shell: bash
+        run: |
+          placeopt_path="$(command -v ecc-placeopt)"
+          test "$(readlink -f "$placeopt_path")" = "$(readlink -f "$CHIPCOMPILER_ECC_PLACEOPT_ROOT/bin/ecc-placeopt")"
+          "${CHIPCOMPILER_ECC_PLACEOPT_ROOT}/bin/ecc-placeopt" --version
 
       - name: Setup kepler-formal
         uses: ./.github/actions/install-ci-tool

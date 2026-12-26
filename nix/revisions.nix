@@ -22,6 +22,14 @@ let
       "root_marker"
       "sha256"
     ];
+    placeopt = [
+      "repo"
+      "release"
+      "git_commit"
+      "archive"
+      "root_marker"
+      "sha256"
+    ];
     kepler-formal = [
       "repo"
       "workflow"
@@ -76,6 +84,7 @@ let
   shaSections = [
     "oss_cad_suite"
     "sizer"
+    "placeopt"
     "kepler-formal"
     "e2e-designs"
   ];
@@ -85,6 +94,7 @@ let
 
   commitSections = [
     "sizer"
+    "placeopt"
     "kepler-formal"
     "pdk"
     "e2e-designs"
