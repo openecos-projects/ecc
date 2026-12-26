@@ -18,6 +18,12 @@ def register_chipview_commands(app: typer.Typer) -> None:
 def chipview_cmd(
     *,
     step: Annotated[str, typer.Option("--step", help="Workspace flow step to open")],
+    materialize_only: Annotated[
+        bool,
+        typer.Option(
+            "--materialize-only", help="Prepare the geometry snapshot without launching Chip Viewer"
+        ),
+    ] = False,
     project: ProjectOption = None,
     workspace: WorkspaceOption = None,
     plain: PlainOption = False,
@@ -28,5 +34,6 @@ def chipview_cmd(
         project=project_options(project),
         workspace=workspace,
         step=step,
+        materialize_only=materialize_only,
     )
     execute_command("chipview", command_input, chipview_handlers.chipview)

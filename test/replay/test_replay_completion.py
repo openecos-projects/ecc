@@ -8,6 +8,7 @@ from chipcompiler.replay.capture import capture_native, capture_step, capture_su
 from chipcompiler.replay.completion import finalize, prepare
 from chipcompiler.replay.integrity import fingerprint
 from chipcompiler.replay.metrics import attach_comparisons
+from test.geometry_fixture import write_manifest
 
 
 def setup(tmp_path):
@@ -78,18 +79,31 @@ def test_geometry_reference_owns_content_identity_without_copying_side_files(tmp
         "schema_version=1\n  clock_tree_meta = nodes.bin  \nclock_tree_nodes = nodes.bin\n"
     )
     result = reference_geometry(manifest)
+    original = fingerprint(source / "nodes.bin")
     expected = {
         "manifest": "geometry.manifest",
         "clock_tree": True,
         "files": {
             "geometry.manifest": fingerprint(manifest),
-            "nodes.bin": fingerprint(source / "nodes.bin"),
+            "nodes.bin": original,
         },
     }
     assert result == {"shared_geometry": expected}
     (source / "nodes.bin").write_bytes(b"changed")
-    assert fingerprint(source / "nodes.bin") != expected["files"]["nodes.bin"]
+    assert fingerprint(source / "nodes.bin") != original
     assert sorted(p.name for p in source.iterdir()) == ["geometry.manifest", "nodes.bin"]
+
+
+def test_geometry_reference_fingerprints_instancing_wires_and_grids(tmp_path):
+    manifest = write_manifest(tmp_path, epoch=7)
+    epoch = tmp_path / "epochs/7"
+    (epoch / "geometry.vias.txt").write_text("vias")
+    with manifest.open("a") as stream:
+        stream.write("vias=epochs/7/geometry.vias.txt\n")
+    assert reference_geometry(manifest)["shared_geometry"]["files"] == {
+        "geometry.manifest": fingerprint(manifest),
+        **{f"epochs/7/{path.name}": fingerprint(path) for path in epoch.iterdir()},
+    }
 
 
 def test_missing_fresh_checklist_does_not_reuse_previous_success(tmp_path):

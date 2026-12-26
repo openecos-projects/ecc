@@ -239,6 +239,7 @@ def test_geometry_snapshot_save_includes_drc_only_when_requested():
 def test_geometry_snapshot_save_passes_thumbnail_path():
     module = ECCToolsModule.__new__(ECCToolsModule)
     module.ecc = FakeEcc()
+    module.ecc.thumbnail_save = None  # Legacy binding renders the preview inside snapshot export.
 
     assert (
         module.geometry_snapshot_save(

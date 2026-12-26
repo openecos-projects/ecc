@@ -15,38 +15,9 @@ from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
 from chipcompiler.cli.inspection.discovery import resolve_workspace_path
 from chipcompiler.data.step import recorded_step_directory
+from chipcompiler.tools.ecc.geometry_materialize import materialize_step_geometry
+from chipcompiler.tools.geometry import validate_manifest
 
-_GEOMETRY_SCHEMA_VERSION = 1
-_REQUIRED_FILES = (
-    "meta",
-    "shapes",
-    "owners",
-    "payload",
-    "names",
-    "name_index",
-    "sidmap",
-    "view",
-)
-_OPTIONAL_FILES = (
-    "delta",
-    "layers",
-    "sites",
-    "masters",
-    "vias",
-    "grids",
-    "connectivity",
-    "nets",
-    "buses",
-    "groups",
-    "drc",
-)
-_REQUIRED_NUMBERS = ("shape_count", "owner_count", "payload_size")
-_OPTIONAL_NUMBERS = (
-    "dirty_lod_tile_count",
-    "dirty_lod_rebuild_candidate_count",
-    "written_side_file_count",
-    "reused_side_file_count",
-)
 _STARTUP_CHECK_SECONDS = 0.8
 
 
@@ -122,15 +93,6 @@ def _resolve_step_geometry(workspace_dir: Path, requested: str) -> dict:
     )
 
 
-def _parse_manifest(path: Path) -> dict[str, str]:
-    values: dict[str, str] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        key, separator, value = line.partition("=")
-        if separator and key.strip():
-            values[key.strip()] = value.strip()
-    return values
-
-
 def _manifest_failure(manifest: Path, reason: str) -> CommandResult:
     return CommandResult.err(
         [
@@ -148,61 +110,9 @@ def _validate_manifest(manifest: Path, *, require_drc: bool = False) -> dict[str
     if not manifest.is_file():
         raise CommandError.from_result(_manifest_failure(manifest, "geometry manifest is missing"))
     try:
-        values = _parse_manifest(manifest)
-    except (OSError, UnicodeDecodeError) as exc:
-        raise CommandError.from_result(
-            _manifest_failure(manifest, f"manifest cannot be read: {exc}")
-        ) from exc
-    if not values:
-        raise CommandError.from_result(
-            _manifest_failure(manifest, "manifest has no key/value entries")
-        )
-    schema = values.get("schema_version")
-    if schema != str(_GEOMETRY_SCHEMA_VERSION):
-        raise CommandError.from_result(
-            _manifest_failure(
-                manifest,
-                f"unsupported schema_version {schema!r}; expected {_GEOMETRY_SCHEMA_VERSION}",
-            )
-        )
-    if require_drc and not values.get("drc"):
-        raise CommandError.from_result(_manifest_failure(manifest, "manifest is missing drc"))
-    for key in (*_REQUIRED_NUMBERS, *_OPTIONAL_NUMBERS):
-        value = values.get(key)
-        if value is None and key in _REQUIRED_NUMBERS:
-            raise CommandError.from_result(
-                _manifest_failure(manifest, f"manifest is missing {key}")
-            )
-        if value is not None and (not value.isdigit()):
-            raise CommandError.from_result(
-                _manifest_failure(manifest, f"manifest {key} is not a non-negative integer")
-            )
-
-    geometry_dir = manifest.parent.resolve()
-    for key in (*_REQUIRED_FILES, *_OPTIONAL_FILES):
-        value = values.get(key)
-        if not value:
-            if key in _REQUIRED_FILES:
-                raise CommandError.from_result(
-                    _manifest_failure(manifest, f"manifest is missing {key}")
-                )
-            continue
-        candidate = Path(value)
-        if not candidate.is_absolute():
-            candidate = manifest.parent / candidate
-        candidate = candidate.resolve()
-        try:
-            candidate.relative_to(geometry_dir)
-        except ValueError:
-            raise CommandError.from_result(
-                _manifest_failure(manifest, f"manifest {key} points outside geometry directory")
-            ) from None
-        if not candidate.is_file():
-            raise CommandError.from_result(
-                _manifest_failure(manifest, f"manifest {key} file does not exist: {candidate}")
-            )
-
-    return values
+        return validate_manifest(manifest, require_drc=require_drc)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise CommandError.from_result(_manifest_failure(manifest, str(exc))) from exc
 
 
 def _viewer_candidates(env: dict[str, str]) -> list[tuple[Path, str]]:
@@ -342,7 +252,7 @@ def _launch_viewer(viewer: Path, args: list[str], workspace_dir: Path) -> dict:
 
 @command_handler
 def chipview(command_input, ctx: CommandContext) -> CommandResult:
-    if sys.platform != "linux":
+    if sys.platform != "linux" and not command_input.materialize_only:
         return CommandResult.err(
             [
                 error_record(
@@ -365,6 +275,20 @@ def chipview(command_input, ctx: CommandContext) -> CommandResult:
     workspace = Path(workspace_dir)
     resolved = _resolve_step_geometry(workspace, command_input.step)
     manifest = resolved["manifest"]
+    if (
+        command_input.materialize_only
+        or not manifest.is_file()
+        or manifest.with_name("headless.json").exists()
+    ):
+        try:
+            result = materialize_step_geometry(workspace, resolved["name"])
+        except (OSError, ValueError, RuntimeError) as exc:
+            return _manifest_failure(manifest, str(exc))
+        if command_input.materialize_only:
+            return CommandResult.ok([result])
+        manifest = Path(result["manifest"])
+        if manifest != resolved["manifest"]:
+            resolved = _resolve_step_geometry(workspace, resolved["name"])
     manifest_values = _validate_manifest(
         manifest,
         require_drc=resolved["name"].lower().startswith("drc"),

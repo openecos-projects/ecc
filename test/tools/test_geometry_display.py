@@ -3,6 +3,7 @@
 import json
 import os
 import struct
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -146,6 +147,39 @@ def test_records_validate_every_offset_and_truncation(tmp_path):
         metadata(path, validate_index=True)
 
 
+def test_compressed_catalog_is_lazy_and_checks_decoded_index(tmp_path):
+    path = tmp_path / "compressed.gdisplay"
+    info = asset(path, records=True)
+    raw = path.read_bytes()
+    magic, version, _, size, _, count, _ = HEADER.unpack_from(raw)
+    catalog = raw[HEADER.size : HEADER.size + size]
+    header = HEADER.pack(magic, version, 3, size, 0, count, 2) + catalog
+    body = raw[HEADER.size + size :]
+    path.write_bytes(header + zlib.compress(body, 1))
+    assert metadata(path, validate_index=True) == info
+    for invalid in (
+        b"bad zlib",
+        zlib.compress(body[:-1]),
+        zlib.compress(body + b"x"),
+        *(
+            zlib.compress(b"xx" + struct.pack("<QQQ", *offsets))
+            for offsets in [(1, 1, 2), (0, 0, 2), (0, 2, 1), (0, 1, 3)]
+        ),
+    ):
+        path.write_bytes(header + invalid)
+        assert metadata(path) == info
+        with pytest.raises(ValueError):
+            metadata(path, validate_index=True)
+    length = 64 * 1024 * 1024 + 1
+    path.write_bytes(
+        HEADER.pack(magic, version, 3, size, 0, 1, length)
+        + catalog
+        + zlib.compress(bytes(length) + struct.pack("<QQ", 0, length), 1)
+    )
+    with pytest.raises(ValueError, match="offset"):
+        metadata(path, validate_index=True)
+
+
 def test_copy_failure_keeps_old_manifest_and_removes_partial_publication(tmp_path, monkeypatch):
     step = step_at(tmp_path)
     asset(tmp_path / "data/a.gdisplay")
@@ -268,7 +302,7 @@ def test_display_index_handles_invalid_asset_whitespace_and_stale_manifest(tmp_p
     step = step_at(tmp_path)
     manifest = Path(step.output.geometry_manifest)
     asset(manifest.parent / "good.gdisplay")
-    manifest.write_text("display.bad=missing\ndisplay.good= good.gdisplay  \n")
+    manifest.write_text("schema_version=1\ndisplay.bad=missing\ndisplay.good= good.gdisplay  \n")
     stamp = manifest.stat().st_mtime_ns
     assert collect_analysis(step, tmp_path / "attempt", stamp)["analysis_view_count"] == 1
     assert collect_analysis(step, tmp_path / "attempt", stamp + 1)["analysis_view_count"] == 0

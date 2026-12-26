@@ -3,22 +3,61 @@
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from chipcompiler.engine.worker import arm_parent_death_signal, spawn, terminate_process_group
 from chipcompiler.engine.workspace.edit.patch import canonical_patch
+from chipcompiler.tools.ecc.bindings import schema_kwargs
 from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.geometry import check_version, read_manifest
+
+
+def _rejected(code: str, message: str):
+    return {"ok": False, "diagnostics": [{"severity": "error", "code": code, "message": message}]}
 
 
 def execute(request, stage):
+    version = request.get("geometry_schema_version")
+    if version is None:
+        patch = request.get("patch")
+        if patch and any("shape_id" in op.get("target", {}) for op in patch["ops"]):
+            return _rejected(
+                "geometry_schema_unknown",
+                "Cannot resolve shape_id without a valid source geometry manifest schema_version",
+            )
+        version = 2
+    else:
+        check_version(version, "geometry_schema_version")
+
+    started = time.perf_counter()
     module = ECCToolsModule()
-    module.init_config(request["config"], str(stage), str(stage))
-    module.init_techlef(request["tech"])
-    module.init_lefs(request["lefs"])
+    imported = time.perf_counter()
+    if not module.init_config(request["config"], str(stage), str(stage)):
+        raise ValueError("Could not initialize DB config")
+    if not module.init_techlef(request["tech"]) or not module.init_lefs(request["lefs"]):
+        raise ValueError("Could not initialize LEF")
+    loaded = time.perf_counter()
     if not module.read_def(request["source"]):
         raise ValueError(f"Could not read DEF {request['source']}")
-    design = module.layout_edit_inspect()
     action = request["action"]
+    if action == "materialize":
+        parsed = time.perf_counter()
+        if not module.geometry_snapshot_save(
+            output_dir=stage,
+            thumbnail_path=None,
+            clock_tree_stage=request["clock_stage"],
+            clock_tree_graph=request["clock_graph"],
+            **schema_kwargs(module.geometry_snapshot_save, "schema_version", version),
+        ):
+            raise OSError(f"Could not export geometry with schema_version={version}")
+        return {
+            "import": (imported - started) * 1000,
+            "lef": (loaded - imported) * 1000,
+            "def": (parsed - loaded) * 1000,
+            "export": (time.perf_counter() - parsed) * 1000,
+        }
+    design = module.layout_edit_inspect()
     if action == "inspect":
         return design
     result = {}
@@ -26,18 +65,13 @@ def execute(request, stage):
         patch = request["patch"]
         dbu = design["dbu_per_micron"]
         if patch["units"] == "dbu" and patch.get("dbu_per_micron", dbu) != dbu:
-            return {
-                "ok": False,
-                "diagnostics": [
-                    {
-                        "severity": "error",
-                        "code": "dbu_mismatch",
-                        "message": "Patch DBU per micron differs from the loaded design",
-                    }
-                ],
-            }
+            return _rejected("dbu_mismatch", "Patch DBU per micron differs from the loaded design")
         patch = canonical_patch(patch, dbu)
-        result = module.layout_edit_apply(patch, dry_run=action == "verify")
+        result = module.layout_edit_apply(
+            patch,
+            dry_run=action == "verify",
+            **schema_kwargs(module.layout_edit_apply, "geometry_schema_version", version),
+        )
         if action == "verify" or not result["ok"]:
             return result
         result["canonical_patch"] = patch
@@ -45,13 +79,17 @@ def execute(request, stage):
             raise OSError("Could not save edited DEF")
     thumbnail = stage / "thumbnail.png" if request["thumbnail"] else None
     if not module.geometry_snapshot_save(
-        stage / "geometry", thumbnail_path=thumbnail, clock_tree_stage=request["clock_stage"]
+        stage / "geometry",
+        thumbnail_path=thumbnail,
+        clock_tree_stage=request["clock_stage"],
+        **schema_kwargs(module.geometry_snapshot_save, "schema_version", version),
     ):
         raise OSError("Could not export geometry")
-    if not (stage / "geometry/geometry.manifest").is_file() or (
-        thumbnail and not thumbnail.is_file()
-    ):
+    manifest = stage / "geometry/geometry.manifest"
+    if not manifest.is_file() or (thumbnail and not thumbnail.is_file()):
         raise OSError("Geometry exporter did not produce the requested outputs")
+    if read_manifest(manifest).get("schema_version") != str(version):
+        raise OSError(f"Expected schema_version={version} in the exported geometry manifest")
     return result
 
 

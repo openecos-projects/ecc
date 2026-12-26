@@ -33,6 +33,7 @@ from chipcompiler.tools.ecc.checklist import EccRcxChecklist
 from chipcompiler.tools.ecc.metrics import build_metrics_cts
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
+from test.geometry_fixture import write_manifest
 from test.tools.ecc.sta_requests import sta_step_with_request
 
 
@@ -298,8 +299,7 @@ class SnapshotSaveEccModule:
         self.geometry_clock_tree_graph = clock_tree_graph
         if not self.write_snapshot:
             return False
-        Path(output_dir).mkdir(parents=True, exist_ok=True)
-        (Path(output_dir) / "geometry.manifest").write_text("schema=ecc.geometry.v1\n")
+        write_manifest(Path(output_dir))
         return True
 
     def feature_sammry(self, **_kwargs):
@@ -1734,7 +1734,7 @@ def test_engine_flow_requires_geometry_manifest_for_physical_steps(tmp_path, ste
         output_path.write_text("", encoding="utf-8")
     assert step.output.geometry_manifest is not None
     step.output.geometry_manifest.parent.mkdir(parents=True)
-    step.output.geometry_manifest.write_text("schema=ecc.geometry.v1\n", encoding="utf-8")
+    write_manifest(step.output.geometry_manifest.parent)
 
     assert EngineFlow(workspace).check_step_result(step) is True
 
