@@ -8,7 +8,6 @@ from an existing workspace; execution itself, including the parallel analysis
 waves, stays in ``EngineFlow.run_steps``.
 """
 
-import shutil
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from pathlib import Path
@@ -27,6 +26,7 @@ from chipcompiler.storage.generation.store import (
     GenerationStore,
     evaluate_resume_eligibility,
 )
+from chipcompiler.storage.generation.tree import remove_workspace_tree
 from chipcompiler.storage.generation.verify import (
     read_generation_head,
     verify_generation_head_and_manifest,
@@ -564,5 +564,5 @@ def _reset_step_artifacts(step: WorkspaceStep, output_dir: Path, *, workspace: W
 
 def _reset_output_dir(output_dir: Path) -> None:
     if output_dir.exists():
-        shutil.rmtree(output_dir)
+        remove_workspace_tree(output_dir)
     output_dir.mkdir(parents=True)

@@ -91,6 +91,7 @@
         fileset = unions [
           ./README.md
           ./chipcompiler
+          ./contracts
           ./docs/examples/gcd/gcd.v
           ./docs/guides
           ./pyproject.toml

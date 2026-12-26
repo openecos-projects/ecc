@@ -128,6 +128,7 @@ def execute_fresh_run(
     from chipcompiler.data.parameter import save_parameter, update_parameters
     from chipcompiler.data.workspace.config_overrides import CONFIG_OVERRIDES_KEY
     from chipcompiler.engine import EngineFlow
+    from chipcompiler.storage.generation.tree import remove_workspace_tree
     from chipcompiler.storage.workspace import create_workspace
 
     project = ctx.project
@@ -152,7 +153,7 @@ def execute_fresh_run(
         if backup_path is None:
             return None
         if not command_input.keep_backup:
-            shutil.rmtree(backup_path, ignore_errors=True)
+            remove_workspace_tree(Path(backup_path), ignore_errors=True)
             if workspace_registered:
                 _repoint_generation_pointers(
                     project_dir, run_name, None, warning_records, repair=write_back_repair

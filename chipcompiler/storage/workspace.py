@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 from chipcompiler.utility import Logger, create_logger
 from chipcompiler.utility.filelist import MaterializedFilelist
-from chipcompiler.utility.path import path_is_within, path_text
+from chipcompiler.utility.path import path_text
 
 if TYPE_CHECKING:
     from chipcompiler.data.parameter import Parameters
@@ -331,40 +331,60 @@ def prepare_workspace_for_rerun(
     False to make the reset explicit: the template runtime parameters
     (die/core) are restored and the generated configs refreshed.
     """
-    import shutil
+    import os
+    from contextlib import ExitStack
+    from uuid import uuid4
 
     from chipcompiler.data.workspace.config import (
         workspace_config_path as workspace_config_toml_path,
     )
     from chipcompiler.data.workspace.refresh import refresh_workspace_config
+    from chipcompiler.storage.generation.lock import generation_store_lock
+    from chipcompiler.storage.generation.paths import open_dir_nofollow, verify_dir_fd_identity
+    from chipcompiler.storage.generation.pins import require_unpinned
+    from chipcompiler.storage.generation.tree import remove_workspace_tree
+    from chipcompiler.storage.ledger.writer import ledger_lock
 
     workspace_root = Path(workspace.directory).resolve()
-    step_directories = []
-    for workspace_step in getattr(engine_flow, "workspace_steps", []):
-        step_directory = getattr(workspace_step, "directory", "")
-        if not step_directory:
+    directories: set[Path] = set()
+    for step in engine_flow.workspace_steps:
+        if not step.directory:
             continue
-        resolved_step_directory = Path(step_directory).resolve()
-        if resolved_step_directory == workspace_root or not path_is_within(
-            resolved_step_directory, workspace_root
-        ):
-            raise ValueError(
-                f"refusing to delete step directory outside workspace: {step_directory}"
-            )
-        step_directories.append(resolved_step_directory)
+        directory = Path(step.directory).absolute()
+        if directory.parent != workspace_root or directory.is_symlink():
+            raise ValueError(f"refusing to delete unsafe step directory: {directory}")
+        directories.add(directory)
 
-    for step_directory in sorted(
-        set(step_directories), key=lambda path: len(str(path)), reverse=True
-    ):
-        if not step_directory.exists():
-            continue
-        if step_directory.is_symlink() or step_directory.is_file():
-            step_directory.unlink()
-        else:
-            shutil.rmtree(step_directory)
+    # Match save_ledger's lock order and exclude new readers through removal.
+    with ledger_lock(workspace.flow), ExitStack() as locks:
+        stores = {}
+        for directory in sorted(directories):
+            root = directory / ".generations"
+            fd = locks.enter_context(generation_store_lock(root, create=False))
+            if fd is not None:
+                require_unpinned(fd)
+                stores[directory] = fd
 
-    if hasattr(engine_flow, "clear_states"):
-        engine_flow.clear_states()
+        # Persist Unstart and drop generation pointers before the first unlink.
+        # An interrupted cleanup can then be retried at the same snapshot revision.
+        if engine_flow.clear_states() is False:
+            raise OSError("Failed to persist flow reset")
+        for directory in sorted(directories):
+            if directory in stores:
+                # Detach the published store before unsealing. A partial tree is
+                # private to this step and will be removed on the next reset.
+                step_fd = open_dir_nofollow(directory)
+                try:
+                    verify_dir_fd_identity(stores[directory], directory / ".generations")
+                    os.rename(
+                        ".generations",
+                        f".retired-{uuid4().hex}",
+                        src_dir_fd=step_fd,
+                        dst_dir_fd=step_fd,
+                    )
+                finally:
+                    os.close(step_fd)
+            remove_workspace_tree(directory)
 
     parameter_path = workspace.parameters.path or workspace_config_toml_path(workspace_root)
     workspace.parameters.path = Path(parameter_path)

@@ -1,7 +1,5 @@
 """Cross-language Python vs TypeScript differential parity tests (SPI-18 & ADR-D5/D6)."""
 
-from __future__ import annotations
-
 import itertools
 import json
 import subprocess
@@ -21,9 +19,10 @@ from chipcompiler.diagnostics.privacy import (
 from chipcompiler.diagnostics.ranking import rank_diagnostics
 from chipcompiler.engine.step.arbitration import resolve_attempt_outcome
 
+from .cross_repo import ERROR_CORE_DIST, require_consumer_repos
+
 ECC_ROOT = Path(__file__).resolve().parents[2]
 GOLDEN_PATH = ECC_ROOT / "contracts/fixtures/d5-arbitration-golden.json"
-ERROR_CORE_DIST = ECC_ROOT.parent.parent / "ecc_web/packages/error-core/dist/index.js"
 
 
 def _load_golden_cases() -> list[dict]:
@@ -57,7 +56,7 @@ def test_cross_language_python_vs_ts_d5_and_jcs_parity() -> None:
     """SPI-18: Verify byte-for-byte identical D5 & JCS outputs between Python ECC and TS
     @ecos/error-core.
     """
-    assert ERROR_CORE_DIST.is_file(), f"Missing built @ecos/error-core dist at {ERROR_CORE_DIST}"
+    error_core_dist = require_consumer_repos() / ERROR_CORE_DIST
 
     cases = _load_golden_cases()
     jcs_samples = [
@@ -96,7 +95,7 @@ def test_cross_language_python_vs_ts_d5_and_jcs_parity() -> None:
     ]
 
     node_script = f"""
-import * as core from {json.dumps(str(ERROR_CORE_DIST))};
+import * as core from {json.dumps(str(error_core_dist))};
 const payload = JSON.parse(await new Promise((resolve) => {{
   let buf = '';
   process.stdin.on('data', (c) => buf += c);
@@ -148,17 +147,9 @@ process.stdout.write(JSON.stringify(out));
         assert py_fp == ts_out["fingerprints"][idx]
 
 
-def test_jcs_unsafe_integer_and_d5_invalid_input_parity() -> None:
-    """P1-N01 & P1-N02: Both Python and TS reject unsafe integers in JCS and invalid D5 counters."""
-    assert jcs_canonicalize(1e-6) == "0.000001"
-    assert jcs_canonicalize(1e-5) == "0.00001"
-    assert jcs_canonicalize(1.0000000000000001e18) == "1000000000000000100"
-    with pytest.raises(ValueError):
-        jcs_canonicalize(9007199254740993)
-    with pytest.raises(ValueError):
-        jcs_canonicalize(-9007199254740993)
-
-    bad_d5 = {
+@pytest.fixture
+def bad_d5() -> dict:
+    return {
         "execution_facts": {
             "attempt_id": "att_bad",
             "alive": False,
@@ -178,6 +169,17 @@ def test_jcs_unsafe_integer_and_d5_invalid_input_parity() -> None:
             "evidence_complete": True,
         },
     }
+
+
+def test_python_jcs_unsafe_integer_and_d5_invalid_input(bad_d5: dict) -> None:
+    assert jcs_canonicalize(1e-6) == "0.000001"
+    assert jcs_canonicalize(1e-5) == "0.00001"
+    assert jcs_canonicalize(1.0000000000000001e18) == "1000000000000000100"
+    with pytest.raises(ValueError):
+        jcs_canonicalize(9007199254740993)
+    with pytest.raises(ValueError):
+        jcs_canonicalize(-9007199254740993)
+
     with pytest.raises((ValueError, TypeError)):
         resolve_attempt_outcome(
             bad_d5["execution_facts"],
@@ -186,9 +188,11 @@ def test_jcs_unsafe_integer_and_d5_invalid_input_parity() -> None:
             bad_d5["resource_evidence"],
         )
 
-    assert ERROR_CORE_DIST.is_file()
+
+def test_jcs_unsafe_integer_and_d5_invalid_input_parity(bad_d5: dict) -> None:
+    error_core_dist = require_consumer_repos() / ERROR_CORE_DIST
     check_script = f"""
-import * as core from {json.dumps(str(ERROR_CORE_DIST))};
+import * as core from {json.dumps(str(error_core_dist))};
 let d5Threw = false;
 try {{
   core.resolveAttemptOutcome({json.dumps(bad_d5)});

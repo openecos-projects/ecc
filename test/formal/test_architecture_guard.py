@@ -4,6 +4,7 @@ import ast
 import os
 import subprocess
 import sys
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -84,14 +85,28 @@ def test_tool_package_discovery_matches_registry():
     check_packages()
 
 
-def _commit_available(rev: str) -> bool:
-    result = subprocess.run(
-        ["git", "cat-file", "-e", f"{rev}^{{commit}}"],
-        cwd=ROOT,
-        capture_output=True,
-        check=False,
+def _branch_base() -> str | None:
+    override = os.environ.get("ECC_ARCHITECTURE_BASE")
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    for ref in (override,) if override else ("origin/main", "main"):
+        result = subprocess.run(
+            ["git", "merge-base", "HEAD", ref], cwd=ROOT, capture_output=True, text=True
+        )
+        if result.returncode == 0:
+            base = result.stdout.strip()
+            if base != head:
+                return base
+            break
+    else:
+        if override:
+            pytest.fail(f"Cannot find merge base with ECC_ARCHITECTURE_BASE={override}")
+    # A main-branch build can already be at origin/main. Include the committed tip.
+    parent = subprocess.run(
+        ["git", "rev-parse", "--verify", "HEAD^"], cwd=ROOT, capture_output=True, text=True
     )
-    return result.returncode == 0
+    fallback = "HEAD^" if parent.returncode == 0 else "all tracked files"
+    warnings.warn(f"No earlier branch merge base available, checking {fallback}", stacklevel=2)
+    return parent.stdout.strip() or None
 
 
 def changed_python_files() -> set[Path]:
@@ -100,9 +115,11 @@ def changed_python_files() -> set[Path]:
         return {ROOT / os.fsdecode(p) for p in output.split(b"\0") if p}
 
     files = paths("ls-files", "--others", "--exclude-standard")
-    for base in ("14c0f53f", "HEAD"):
-        if _commit_available(base):
-            files.update(paths("diff", "--name-only", "--diff-filter=ACMRT", base))
+    base = _branch_base()
+    if base is None:
+        files.update(paths("ls-files"))
+    else:
+        files.update(paths("diff", "--name-only", "--diff-filter=ACMRT", base))
     return {path for path in files if path.is_file()}
 
 

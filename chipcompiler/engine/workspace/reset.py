@@ -1,6 +1,5 @@
 """Transport-neutral Workspace flow reset primitives."""
 
-import shutil
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +15,7 @@ from chipcompiler.engine.workspace.lifecycle import (
     workspace_command_fingerprint,
     write_workspace_command,
 )
+from chipcompiler.storage.generation.tree import remove_workspace_tree
 from chipcompiler.utility.path import path_is_within
 
 
@@ -140,7 +140,8 @@ def _reset_workspace_flow(
                 "actualWorkspaceRevision": snapshot["workspaceRevision"],
             },
         )
-    engine_flow = build_flow_for_workspace(workspace)
+    engine_flow = build_flow_for_workspace(workspace, create_step_workspaces=False)
+    engine_flow.create_step_workspaces(executable_steps=set(), initialize_config=False)
     from chipcompiler.storage.workspace import prepare_workspace_for_rerun
 
     prepare_workspace_for_rerun(workspace, engine_flow, preserve_user_inputs=True)
@@ -207,7 +208,7 @@ def _clear_step_artifact_dir(workspace_root: Path, directory: Path, step_name: s
             raise WorkspaceLifecycleError(
                 "workspace_reset_failed", f"Step artifact is not a directory: {step_name}"
             )
-        shutil.rmtree(directory)
+        remove_workspace_tree(directory)
     directory.mkdir(parents=True, exist_ok=True)
 
 

@@ -598,9 +598,9 @@ def test_run_step_stream_compresses_staged_plain_netlists_to_gzip(tmp_path, monk
 
 
 def test_yosys_synthesis_tcl_always_skips_intermediate_fine_abc():
-    script = (
-        Path(runner.__file__).resolve().parent / "scripts" / "yosys_synthesis.tcl"
-    ).read_text(encoding="utf-8")
+    script = (Path(runner.__file__).resolve().parent / "scripts" / "yosys_synthesis.tcl").read_text(
+        encoding="utf-8"
+    )
     assert "synth -noabc -run fine:" in script
     assert "\nsynth -run fine:" not in script
     assert "  synth -run fine:" not in script

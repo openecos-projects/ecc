@@ -17,6 +17,7 @@ from chipcompiler.project import (
     load_project_manifest,
     mutate_project_manifest,
 )
+from chipcompiler.storage.generation.store import GenerationStore
 
 
 def _managed_workspace(tmp_path, minimal_ics55_pdk_factory, workspace_id="baseline"):
@@ -96,6 +97,10 @@ def test_delete_unregisters_and_keeps_directory_by_default(tmp_path, minimal_ics
 
 def test_delete_directory_is_limited_to_internal_direct_child(tmp_path, minimal_ics55_pdk_factory):
     project, workspace = _managed_workspace(tmp_path, minimal_ics55_pdk_factory)
+
+    store = GenerationStore(workspace / "step", "synthesis")
+    (store.prepare_staging("completed") / "commit-pointer.json").write_text("{}")
+    store.commit_generation("completed")
 
     delete_managed_workspace(
         project,

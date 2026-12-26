@@ -41,6 +41,7 @@ from chipcompiler.engine.workspace.commands import (
 )
 from chipcompiler.engine.workspace.spec import spec_flow_steps, validate_workspace_spec
 from chipcompiler.params import carried_parameters, invalid_carried_parameters
+from chipcompiler.storage.generation.tree import remove_workspace_tree
 from chipcompiler.storage.workspace import create_workspace, load_workspace
 from chipcompiler.utility.filelist import MaterializedFilelist
 from chipcompiler.utility.log import close_workspace_logger
@@ -638,12 +639,12 @@ def _sweep_staging_siblings(target: Path) -> None:
                     "workspace_refresh_recovery_required",
                     "An interrupted refresh needs reconciliation before another refresh",
                 )
-            shutil.rmtree(sibling, ignore_errors=True)
+            remove_workspace_tree(sibling, ignore_errors=True)
 
 
 def _remove_refresh_staging(staging: Path) -> None:
     if staging.exists() or staging.is_symlink():
-        shutil.rmtree(staging)
+        remove_workspace_tree(staging)
     if not staging.exists() and not staging.is_symlink():
         Path(f"{staging}.lock").unlink(missing_ok=True)
 

@@ -1,25 +1,4 @@
-"""True End-to-End Stage C Reverse Extensibility Test (v3.0 §6 / SPI-01..SPI-18).
-
-Proves that a brand-new standalone EDA router plugin package (`demo_router`) with:
-  - real `tool.toml` validated against frozen `tool-manifest.v1.schema.json`
-  - real `build_tool_index()` compilation into a temporary `tool-index.v1.json`
-  - real `adapter.py` + `extractor.py` + local `diagnostic-rules.v1.json`
-  - dynamic loading through production `load_tool_adapter()`
-  - real child process execution through production `ProcessManagedToolRunner` (both failure AND
-    success paths)
-  - authoritative ADR-D2 `GenerationStore.commit_generation()` on success
-  - authoritative ADR-D5 `resolve_attempt_outcome()` + ADR-D6 `rank_diagnostics()`
-  - strict `Draft202012Validator` validation of emitted `DiagnosticRecord v2` (including
-    `layout_marker` + safe `open_step_log` action)
-  - real 4D ExportSafe privacy projection in BOTH Python & TypeScript
-  - real `@ecos/error-core` decode/rank/project AND real `@ecos/error-ui` Vue `<DiagnosticCard>` +
-    `<EvidenceList>` DOM rendering in BOTH `web_user` and `studio_user` audiences
-  - real `ecc-benchmark-suite` dynamic plan evaluation across BOTH enabled-step success AND
-    enabled-step failure paths + exit 24 zero-retry
-  - automated proof of ZERO core-repository file modifications during plugin execution!
-"""
-
-from __future__ import annotations
+"""Stage C plugin contracts in ECC and optional downstream consumer integration."""
 
 import json
 import os
@@ -30,8 +9,12 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+import pytest
+from jsonschema import Draft202012Validator
+
 from chipcompiler.data.flow.catalog import (
     FlowStepDescriptor,
+    ResolvedFlowPlan,
     build_default_flow_catalog,
     resolve_flow_plan,
 )
@@ -49,375 +32,21 @@ from chipcompiler.tools.build_tool_index import build_tool_index
 from chipcompiler.tools.protocol import ToolManifest
 from chipcompiler.tools.registry import list_tool_manifests
 
+from .cross_repo import require_consumer_repos
+from .demo_router import write_demo_router_plugin
+
 ECC_ROOT = Path(__file__).resolve().parents[2]
-REPOS_ROOT = Path(__file__).resolve().parents[4]
 TOOL_MANIFEST_SCHEMA_PATH = ECC_ROOT / "contracts" / "tool-manifest.v1.schema.json"
 DIAGNOSTIC_V2_SCHEMA_PATH = ECC_ROOT / "contracts" / "diagnostic.v2.schema.json"
 EDA_ERRORS_SLICE_PATH = ECC_ROOT / "contracts" / "eda-errors.v1.json"
 
 
-def _write_demo_router_plugin(plugin_root: Path) -> Path:
-    """Create a real standalone plugin package directory under *plugin_root/demo_router*."""
-    pkg_dir = plugin_root / "demo_router"
-    pkg_dir.mkdir(parents=True, exist_ok=True)
-
-    (pkg_dir / "__init__.py").write_text(
-        '''"""Demo external router plugin providing real ToolModule + frozen WorkspaceStepBase."""
-from __future__ import annotations
-
-from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any
-
-from chipcompiler.data.workspace.layout import LogPaths, WorkspaceStepBase
-
-STEP_CONFIG_READS: dict[str, tuple[str, ...]] = {}
-
-
-@dataclass(frozen=True)
-class DemoRouterStep(WorkspaceStepBase):
-    attempt_id: str = "att_demo"
-    invocation_id: str = "inv_01"
-    upstream_generation_ids: dict[str, str] = field(default_factory=dict)
-    argv: tuple[str, ...] = ()
-
-
-def is_eda_exist() -> bool:
-    return True
-
-
-def build_step(
-    *,
-    workspace: Any,
-    step_name: str,
-    input_def: Path | None = None,
-    input_verilog: Path | None = None,
-    input_db: Path | str | None = None,
-    output_def: Path | None = None,
-    output_verilog: Path | None = None,
-    output_gds: Path | None = None,
-    step_directory: Path | None = None,
-    input_gds: Path | None = None,
-    **kwargs: Any,
-) -> DemoRouterStep:
-    import json
-
-    _ = (
-        workspace,
-        input_def,
-        input_verilog,
-        input_db,
-        output_def,
-        output_verilog,
-        output_gds,
-        input_gds,
-    )
-    step_dir = Path(step_directory) if step_directory else Path(".")
-    log_dir = step_dir / "log"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    cfg: dict[str, Any] = {}
-    cfg_path = step_dir / "demo_router_config.json"
-    if cfg_path.is_file():
-        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-    return DemoRouterStep(
-        tool="demo_router",
-        name=step_name,
-        directory=step_dir,
-        log=LogPaths(dir=log_dir, file=log_dir / f"{step_name}.log"),
-        attempt_id=str(kwargs.get("attempt_id", cfg.get("attempt_id", "att_demo"))),
-        invocation_id=str(kwargs.get("invocation_id", cfg.get("invocation_id", "inv_01"))),
-        upstream_generation_ids=dict(
-            kwargs.get("upstream_generation_ids", cfg.get("upstream_generation_ids", {}))
-        ),
-        argv=tuple(kwargs.get("argv", cfg.get("argv", ()))),
-    )
-
-
-def build_step_space(step: WorkspaceStepBase) -> None:
-    Path(step.directory).mkdir(parents=True, exist_ok=True)
-
-
-def build_step_config(workspace: Any, step: WorkspaceStepBase) -> None:
-    _ = (workspace, step)
-
-
-def run_step(workspace: Any, step: WorkspaceStepBase, ecc_module: Any = None) -> bool:
-    _ = (workspace, step, ecc_module)
-    return True
-''',
-        encoding="utf-8",
-    )
-
-    # 1. Local plugin diagnostic-rules.v1.json (mapped to canonical code in frozen
-    # eda-errors.v1.json)
-    rules_path = pkg_dir / "diagnostic-rules.v1.json"
-    rules_path.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "tool_id": "demo_router",
-                "rules": {
-                    "demo_router.via_stack_blocked": {
-                        "canonical_code": "routing.congestion_infeasible",
-                        "rule_maturity": "reviewed",
-                        "contains": "VIA_STACK_BLOCKED",
-                        "summary": "Demo router via stack blocked on M3-M4",
-                    }
-                },
-            },
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-
-    # 2. Frozen-schema-compliant tool.toml
-    (pkg_dir / "tool.toml").write_text(
-        "\n".join(
-            [
-                "schema_version = 1",
-                'tool_id = "demo_router"',
-                'distribution = "plugin"',
-                'ownership = "third_party"',
-                "adapter_api = 1",
-                'entry = "chipcompiler.tools.demo_router.adapter:DemoRouterAdapter"',
-                "deferred = false",
-                "skip_dependency_check = true",
-                'db_lifetime = "per_step"',
-                'local_rules_path = "diagnostic-rules.v1.json"',
-                "",
-                "[[provides]]",
-                'capability = "routing.via_polish"',
-                "major = 1",
-                'transport = "exec"',
-                'result_protocol = "adapter_log"',
-                'extractor = "chipcompiler.tools.demo_router.extractor:DemoRouterExtractor"',
-                "",
-            ]
-        ),
-        encoding="utf-8",
-    )
-
-    # 3. Real Extractor emitting schema-compliant Findings with layout_marker + safe action
-    (pkg_dir / "extractor.py").write_text(
-        """from __future__ import annotations
-
-import json
-from pathlib import Path
-from typing import Any
-
-from chipcompiler.tools.protocol import ExtractionContext, Finding
-
-
-class DemoRouterExtractor:
-    def __init__(self) -> None:
-        rules_file = Path(__file__).resolve().parent / "diagnostic-rules.v1.json"
-        self._rules = json.loads(rules_file.read_text(encoding="utf-8"))["rules"]
-
-    def extract(self, source: Any, context: ExtractionContext) -> tuple[Finding, ...]:
-        log_text = ""
-        if hasattr(source, "stderr_log_path") and source.stderr_log_path.is_file():
-            log_text += source.stderr_log_path.read_text(encoding="utf-8", errors="replace")
-        if hasattr(source, "stdout_log_path") and source.stdout_log_path.is_file():
-            log_text += "\\n" + source.stdout_log_path.read_text(encoding="utf-8", errors="replace")
-        rule = self._rules["demo_router.via_stack_blocked"]
-        if rule["contains"] not in log_text:
-            return ()
-        return (
-            Finding(
-                rule_id="demo_router.via_stack_blocked",
-                rule_version=1,
-                summary=rule["summary"],
-                canonical_code=rule["canonical_code"],
-                substage="via_polish",
-                severity="error",
-                facts={
-                    "via_stack": "M3_M4",
-                    "secret_token": "ecc_pat_0123456789abcdef0123456789abcdef",
-                    "source_path": "/nfs/private/tenant/rtl/top.v",
-                },
-                evidence=(
-                    {
-                        "type": "layout_marker",
-                        "artifact_ref": f"step://{context.step_id}/{context.attempt_id}/markers.json",
-                        "generation_id": context.attempt_id,
-                        "coordinate_space": "design_dbu",
-                        "dbu_per_micron": 1000,
-                        "bbox": [120500, 240000, 128000, 248500],
-                        "layer": "M3",
-                        "rule": "VIA.M3_M4.BLOCKED",
-                    },
-                ),
-                actions=(
-                    {
-                        "id": "open_step_log",
-                        "tier": "guided",
-                        "label_key": "action.open_step_log",
-                        "label_fallback": "Inspect demo_router step log",
-                        "ui_target": "open_log",
-                    },
-                ),
-            ),
-        )
-""",
-        encoding="utf-8",
-    )
-
-    # 4. Real ToolAdapter loaded by production load_tool_adapter() and executed via
-    # ProcessManagedToolRunner
-    (pkg_dir / "adapter.py").write_text(
-        """from __future__ import annotations
-
-import json
-from collections.abc import Mapping
-from pathlib import Path
-from typing import Any
-
-from chipcompiler.engine.step.managed import InvocationSpec
-from chipcompiler.tools.demo_router.extractor import DemoRouterExtractor
-from chipcompiler.tools.protocol import (
-    ExtractionContext,
-    ManagedToolRunner,
-    PreparedStep,
-    ProbeContext,
-    ProbeReport,
-    StepReport,
-    ToolManifest,
-    safe_run_extractor,
-)
-
-
-class DemoRouterAdapter:
-    def __init__(self, manifest: ToolManifest) -> None:
-        self.manifest = manifest
-        self._extractor = DemoRouterExtractor()
-        rules_file = Path(__file__).resolve().parent / "diagnostic-rules.v1.json"
-        self._local_rules = json.loads(rules_file.read_text(encoding="utf-8"))["rules"]
-
-    def probe(self, runtime: ProbeContext) -> ProbeReport:
-        _ = runtime
-        return ProbeReport(True, self.manifest.tool_id, tool_version="1.0.0")
-
-    def prepare(self, request: Mapping[str, Any], inputs: Mapping[str, Any]) -> PreparedStep:
-        staging_dir = Path(str(request["staging_dir"]))
-        attempt_id = str(request["attempt_id"])
-        step_id = str(request.get("step_id", "demo_via_polish"))
-        argv = tuple(str(x) for x in request.get("argv", ()))
-        spec = InvocationSpec(
-            argv=argv,
-            cwd=staging_dir,
-            step_id=step_id,
-            step_kind="routing",
-            capability="routing.via_polish@1",
-            tool_id=self.manifest.tool_id,
-            tool_version="1.0.0",
-            attempt_id=attempt_id,
-            invocation_id=str(request.get("invocation_id", "inv_01")),
-            quarantine_dir=(
-                Path(str(request["quarantine_dir"])) if request.get("quarantine_dir") else None
-            ),
-            upstream_generation_ids=dict(inputs.get("upstream_generation_ids", {})),
-        )
-        return PreparedStep(
-            step_id=step_id,
-            step_kind="routing",
-            capability="routing.via_polish@1",
-            tool_id=self.manifest.tool_id,
-            staging_dir=staging_dir,
-            invocation_specs=(spec,),
-            metadata={"attempt_id": attempt_id},
-        )
-
-    def execute(self, step: PreparedStep, runner: ManagedToolRunner) -> StepReport:
-        attempt_id = str(step.metadata.get("attempt_id", "att_demo"))
-        invocations = []
-        diagnostics = []
-        status = "ok"
-        for spec in step.invocation_specs:
-            report = runner.invoke(spec)
-            invocations.append(report)
-            ctx = ExtractionContext(
-                step_id=step.step_id,
-                attempt_id=attempt_id,
-                tool_id=self.manifest.tool_id,
-                tool_version=spec.tool_version,
-                adapter="demo_router",
-                local_rules=self._local_rules,
-            )
-            diagnostics.extend(
-                safe_run_extractor(
-                    self._extractor,
-                    report,
-                    ctx,
-                    termination_refs=(report.termination_record["termination_id"],),
-                )
-            )
-            if report.signal_number is not None:
-                status = "crashed"
-                break
-            if report.timed_out:
-                status = "timed_out"
-                break
-            if report.raw_returncode != 0:
-                status = "failed"
-                break
-        return StepReport(
-            step_id=step.step_id,
-            attempt_id=attempt_id,
-            tool_id=self.manifest.tool_id,
-            status=status,  # type: ignore[arg-type]
-            invocations=tuple(invocations),
-            diagnostics=tuple(diagnostics),
-        )
-""",
-        encoding="utf-8",
-    )
-
-    return pkg_dir
-
-
 def _validate_draft202012(schema_path: Path, instance: Any) -> list[str]:
-    """Validate *instance* against *schema_path* using real Draft202012Validator (in-process or via
-    ecos-agent venv).
-    """
-    try:
-        from jsonschema import Draft202012Validator
-
-        schema = json.loads(schema_path.read_text(encoding="utf-8"))
-        return [
-            f"{'/'.join(map(str, e.path)) or '<root>'}: {e.message}"
-            for e in Draft202012Validator(schema).iter_errors(instance)
-        ]
-    except ImportError:
-        site_pkgs = REPOS_ROOT / "ecos-agent" / ".venv" / "lib" / "python3.13" / "site-packages"
-        py_candidates = [
-            REPOS_ROOT / "ecos-agent" / ".venv" / "bin" / "python3",
-            Path.home() / ".local/share/uv/python/cpython-3.13.13-linux-x86_64-gnu/bin/python3",
-            Path(shutil.which("python3.13") or ""),
-        ]
-        py313 = next((p for p in py_candidates if p and p.is_file()), None)
-        assert py313 is not None and site_pkgs.is_dir(), (
-            "Neither in-process jsonschema nor Python 3.13 + ecos-agent jsonschema "
-            "available for Draft202012Validator"
-        )
-        code = (
-            "import json, sys; from pathlib import Path; "
-            "from jsonschema import Draft202012Validator; "
-            "schema = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8')); "
-            "inst = json.loads(sys.stdin.read()); "
-            "errs = [f\"{'/'.join(map(str, e.path)) or '<root>'}: {e.message}\" "
-            "for e in Draft202012Validator(schema).iter_errors(inst)]; "
-            "print(json.dumps(errs))"
-        )
-        proc = subprocess.run(
-            [str(py313), "-c", code, str(schema_path)],
-            input=json.dumps(instance),
-            env={**os.environ, "PYTHONPATH": str(site_pkgs)},
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return json.loads(proc.stdout)
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    return [
+        f"{'/'.join(map(str, e.path)) or '<root>'}: {e.message}"
+        for e in Draft202012Validator(schema).iter_errors(instance)
+    ]
 
 
 def _git_status_porcelain(repo_dir: Path) -> str:
@@ -430,22 +59,44 @@ def _git_status_porcelain(repo_dir: Path) -> str:
     return proc.stdout if proc.returncode == 0 else ""
 
 
-def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
-    # Snapshot git status of core + consumer repos BEFORE plugin test to prove ZERO core mutations!
-    monitored_repos = [
-        ECC_ROOT,
-        REPOS_ROOT / "ecc_web",
-        REPOS_ROOT / "ecos-studio",
-        REPOS_ROOT / "ecc-benchmark-suite",
-    ]
-    before_status = {
-        repo: _git_status_porcelain(repo) for repo in monitored_repos if (repo / ".git").exists()
-    }
+def _assert_no_plugin_reference(src_root: Path) -> None:
+    grep_proc = subprocess.run(
+        [
+            "git",
+            "grep",
+            "-l",
+            "demo_router",
+            "--",
+            str(src_root),
+            ":(exclude)*.test.ts",
+            ":(exclude)*_test.py",
+        ],
+        cwd=str(src_root),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert grep_proc.returncode in (0, 1), (
+        f"git grep failed with rc={grep_proc.returncode} in {src_root}: {grep_proc.stderr}"
+    )
+    assert grep_proc.stdout.strip() == "", (
+        f"Core/consumer source {src_root} must NOT hardcode Stage C plugin "
+        f"demo_router: {grep_proc.stdout}"
+    )
 
+
+def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
+    before = _git_status_porcelain(ECC_ROOT)
+    _run_router(tmp_path)
+    assert _git_status_porcelain(ECC_ROOT) == before
+    _assert_no_plugin_reference(ECC_ROOT / "chipcompiler")
+
+
+def _run_router(tmp_path: Path) -> tuple[dict[str, Any], dict[str, Any], ResolvedFlowPlan]:
     # 1. Materialize real standalone plugin directory + validate tool.toml against frozen
     # tool-manifest.v1.schema.json
     plugin_root = tmp_path / "plugins"
-    pkg_dir = _write_demo_router_plugin(plugin_root)
+    pkg_dir = write_demo_router_plugin(plugin_root)
     raw_manifest = tomllib.loads((pkg_dir / "tool.toml").read_text(encoding="utf-8"))
     manifest_errors = _validate_draft202012(TOOL_MANIFEST_SCHEMA_PATH, raw_manifest)
     assert manifest_errors == [], f"Plugin tool.toml violated frozen schema: {manifest_errors}"
@@ -756,6 +407,33 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     assert "ecc_pat_" not in serialized
     assert export_safe["code"] == diag["code"]
 
+    return diag, worker_out, plan_enabled
+
+
+def test_stage_c_external_consumers(tmp_path: Path) -> None:
+    repos = require_consumer_repos()
+    for dependency in (
+        "ecc_web/node_modules/.bin/vitest",
+        "ecos-studio/ecos/gui/node_modules/.bin/vitest",
+        "ecos-studio/ecos/gui/apps/desktop-electron",
+        "ecos-installer/contracts/core/error-envelope.v1.schema.json",
+        "ecos-agent/src/ecos_agent",
+        "ecc-benchmark-suite/framework",
+    ):
+        if not (repos / dependency).exists():
+            pytest.skip(f"Missing external consumer dependency {repos / dependency}")
+
+    monitored_repos = [
+        ECC_ROOT,
+        repos / "ecc_web",
+        repos / "ecos-studio",
+        repos / "ecc-benchmark-suite",
+    ]
+    before_status = {
+        repo: _git_status_porcelain(repo) for repo in monitored_repos if (repo / ".git").exists()
+    }
+
+    diag, worker_out, plan_enabled = _run_router(tmp_path)
     # 8. TypeScript `@ecos/error-core` + real Vue `@ecos/error-ui` rendering for BOTH Web and
     # Studio!
     ts_check = (
@@ -773,7 +451,7 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     )
     proc = subprocess.run(
         ["node", "--input-type=module", "-e", ts_check, json.dumps(diag)],
-        cwd=str(REPOS_ROOT / "ecc_web"),
+        cwd=str(repos / "ecc_web"),
         capture_output=True,
         text=True,
         check=False,
@@ -796,7 +474,7 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     }
     http_proc = subprocess.run(
         ["./node_modules/.bin/vitest", "run", "apps/api/src/errors.test.ts"],
-        cwd=str(REPOS_ROOT / "ecc_web"),
+        cwd=str(repos / "ecc_web"),
         env=http_env,
         capture_output=True,
         text=True,
@@ -808,7 +486,7 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     assert http_out_path.is_file(), "Web HTTP Stage C did not emit response JSON!"
     http_body = json.loads(http_out_path.read_text(encoding="utf-8"))
     envelope_schema_path = (
-        REPOS_ROOT / "ecos-installer" / "contracts" / "core" / "error-envelope.v1.schema.json"
+        repos / "ecos-installer" / "contracts" / "core" / "error-envelope.v1.schema.json"
     )
     env_errors = _validate_draft202012(envelope_schema_path, http_body["ecos_error"])
     assert env_errors == [], (
@@ -825,7 +503,7 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     vue_env = {**os.environ, "ECOS_STAGE_C_HTTP_BODY_PATH": str(http_out_path)}
     vue_proc = subprocess.run(
         ["./node_modules/.bin/vitest", "run", "packages/error-ui/src/errorUi.test.ts"],
-        cwd=str(REPOS_ROOT / "ecc_web"),
+        cwd=str(repos / "ecc_web"),
         env=vue_env,
         capture_output=True,
         text=True,
@@ -840,7 +518,7 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     studio_env = {**os.environ, "ECOS_STAGE_C_HTTP_BODY_PATH": str(http_out_path)}
     studio_proc = subprocess.run(
         ["../../node_modules/.bin/vitest", "run", "electron/services/stageBDesktop.test.ts"],
-        cwd=str(REPOS_ROOT / "ecos-studio" / "ecos" / "gui" / "apps" / "desktop-electron"),
+        cwd=str(repos / "ecos-studio" / "ecos" / "gui" / "apps" / "desktop-electron"),
         env=studio_env,
         capture_output=True,
         text=True,
@@ -852,7 +530,7 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
 
     # 8d. Real ecos-agent playbook routing consumer chained directly from THAT SAME HTTP response
     # diagnostic!
-    agent_src = REPOS_ROOT / "ecos-agent" / "src"
+    agent_src = repos / "ecos-agent" / "src"
     assert agent_src.is_dir()
     sys.path.insert(0, str(agent_src))
     try:
@@ -868,7 +546,7 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
 
     # 9. `ecc-benchmark-suite` evaluates dynamic enabled-step plan driven directly by REAL
     # fresh-worker outputs!
-    bench_root = REPOS_ROOT / "ecc-benchmark-suite"
+    bench_root = repos / "ecc-benchmark-suite"
     assert bench_root.is_dir(), "ecc-benchmark-suite required for Stage C E2E verification"
     sys.path.insert(0, str(bench_root))
     try:
@@ -974,32 +652,10 @@ def test_stage_c_reverse_extensibility_end_to_end(tmp_path: Path) -> None:
     )
     for src_root in (
         ECC_ROOT / "chipcompiler",
-        REPOS_ROOT / "ecc_web" / "apps",
-        REPOS_ROOT / "ecc_web" / "packages",
-        REPOS_ROOT / "ecos-studio" / "ecos" / "gui" / "apps",
-        REPOS_ROOT / "ecos-agent" / "src",
-        REPOS_ROOT / "ecc-benchmark-suite" / "framework",
+        repos / "ecc_web" / "apps",
+        repos / "ecc_web" / "packages",
+        repos / "ecos-studio" / "ecos" / "gui" / "apps",
+        repos / "ecos-agent" / "src",
+        repos / "ecc-benchmark-suite" / "framework",
     ):
-        grep_proc = subprocess.run(
-            [
-                "git",
-                "grep",
-                "-l",
-                "demo_router",
-                "--",
-                str(src_root),
-                ":(exclude)*.test.ts",
-                ":(exclude)*_test.py",
-            ],
-            cwd=str(src_root),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert grep_proc.returncode in (0, 1), (
-            f"git grep failed with rc={grep_proc.returncode} in {src_root}: {grep_proc.stderr}"
-        )
-        assert grep_proc.stdout.strip() == "", (
-            f"Core/consumer source {src_root} must NOT hardcode Stage C plugin "
-            f"demo_router: {grep_proc.stdout}"
-        )
+        _assert_no_plugin_reference(src_root)

@@ -115,6 +115,7 @@ def refresh_workspace(command_input, ctx: CommandContext) -> CommandResult:
         read_engineering_snapshot_from_directory,
     )
     from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
+    from chipcompiler.storage.generation.tree import remove_workspace_tree
 
     backup_directory = None
     fallback_backup = None
@@ -176,7 +177,7 @@ def refresh_workspace(command_input, ctx: CommandContext) -> CommandResult:
         )
     except Exception as exc:
         if fallback_backup is not None:
-            shutil.rmtree(fallback_backup, ignore_errors=True)
+            remove_workspace_tree(fallback_backup, ignore_errors=True)
         return CommandResult.err([error_record("workspace_refresh_failed", reason=str(exc))])
     finally:
         if filelist_plan is not None:

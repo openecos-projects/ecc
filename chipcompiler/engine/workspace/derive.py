@@ -46,6 +46,7 @@ from chipcompiler.engine.workspace.provenance import (
     write_upstream_provenance,
 )
 from chipcompiler.project.runtime_processes import is_run_history_file
+from chipcompiler.storage.generation.nfs import PINS_DIR_NAME
 from chipcompiler.utility.path import path_is_within
 
 _REPLAY_VIEW_FILENAME = "replay-view.json"
@@ -189,6 +190,9 @@ def publish_copied_workspace(
                     raise WorkspaceLifecycleError(
                         "workspace_invalid", f"Linked generation or lineage in {directory}"
                     )
+                if directory.parent.parent == source and directory.name == ".generations":
+                    # Pins belong to readers of the source. They cannot be released in the copy.
+                    return [PINS_DIR_NAME]
                 if directory == source / "home":
                     return [name for name in names if name == _REPLAY_VIEW_FILENAME]
                 if history:

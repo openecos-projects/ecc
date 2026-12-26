@@ -10,6 +10,7 @@ from pathlib import Path
 from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.storage.generation.paths import (
     _raise_dir_open_error,
+    open_dir_nofollow,
     validate_single_component,
     verify_dir_fd_identity,
 )
@@ -211,4 +212,31 @@ def rmtree_in_dir_fd(
         os.rmdir(safe_name, dir_fd=parent_fd)
     except FileNotFoundError:
         if not missing_ok:
+            raise
+
+
+def remove_workspace_tree(root: Path, *, ignore_errors: bool = False) -> None:
+    """Remove a discarded workspace or artifact tree without following links.
+
+    Only directory descriptors may be made writable. File inodes may still
+    belong to a live workspace after a hardlinked fork.
+    """
+    try:
+        parent_fd = open_dir_nofollow(root.parent)
+        try:
+            target = os.lstat(root.name, dir_fd=parent_fd)
+            rmtree_in_dir_fd(
+                parent_fd,
+                root.name,
+                expected_parent_path=root.parent,
+                expected_target_id=(target.st_dev, target.st_ino),
+                allow_chmod_readonly=True,
+                missing_ok=True,
+            )
+        finally:
+            os.close(parent_fd)
+    except FileNotFoundError:
+        return
+    except (OSError, WorkspaceError):
+        if not ignore_errors:
             raise

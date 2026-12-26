@@ -79,6 +79,25 @@ def _open_gen_subdir_nofollow(
         raise
 
 
+def require_unpinned(gen_fd: int) -> None:
+    """Reject a full reset while any reader holds a pin under the locked store."""
+    pins_fd = _open_gen_subdir_nofollow(gen_fd, (PINS_DIR_NAME,), create=False)
+    if pins_fd is None:
+        return
+    try:
+        for name in os.listdir(pins_fd):
+            generation_fd = _open_gen_subdir_nofollow(pins_fd, (name,), create=False)
+            if generation_fd is None:
+                continue
+            try:
+                if os.listdir(generation_fd):
+                    raise BlockingIOError(f"Generation {name!r} is pinned by a reader")
+            finally:
+                os.close(generation_fd)
+    finally:
+        os.close(pins_fd)
+
+
 @dataclass(frozen=True)
 class ReaderPin:
     pin_id: str

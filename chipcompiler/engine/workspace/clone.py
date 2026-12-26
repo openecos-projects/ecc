@@ -5,9 +5,11 @@ import shutil
 import stat
 from collections.abc import Callable
 from pathlib import Path
-from types import TracebackType
 
 from chipcompiler.storage.generation.lock import STEP_STORE_LOCK_NAME
+from chipcompiler.storage.generation.tree import remove_workspace_tree
+
+remove_workspace_copy = remove_workspace_tree
 
 _ALWAYS_COPY_TOP_DIRS = frozenset({"home", "config", "log"})
 _ALWAYS_COPY_SUFFIXES = frozenset({".json", ".tcl", ".toml"})
@@ -71,33 +73,3 @@ def copy_workspace_tree(
         writable_mode = mode | stat.S_IWUSR | stat.S_IXUSR
         if writable_mode != mode:
             path.chmod(writable_mode)
-
-
-def remove_workspace_copy(root: Path) -> None:
-    """Remove a workspace copy, including sealed directories and shared files."""
-
-    def retry(
-        remove: Callable[..., None],
-        name: str,
-        exc_info: tuple[type[BaseException], BaseException, TracebackType | None],
-    ) -> None:
-        error = exc_info[1]
-        if isinstance(error, FileNotFoundError):
-            return
-        path = Path(name)
-        if (
-            not isinstance(error, PermissionError)
-            or remove not in (os.unlink, os.rmdir)
-            or path == root
-        ):
-            raise error
-        # Unlink permission is on the parent. A file inode may belong to the source.
-        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            mode = stat.S_IMODE(os.fstat(fd).st_mode)
-            os.fchmod(fd, mode | stat.S_IWUSR | stat.S_IXUSR)
-            remove(path.name, dir_fd=fd)
-        finally:
-            os.close(fd)
-
-    shutil.rmtree(root, onerror=retry)

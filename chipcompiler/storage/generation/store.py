@@ -30,6 +30,7 @@ from chipcompiler.storage.generation.nfs import (
     probe_nfs_lock_capability,
 )
 from chipcompiler.storage.generation.pins import ReaderPin, ReaderPinRegistry
+from chipcompiler.storage.generation.tree import remove_workspace_tree
 from chipcompiler.storage.generation.verify import (
     HEAD_NAME,
     MANIFEST_NAME,
@@ -226,9 +227,9 @@ class GenerationStore:
             if not tools_src.is_symlink() and tools_src.is_dir():
                 tools_dst = q_dir / "tools"
                 if tools_dst.exists():
-                    shutil.rmtree(tools_dst)
+                    remove_workspace_tree(tools_dst)
                 shutil.copytree(tools_src, tools_dst)
-            shutil.rmtree(staging_dir, ignore_errors=True)
+            remove_workspace_tree(staging_dir, ignore_errors=True)
         return q_dir
 
     def collect_garbage(self) -> tuple[list[str], list[str]]:
