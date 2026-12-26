@@ -327,14 +327,18 @@ def test_run_step_exit_codes_invalid_and_failure(tmp_path, monkeypatch):
     assert run_step(ws, step) is False
     assert step.subflow.steps[0]["state"] == StateEnum.Invalid.value
 
-    # Exit code 1 -> StateEnum.Imcomplete
+    # Exit code 1 -> StateEnum.Imcomplete, and runtime exception line is captured
     fail_bin = _make_executable(
         tmp_path / "fail_bin" / "ecc-placeopt",
-        "#!/bin/sh\necho 'runtime failure' >&2\nexit 1\n",
+        "#!/bin/sh\necho 'ecc-placeopt: failed to initialize SDC Tcl interpreter' >&2\nexit 1\n",
     )
     monkeypatch.setenv(ECC_PLACEOPT_BINARY_ENV, str(fail_bin))
     assert run_step(ws, step) is False
     assert step.subflow.steps[0]["state"] == StateEnum.Imcomplete.value
+    from chipcompiler.tools.ecc_placeopt.runner import _first_fatal_log_line
+
+    assert step.log.file is not None
+    assert "failed to initialize SDC Tcl interpreter" in _first_fatal_log_line(step.log.file)
 
 
 def test_doctor_probe_and_tool_versions(tmp_path, monkeypatch):

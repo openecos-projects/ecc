@@ -1,9 +1,23 @@
-def test_create_plan_and_step_scoping(inspect_project):
+def test_create_plan_and_step_scoping(inspect_project, monkeypatch):
+    from chipcompiler.data import SkippableStepEnum, StepEnum, ToolName
+    from chipcompiler.rtl2gds import builder as rtl2gds_builder
+
     rc, report = inspect_project(
         "workspace", "create", "has space", "--dry-run", "--from", "synthesis", "--to", "synthesis"
     )
     assert rc == 0, report["diagnostics"]
     assert report["plan"] == {"steps": ["synthesis"], "kept_steps": [], "rerun_steps": []}
+    # Default placeopt flow does not trigger the Sizer-only whitespace restriction.
+    _, report = inspect_project("workspace", "create", "has space", "--dry-run")
+    assert not any(d["code"] == "workspace_path_whitespace" for d in report["diagnostics"])
+    # Legacy Sizer flows still reject whitespace workspace paths in dry-run preflight.
+    sizer_chain = tuple(
+        (step, ToolName.SIZER.value)
+        if step in {StepEnum.PREPLACE, SkippableStepEnum.TIMING_OPT}
+        else (step, tool)
+        for step, tool in rtl2gds_builder._RTL2GDS_CHAIN
+    )
+    monkeypatch.setattr(rtl2gds_builder, "_RTL2GDS_CHAIN", sizer_chain)
     rc, report = inspect_project("workspace", "create", "has space", "--dry-run")
     assert rc == 1
     assert any(d["code"] == "workspace_path_whitespace" for d in report["diagnostics"])

@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 _FATAL_LOG_MARKERS = (
     "*** ",
     "terminate called after throwing",
-    "ecc-placeopt: error:",
+    "ecc-placeopt: ",
 )
 
 
@@ -52,15 +52,16 @@ def _termination_reason(returncode: int) -> str:
 
 
 def _first_fatal_log_line(log_path: str | Path) -> str:
+    last = ""
     try:
         with open(log_path, errors="replace") as stream:
             for line in stream:
                 stripped = line.strip()
                 if stripped.startswith(_FATAL_LOG_MARKERS):
-                    return stripped
+                    last = stripped
     except OSError:
         pass
-    return ""
+    return last
 
 
 def _delete_path(path: Path) -> None:
