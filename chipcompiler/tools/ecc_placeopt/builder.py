@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -432,25 +434,104 @@ def _dedup_paths(paths: Sequence[Path]) -> list[Path]:
     return result
 
 
-def _collect_late_libs(workspace: Workspace, sizer_cfg: Mapping[str, Any]) -> list[Path]:
+_SLOW_CELL_LIB_RE = re.compile(r"_ss_v(?P<core>\d+p\d+)_(?P<temp>-?\d+)c_basic_nldm\.lib$")
+
+
+def _matching_corner_io_view(
+    source: Path,
+    view: re.Match[str],
+    process: str,
+    core: Decimal,
+    temp: int,
+) -> Path | None:
+    from chipcompiler.tools.ecc_sizer.liberty import _IO, _volts
+
+    matches: list[Path] = []
+    if not source.parent.is_dir():
+        return None
+    for path in source.parent.glob("*.lib"):
+        candidate = _IO.fullmatch(path.name)
+        if (
+            not candidate
+            or candidate["process"] != process
+            or candidate["family"] != view["family"]
+        ):
+            continue
+        if (
+            int(candidate["temp"].replace("m", "-")) == temp
+            and _volts(candidate["core"]) == core
+            and _volts(candidate["io"]) * _volts(view["core"]) == _volts(view["io"]) * core
+            and path.is_file()
+        ):
+            matches.append(path)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _setup_corner_preferences(sizer_cfg: Mapping[str, Any]) -> tuple[list[str], str]:
     setup_stage = sizer_cfg.get("setup_stage", {})
-    rc_corner = ""
+    scenario = ""
     if isinstance(setup_stage, Mapping):
         gr_rc = setup_stage.get("global_routing_rc", {})
         if isinstance(gr_rc, Mapping):
-            rc_corner = str(gr_rc.get("corner", "")).partition("/")[2]
-    typ_group = _select_sta_corner_group(workspace, "TYP", rc_corner)
-    typ_paths = _group_lib_paths(typ_group, "TYP") if typ_group is not None else []
-    extras = _extra_pdk_override_libs(workspace, typ_paths) if typ_paths else []
-    for corner in ("TYP", "MAX"):
-        group = (
-            typ_group if corner == "TYP" else _select_sta_corner_group(workspace, corner, rc_corner)
-        )
-        if group is not None:
-            libs = _group_lib_paths(group, corner)
-            if libs:
-                return _dedup_paths([*libs, *extras])
-    return _dedup_paths([Path(path) for path in (workspace.pdk.libs or []) if path])
+            scenario = str(gr_rc.get("corner", "")).strip()
+    corner_part, _, rc_corner = scenario.partition("/")
+    preferred_corner = corner_part.partition("_")[0].strip()
+    corners: list[str] = []
+    for candidate in (preferred_corner, "MAX", "TYP"):
+        if candidate and candidate not in corners:
+            corners.append(candidate)
+    return corners, rc_corner.strip()
+
+
+def _collect_late_libs(workspace: Workspace, sizer_cfg: Mapping[str, Any]) -> list[Path]:
+    from chipcompiler.tools.ecc_sizer.liberty import _IO, _volts
+
+    corners, rc_corner = _setup_corner_preferences(sizer_cfg)
+    selected_corner: str | None = None
+    selected_group: dict[str, Any] | None = None
+    for corner in corners:
+        group = _select_sta_corner_group(workspace, corner, rc_corner)
+        if group is not None and _group_lib_paths(group, corner):
+            selected_corner = corner
+            selected_group = group
+            break
+    if selected_group is None or selected_corner is None:
+        return _dedup_paths([Path(path) for path in (workspace.pdk.libs or []) if path])
+
+    libs = _group_lib_paths(selected_group, selected_corner)
+    covered_paths = [
+        *_all_sta_corner_paths(workspace, "TYP"),
+        *_all_sta_corner_paths(workspace, selected_corner),
+    ]
+    extras = _extra_pdk_override_libs(workspace, covered_paths) if covered_paths else []
+    if not extras:
+        return _dedup_paths(libs)
+
+    config_variant = getattr(workspace.pdk, "config_variant", "")
+    covered_io_families = {m["family"] for p in libs if (m := _IO.fullmatch(p.name))}
+    slow_corners = {
+        (_volts(m["core"]), int(m["temp"])) for p in libs if (m := _SLOW_CELL_LIB_RE.search(p.name))
+    }
+    resolved_extras: list[Path] = []
+    for extra in extras:
+        view = _IO.fullmatch(extra.name)
+        if view is not None:
+            if view["family"] in covered_io_families:
+                continue
+            if (
+                config_variant == "ics55-v2"
+                and selected_corner in ("MAX", "WCL")
+                and len(slow_corners) == 1
+            ):
+                core, temp = next(iter(slow_corners))
+                matched = _matching_corner_io_view(extra, view, "ss", core, temp)
+                if matched is not None:
+                    resolved_extras.append(matched)
+                    covered_io_families.add(view["family"])
+                    continue
+            covered_io_families.add(view["family"])
+        resolved_extras.append(extra)
+    return _dedup_paths([*libs, *resolved_extras])
 
 
 def _all_sta_corner_paths(workspace: Workspace, corner: str) -> list[Path]:

@@ -1022,6 +1022,77 @@ def test_pdk_override_macro_and_io_hold_libs_preserved(tmp_path):
     assert str(io_tt) not in early_libs
 
 
+def test_late_libs_prefer_max_corner_for_ics55_v2_and_match_ss_io(tmp_path):
+    """Multi-corner ICS55 v2 selects MAX ss libs (plus matching ss IO & macros), not TYP tt."""
+    ws = _make_workspace(
+        tmp_path,
+        sizer_cfg={
+            "setup_stage": {"global_routing_rc": {"corner": "MAX_125/Cworst"}},
+            "hold_stage": {"global_routing_rc": {"corner": "MIN_m40/Cbest"}},
+        },
+    )
+    lib_dir = tmp_path / "pdk" / "lib"
+    std_ss = lib_dir / "ICsprout55_9TSVT_ss_v1p08_125c_basic_nldm.lib"
+    std_tt = lib_dir / "ICsprout55_9TSVT_tt_v1p2_25c_basic_nldm.lib"
+    std_ff = lib_dir / "ICsprout55_9TSVT_ff_v1p32_-40c_basic_nldm.lib"
+    io_tt = lib_dir / "ics55_io_tt_v1p2_v3p3_25c_nldm.lib"
+    io_ss = lib_dir / "ics55_io_ss_v1p08_v2p97_125c_nldm.lib"
+    io_ff = lib_dir / "ics55_io_ff_v1p32_v3p63_m40c_nldm.lib"
+    sram_ss = lib_dir / "sram_ss1p08v125c.lib"
+    sram_tt = lib_dir / "sram_tt1p2v25c.lib"
+    sram_ff = lib_dir / "sram_ff1p32vm40c.lib"
+    pll_lib = lib_dir / "custom_pll.lib"
+    for p in (std_ss, std_tt, std_ff, io_tt, io_ss, io_ff, sram_ss, sram_tt, sram_ff, pll_lib):
+        p.write_text("library(x) {}\n", encoding="utf-8")
+
+    Path(ws.config[StepEnum.STA.value]).write_text(
+        json.dumps(
+            {
+                "liberty": [
+                    {"corner": "MAX", "path": [str(std_ss), str(sram_ss)]},
+                    {"corner": "TYP", "path": [str(std_tt), str(sram_tt)]},
+                    {"corner": "MIN", "path": [str(std_ff), str(sram_ff)]},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Even when pdk.overrides.libs carries TT stdcell + TT IO + extra PLL lib,
+    # late libs must stay pure MAX (SS) without leaking TT stdcell/IO libs.
+    ws.pdk.libs = [std_tt, io_tt, pll_lib]
+    ws.pdk.config_variant = "ics55-v2"  # type: ignore[attr-defined]
+
+    in_def = tmp_path / "in.def"
+    in_def.write_text("VERSION 5.8 ;\nDESIGN demo_top ;\nEND DESIGN\n", encoding="utf-8")
+    step = build_step(ws, StepEnum.PLACEMENT.value, in_def, None)
+    build_step_space(step)
+    argv = build_placeopt_argv(ws, step)
+
+    late_libs = [argv[i + 1] for i, tok in enumerate(argv) if tok == "--lib"]
+    early_libs = [argv[i + 1] for i, tok in enumerate(argv) if tok == "--min-lib"]
+    assert str(std_ss) in late_libs
+    assert str(sram_ss) in late_libs
+    assert str(io_ss) in late_libs
+    assert str(pll_lib) in late_libs
+    assert str(std_tt) not in late_libs
+    assert str(io_tt) not in late_libs
+    assert str(sram_tt) not in late_libs
+    assert str(std_ff) in early_libs
+    assert str(sram_ff) in early_libs
+    assert str(io_ff) in early_libs
+    assert str(pll_lib) in early_libs
+
+    # Single-corner PDK without MAX group cleanly falls back to TYP.
+    Path(ws.config[StepEnum.STA.value]).write_text(
+        json.dumps({"liberty": [{"corner": "TYP", "path": [str(std_tt)]}]}),
+        encoding="utf-8",
+    )
+    ws.pdk.libs = [std_tt, pll_lib]
+    argv_single = build_placeopt_argv(ws, step)
+    late_single = [argv_single[i + 1] for i, tok in enumerate(argv_single) if tok == "--lib"]
+    assert late_single == [str(std_tt), str(pll_lib)]
+
+
 def test_real_binary_smoke_if_configured():
     binary = os.environ.get(ECC_PLACEOPT_BINARY_ENV, "").strip()
     if not binary or not Path(binary).is_file():
