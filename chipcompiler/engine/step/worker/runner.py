@@ -20,7 +20,7 @@ from chipcompiler.data.types import (
     StepEnum,
     ToolName,
 )
-from chipcompiler.data.workspace.layout import EccOutput
+from chipcompiler.data.workspace.layout import EccOutput, YosysStep
 from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.diagnostics.core.model import StepDiagnosticError
 from chipcompiler.engine.step.input_bindings import (
@@ -562,28 +562,30 @@ def run_step_worker(
                     )
 
                     stage_post_harden_evidence(step_dir, step.name, staging_dir)
-                subflow_file = getattr(getattr(step, "subflow", None), "path", None)
-                if subflow_file is not None:
-                    subflow_path = Path(subflow_file)
-                    try:
-                        subflow_rel = subflow_path.relative_to(step_dir)
-                    except ValueError:
-                        subflow_rel = None
+                evidence = [getattr(getattr(step, "subflow", None), "path", None)]
+                if isinstance(step, YosysStep):
+                    from chipcompiler.tools.yosys.artifacts import synthesis_evidence
+
+                    evidence.extend(synthesis_evidence(step))
+                for path in evidence:
+                    if path is None:
+                        continue
+                    source = Path(path)
+                    if not source.is_relative_to(step_dir):
+                        continue
+                    parts = source.relative_to(step_dir).parts
                     if (
-                        subflow_rel is not None
-                        and subflow_rel.parts
-                        and not any(
-                            (step_dir / Path(*subflow_rel.parts[:idx])).is_symlink()
-                            for idx in range(1, len(subflow_rel.parts) + 1)
+                        not parts
+                        or ".." in parts
+                        or any(
+                            (step_dir / Path(*parts[:idx])).is_symlink()
+                            for idx in range(1, len(parts) + 1)
                         )
-                        and subflow_path.is_file()
                     ):
+                        continue
+                    if source.is_file():
                         copy_file_to_staging_nofollow(
-                            staging_dir,
-                            subflow_rel.parts,
-                            subflow_path,
-                            mode=0o644,
-                            error_cls=GenerationCommitError,
+                            staging_dir, parts, source, mode=0o644, error_cls=GenerationCommitError
                         )
                 write_staged_bytes_nofollow(
                     staging_dir,

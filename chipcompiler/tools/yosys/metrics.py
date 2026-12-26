@@ -74,3 +74,18 @@ def build_step_metrics(workspace: Workspace, step: YosysStep) -> StepMetrics | N
     if save_step_metrics(workspace, step, step_metrics):
         return step_metrics
     return None
+
+
+def add_synthesis_run_facts(workspace: Workspace, step: YosysStep) -> bool:
+    """Enrich the workspace copy after completion without re-extracting synthesis metrics."""
+    from chipcompiler.tools.ecc.measurements.publication import save_qor_metrics, save_qor_summary
+    from chipcompiler.tools.ecc.measurements.records import add_run_facts
+
+    metrics = json_read(step.analysis.qor_metrics or "")
+    if not metrics:
+        return False
+    add_run_facts(step, metrics)
+    step_metrics = StepMetrics()
+    return save_qor_metrics(
+        workspace, step, step_metrics, qor_metrics=metrics
+    ) and save_qor_summary(workspace, step, step_metrics, qor_metrics=metrics)

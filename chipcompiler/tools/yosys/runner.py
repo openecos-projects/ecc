@@ -9,6 +9,7 @@ from chipcompiler.data.types import StateEnum
 from chipcompiler.data.workspace.layout import YosysStep
 from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner, record_invocation
+from chipcompiler.tools.yosys.artifacts import reset_netlists
 from chipcompiler.tools.yosys.builder import is_clockless_synthesis
 from chipcompiler.tools.yosys.checklist import YosysChecklist
 from chipcompiler.tools.yosys.clock_ports import missing_clock_ports
@@ -239,6 +240,7 @@ def _run_ecc_synthesis_sta(workspace: Workspace, step: YosysStep, ecc_module=Non
             workspace=workspace,
             step=step,
             ecc_module=ecc_module,
+            estimate_power=True,
         )
     except Exception as exc:
         workspace.logger.warning(
@@ -262,7 +264,6 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
     Returns:
         True if synthesis succeeded, False otherwise
     """
-    from chipcompiler.replay.events import suspend_capture
     from chipcompiler.replay.log import open_step_log
 
     sub_flow = YosysSubFlow(workspace=workspace, workspace_step=step)
@@ -325,17 +326,7 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
                 yosys_env.pop("ECC_REPLAY_OFFSET_NS", None)
             else:
                 yosys_env["ECC_REPLAY_OFFSET_NS"] = offset
-            # Remove any stale output artifacts before invoking Yosys so a clean exit
-            # can never silently accept outputs left behind by an earlier attempt (P1-14).
-            for stale_target in (
-                step.output.verilog,
-                step.output.sim_verilog,
-                step.output.golden_verilog,
-            ):
-                if stale_target:
-                    for p in (Path(stale_target), Path(f"{stale_target}.tmp")):
-                        if p.is_file():
-                            p.unlink()
+            reset_netlists(step)
             log_file.flush()
             spec = yosys_invocation(cmd, Path(cwd_dir), yosys_env, "yosys_main")
             runner = ProcessManagedToolRunner(merge_stderr=True, stdout_fd=log_file.fileno())
@@ -349,77 +340,70 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
             )
             return False
 
-        _finalize_gzip_netlist(step.output.verilog)
-        _finalize_gzip_netlist(step.output.sim_verilog)
-        _finalize_gzip_netlist(step.output.golden_verilog)
-
-        golden_path = step.output.golden_verilog or ""
-        sim_path = step.output.sim_verilog or ""
-        golden_exists = not golden_path or os.path.exists(golden_path)
-        sim_exists = not sim_path or os.path.exists(sim_path)
-        if os.path.exists(step.output.verilog or "") and golden_exists and sim_exists:
-            # P1-14: Verify structural integrity (top module + matching endmodule + full gzip
-            # stream) across ALL declared outputs!
-            for label, target_netlist in (
-                ("main netlist", step.output.verilog or ""),
-                ("golden netlist", golden_path),
-                ("simulation netlist", sim_path),
-            ):
-                if not target_netlist:
-                    continue
-                netlist_error = _output_netlist_error(workspace, target_netlist)
-                if netlist_error:
-                    with open(log_path, "a") as log_file:
-                        log_file.write(f"ERROR ({label}): {netlist_error}\n")
-                    sub_flow.update_step(step_name="run yosys", state=StateEnum.Invalid)
-                    logger.error("%s (%s)", netlist_error, label)
-                    return False
-
-            clock_problems = missing_clock_ports(workspace, step.output.verilog or "")
-            if clock_problems:
-                with open(log_path, "a") as log_file:
-                    log_file.writelines(f"ERROR: {problem}\n" for problem in clock_problems)
-                sub_flow.update_step(step_name="run yosys", state=StateEnum.Invalid)
-                logger.error("; ".join(clock_problems))
-                return False
-
-            sub_flow.update_step(step_name="run yosys", state=StateEnum.Success)
-
-            with suspend_capture():
-                if not workspace.parameters.data.get("run_analysis", True):
-                    logger.info(
-                        "Skipping synthesis STA for %s because flow.run_analysis is disabled",
-                        step.name or "synthesis",
-                    )
-                elif is_clockless_synthesis(workspace):
-                    logger.info(
-                        "Skipping synthesis STA for %s because the design has no clock",
-                        step.name or "synthesis",
-                    )
-                else:
-                    _run_ecc_synthesis_sta(workspace=workspace, step=step, ecc_module=ecc_module)
-
-            build_step_metrics(workspace=workspace, step=step)
-
-            sub_flow.update_step(step_name="analysis", state=StateEnum.Success)
-
-            checklist = YosysChecklist(workspace=workspace, workspace_step=step)
-            checklist.check()
-
-            return True
-        else:
-            sub_flow.update_step(step_name="run yosys", state=StateEnum.Invalid)
-
-            logger.error(
-                "Output netlist not generated at %s or golden netlist not generated at %s. "
-                "yosys exit code: %s",
-                step.output.verilog,
-                golden_path,
-                returncode,
-            )
-            return False
+        return finish_synthesis(workspace, step, sub_flow, ecc_module)
 
     except (subprocess.SubprocessError, OSError, ValueError) as e:
         sub_flow.update_step(step_name="run yosys", state=StateEnum.Imcomplete)
         logger.error("Error running yosys: %s", e, exc_info=True)
         return False
+
+
+def finish_synthesis(
+    workspace: Workspace, step: YosysStep, sub_flow: YosysSubFlow, ecc_module=None
+) -> bool:
+    """Validate mapped outputs and publish synthesis analysis before the worker seals them."""
+    from chipcompiler.replay.events import suspend_capture
+
+    log_path = step.log.file or ""
+    if not step.output.verilog:
+        sub_flow.update_step(step_name="run yosys", state=StateEnum.Invalid)
+        logger.error("Missing synthesis output netlist path")
+        return False
+
+    for label, target_netlist in (
+        ("main netlist", step.output.verilog),
+        ("golden netlist", step.output.golden_verilog),
+        ("simulation netlist", step.output.sim_verilog),
+    ):
+        if not target_netlist:
+            continue
+        _finalize_gzip_netlist(target_netlist)
+        netlist_error = _output_netlist_error(workspace, target_netlist)
+        if netlist_error:
+            with open(log_path, "a") as log_file:
+                log_file.write(f"ERROR ({label}): {netlist_error}\n")
+            sub_flow.update_step(step_name="run yosys", state=StateEnum.Invalid)
+            logger.error("%s (%s)", netlist_error, label)
+            return False
+
+    clock_problems = missing_clock_ports(workspace, step.output.verilog)
+    if clock_problems:
+        with open(log_path, "a") as log_file:
+            log_file.writelines(f"ERROR: {problem}\n" for problem in clock_problems)
+        sub_flow.update_step(step_name="run yosys", state=StateEnum.Invalid)
+        logger.error("; ".join(clock_problems))
+        return False
+
+    sub_flow.update_step(step_name="run yosys", state=StateEnum.Success)
+
+    skip_reason = None
+    if not workspace.parameters.data.get("run_analysis", True):
+        skip_reason = "flow.run_analysis is disabled"
+    elif is_clockless_synthesis(workspace):
+        skip_reason = "the design has no clock"
+
+    if skip_reason:
+        from chipcompiler.tools.ecc.sta_artifacts import discard_synthesis_sta_outputs
+
+        logger.info("Skipping synthesis STA for %s because %s", step.name, skip_reason)
+        discard_synthesis_sta_outputs(step)
+    else:
+        with suspend_capture():
+            _run_ecc_synthesis_sta(workspace=workspace, step=step, ecc_module=ecc_module)
+
+    build_step_metrics(workspace=workspace, step=step)
+
+    sub_flow.update_step(step_name="analysis", state=StateEnum.Success)
+
+    YosysChecklist(workspace=workspace, workspace_step=step, init_checklist=False).check()
+    return True

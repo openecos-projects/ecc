@@ -7,7 +7,16 @@ from unittest.mock import Mock
 
 import pytest
 
-from chipcompiler.data import LogPaths, ScriptPaths, StateEnum, StepInput, YosysData, YosysOutput
+from chipcompiler.data import (
+    LogPaths,
+    ScriptPaths,
+    StateEnum,
+    StepInput,
+    YosysData,
+    YosysFeature,
+    YosysOutput,
+    YosysReport,
+)
 from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner
 from chipcompiler.tools.yosys import runner
 from test.tools.managed import completed
@@ -33,6 +42,8 @@ def _build_workspace_and_step(
     )
     step = SimpleNamespace(
         input=StepInput(verilog=rtl_file),
+        feature=YosysFeature(),
+        report=YosysReport(),
         output=YosysOutput(verilog=output_file, golden_verilog=golden_file),
         log=LogPaths(file=log_file),
         script=ScriptPaths(dir=script_dir),
@@ -60,13 +71,6 @@ def test_run_step_uses_local_env_and_runs_synthesis(tmp_path, monkeypatch):
         def update_step(self, step_name, state, runtime="", memory=0, info=None):
             updates.append((step_name, state))
 
-    class FakeChecklist:
-        def __init__(self, workspace, workspace_step):
-            pass
-
-        def check(self):
-            return None
-
     def fake_check_slang_support(yosys_cmd, cwd_dir, yosys_env, log_file):
         check_calls.append(
             {
@@ -87,7 +91,7 @@ def test_run_step_uses_local_env_and_runs_synthesis(tmp_path, monkeypatch):
         raise AssertionError(f"Unexpected command: {spec.argv}")
 
     monkeypatch.setattr(runner, "YosysSubFlow", FakeSubFlow)
-    monkeypatch.setattr(runner, "YosysChecklist", FakeChecklist)
+    monkeypatch.setattr(runner, "YosysChecklist", Mock())
     monkeypatch.setattr(runner, "build_step_metrics", lambda workspace, step: None)
     monkeypatch.setattr(runner, "get_yosys_runtime", lambda: (["yosys"], runtime_env))
     monkeypatch.setattr(runner, "check_yosys_version", lambda *_a, **_k: (True, "0.70+16", ""))
@@ -159,20 +163,13 @@ def test_run_step_keeps_synthesis_success_when_sta_report_fails(tmp_path, monkey
         def update_step(self, step_name, state, runtime="", memory=0, info=None):
             updates.append((step_name, state))
 
-    class FakeChecklist:
-        def __init__(self, workspace, workspace_step):
-            pass
-
-        def check(self):
-            return None
-
     def fake_run(self, spec):
         output_file.write_text("module top(); endmodule\n")
         golden_file.write_text("module top(); endmodule\n")
         return completed(spec)
 
     monkeypatch.setattr(runner, "YosysSubFlow", FakeSubFlow)
-    monkeypatch.setattr(runner, "YosysChecklist", FakeChecklist)
+    monkeypatch.setattr(runner, "YosysChecklist", Mock())
     monkeypatch.setattr(runner, "build_step_metrics", lambda workspace, step: None)
     monkeypatch.setattr(runner, "get_yosys_runtime", lambda: (["yosys"], {"PATH": "/tmp"}))
     monkeypatch.setattr(runner, "check_yosys_version", lambda *_a, **_k: (True, "0.70+16", ""))
@@ -273,13 +270,6 @@ def test_run_step_skips_slang_check_for_native_verilog(tmp_path, monkeypatch):
         def update_step(self, step_name, state, runtime="", memory=0, info=None):
             updates.append((step_name, state))
 
-    class FakeChecklist:
-        def __init__(self, workspace, workspace_step):
-            pass
-
-        def check(self):
-            return None
-
     def fail_slang_check(*args, **kwargs):
         raise AssertionError("native Verilog must not probe the Slang frontend")
 
@@ -289,7 +279,7 @@ def test_run_step_skips_slang_check_for_native_verilog(tmp_path, monkeypatch):
         return completed(spec)
 
     monkeypatch.setattr(runner, "YosysSubFlow", FakeSubFlow)
-    monkeypatch.setattr(runner, "YosysChecklist", FakeChecklist)
+    monkeypatch.setattr(runner, "YosysChecklist", Mock())
     monkeypatch.setattr(runner, "build_step_metrics", lambda workspace, step: None)
     monkeypatch.setattr(runner, "get_yosys_runtime", lambda: (["yosys"], {"PATH": "/tmp"}))
     monkeypatch.setattr(runner, "check_yosys_version", lambda *_a, **_k: (True, "0.70+16", ""))
@@ -410,20 +400,13 @@ def test_run_step_skips_synthesis_sta_when_flow_no_clock_is_enabled(tmp_path, mo
         def update_step(self, step_name, state, runtime="", memory=0, info=None):
             updates.append((step_name, state))
 
-    class FakeChecklist:
-        def __init__(self, workspace, workspace_step):
-            pass
-
-        def check(self):
-            return None
-
     def fake_run(self, spec):
         output_file.write_text("module top(); endmodule\n")
         golden_file.write_text("module top(); endmodule\n")
         return completed(spec)
 
     monkeypatch.setattr(runner, "YosysSubFlow", FakeSubFlow)
-    monkeypatch.setattr(runner, "YosysChecklist", FakeChecklist)
+    monkeypatch.setattr(runner, "YosysChecklist", Mock())
     monkeypatch.setattr(runner, "build_step_metrics", lambda workspace, step: None)
     monkeypatch.setattr(runner, "get_yosys_runtime", lambda: (["yosys"], {"PATH": "/tmp"}))
     monkeypatch.setattr(runner, "check_yosys_version", lambda *_a, **_k: (True, "0.70+16", ""))
@@ -454,20 +437,13 @@ def test_run_step_skips_synthesis_sta_when_run_analysis_is_disabled(tmp_path, mo
         def update_step(self, step_name, state, runtime="", memory=0, info=None):
             updates.append((step_name, state))
 
-    class FakeChecklist:
-        def __init__(self, workspace, workspace_step):
-            pass
-
-        def check(self):
-            return None
-
     def fake_run(self, spec):
         output_file.write_text("module top(); endmodule\n")
         golden_file.write_text("module top(); endmodule\n")
         return completed(spec)
 
     monkeypatch.setattr(runner, "YosysSubFlow", FakeSubFlow)
-    monkeypatch.setattr(runner, "YosysChecklist", FakeChecklist)
+    monkeypatch.setattr(runner, "YosysChecklist", Mock())
     monkeypatch.setattr(runner, "build_step_metrics", lambda workspace, step: None)
     monkeypatch.setattr(runner, "get_yosys_runtime", lambda: (["yosys"], {"PATH": "/tmp"}))
     monkeypatch.setattr(runner, "check_yosys_version", lambda *_a, **_k: (True, "0.70+16", ""))
@@ -565,13 +541,6 @@ def test_run_step_stream_compresses_staged_plain_netlists_to_gzip(tmp_path, monk
         def update_step(self, step_name, state, runtime="", memory=0, info=None):
             updates.append((step_name, state))
 
-    class FakeChecklist:
-        def __init__(self, workspace, workspace_step):
-            pass
-
-        def check(self):
-            return None
-
     def fake_run(self, spec):
         Path(f"{gz_output}.tmp").write_text("module top(); endmodule\n", encoding="utf-8")
         Path(f"{gz_sim}.tmp").write_text("module top(); endmodule\n", encoding="utf-8")
@@ -579,7 +548,7 @@ def test_run_step_stream_compresses_staged_plain_netlists_to_gzip(tmp_path, monk
         return completed(spec)
 
     monkeypatch.setattr(runner, "YosysSubFlow", FakeSubFlow)
-    monkeypatch.setattr(runner, "YosysChecklist", FakeChecklist)
+    monkeypatch.setattr(runner, "YosysChecklist", Mock())
     monkeypatch.setattr(runner, "build_step_metrics", lambda workspace, step: None)
     monkeypatch.setattr(runner, "get_yosys_runtime", lambda: (["yosys"], {"PATH": "/tmp"}))
     monkeypatch.setattr(runner, "check_yosys_version", lambda *_a, **_k: (True, "0.70+16", ""))

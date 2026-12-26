@@ -9,6 +9,7 @@ from typing import Literal
 
 from chipcompiler.data.flow.document import ChecklistStatus
 from chipcompiler.data.types import StateEnum
+from chipcompiler.data.workspace.layout import YosysStep
 from chipcompiler.storage.ledger.writer import reset_step_record, validate_transition
 
 logger = logging.getLogger(__name__)
@@ -198,7 +199,16 @@ def finalize_interrupted_subflow(workspace_step, runtime, peak_memory_mb) -> lis
 def refresh_signoff_checklist(workspace, workspace_step) -> bool:
     """Replace step/home checklists after the step's terminal flow state is saved."""
     try:
-        from chipcompiler.tools.ecc.signoff_checklist import refresh_step_checklist
+        from chipcompiler.tools.ecc.signoff_checklist import (
+            rebuild_home_checklist,
+            refresh_step_checklist,
+        )
+
+        if isinstance(workspace_step, YosysStep):
+            current = workspace.flow.get_step(workspace_step.name, workspace_step.tool)
+            if current and current.get("state") == StateEnum.Success.value:
+                rebuild_home_checklist(workspace)
+                return True
 
         refresh_step_checklist(workspace, workspace_step)
         return True
@@ -260,6 +270,10 @@ def save_step_qor_facts(
     try:
         from chipcompiler.tools import build_step_metrics
 
+        if isinstance(workspace_step, YosysStep):
+            from chipcompiler.tools.yosys.metrics import add_synthesis_run_facts
+
+            return add_synthesis_run_facts(flow.workspace, workspace_step)
         if not placement_only and (
             build_step_metrics(workspace=flow.workspace, step=workspace_step) is None
         ):

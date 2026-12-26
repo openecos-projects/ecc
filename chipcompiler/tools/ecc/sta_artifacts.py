@@ -16,6 +16,7 @@ from chipcompiler.analysis.qor.sta import (
     sta_artifact_directory,
 )
 from chipcompiler.data.artifacts.names import (
+    POST_SYNTHESIS_STA_CORNER,
     STA_MIN_REPORT_FILENAMES,
     STA_POWER_REPORT_FILENAME,
     STA_POWER_SUMMARY_FILENAME,
@@ -85,6 +86,13 @@ def discard_sta_outputs(directory) -> None:
     for path in root.iterdir():
         if _is_sta_report_file(path) or _is_sta_structured_file(path):
             path.unlink()
+
+
+def discard_synthesis_sta_outputs(step: WorkspaceStep) -> None:
+    """A skipped or failed rerun must not publish timing or power from a previous attempt."""
+    for root in (step.feature.dir, step.report.dir):
+        if root and not root.is_symlink():
+            discard_sta_outputs(root / POST_SYNTHESIS_STA_CORNER)
 
 
 def _rmdir_if_empty(directory: Path) -> bool:

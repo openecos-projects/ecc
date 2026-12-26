@@ -1,10 +1,15 @@
 """Third-party Yosys ToolAdapter (ECC-side only; enforces returncode == 0 + artifact check)."""
 
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from chipcompiler.data.step.cleanup import discard_step_analysis_and_checklist, unlink_owned_file
 from chipcompiler.data.tool.model import ToolManifest
+from chipcompiler.data.types import StateEnum
+from chipcompiler.data.workspace.layout import YosysStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.runtime.protocol.invocation import InvocationSpec
 from chipcompiler.runtime.spi.tool import (
     ExtractionContext,
@@ -15,6 +20,7 @@ from chipcompiler.runtime.spi.tool import (
     StepReport,
     safe_run_extractor,
 )
+from chipcompiler.tools.yosys.artifacts import reset_netlists
 from chipcompiler.tools.yosys.extractor import YosysDiagnosticExtractor
 
 
@@ -71,8 +77,8 @@ class YosysToolAdapter:
     def run_workspace_step(
         self,
         *,
-        workspace: Any,
-        step: Any,
+        workspace: Workspace,
+        step: YosysStep,
         ecc_module: Any = None,
         runner: ManagedToolRunner | None = None,
     ) -> StepReport:
@@ -81,52 +87,41 @@ class YosysToolAdapter:
         """
         import os
 
-        import chipcompiler.tools.yosys.runner as yosys_runner
         from chipcompiler.data.workspace.logging import log_workspace_step
         from chipcompiler.runtime.protocol.termination import get_active_attempt_id
         from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner
-        from chipcompiler.tools.yosys import build_step_config
+        from chipcompiler.tools.yosys import YosysSubFlow, build_step_config
+        from chipcompiler.tools.yosys.runner import finish_synthesis
         from chipcompiler.tools.yosys.utility import get_yosys_runtime, yosys_temp_env
 
         build_step_config(workspace, step)
+        unlink_owned_file(step.subflow.path, expected_parent=step.directory)
+        sub_flow = YosysSubFlow(workspace=workspace, workspace_step=step)
         log_workspace_step(step, workspace.logger)
-        step_id = str(getattr(step, "name", "synthesis") or "synthesis")
+        step_id = step.name or "synthesis"
         attempt_id = str(
             get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step_id}"
         )
         yosys_cmd, runtime_env = get_yosys_runtime()
-        script_dir = getattr(getattr(step, "script", None), "dir", None) or getattr(
-            step, "directory", None
-        )
+        script_dir = step.script.dir or step.directory
         if not yosys_cmd or not script_dir:
+            sub_flow.update_step(step_name="run yosys", state=StateEnum.Invalid)
             return StepReport(
                 step_id=step_id,
                 attempt_id=attempt_id,
                 tool_id=self.manifest.tool_id,
                 status="failed",
             )
-        staging_dir = Path(str(script_dir))
-        output_obj = getattr(step, "output", None)
-        expected_outputs = tuple(
-            p
-            for p in (
-                getattr(output_obj, "verilog", None),
-                getattr(output_obj, "sim_verilog", None),
-                getattr(output_obj, "golden_verilog", None),
-            )
-            if p
-        )
-        for stale_target in expected_outputs:
-            for p in (Path(stale_target), Path(f"{stale_target}.tmp")):
-                if p.is_file():
-                    p.unlink()
-        step_log_raw = getattr(getattr(step, "log", None), "file", None)
-        step_log_path = Path(str(step_log_raw)) if step_log_raw else None
-        base_env = dict(runtime_env) if isinstance(runtime_env, Mapping) else {}
-        with yosys_temp_env(base_env) as yosys_env:
+        # A rerun reuses the workspace. Never seal statistics or run facts from a prior attempt.
+        discard_step_analysis_and_checklist(step)
+        unlink_owned_file(step.feature.step, expected_parent=step.feature.dir)
+        unlink_owned_file(step.feature.stat, expected_parent=step.feature.dir)
+        expected_outputs = reset_netlists(step)
+        step_log_path = step.log.file
+        with yosys_temp_env(runtime_env) as yosys_env:
             prepared = self.prepare(
                 {
-                    "staging_dir": str(staging_dir),
+                    "staging_dir": str(script_dir),
                     "attempt_id": attempt_id,
                     "step_id": step_id,
                     "invocation_id": "yosys_main",
@@ -156,35 +151,10 @@ class YosysToolAdapter:
                 managed = runner
             report = self.execute(prepared, managed)
         if report.status != "ok":
+            sub_flow.update_step(step_name="run yosys", state=StateEnum.Invalid)
             return report
-        # Post-process gzip netlists & verify structural Verilog completeness (P1-14).
-        for target in expected_outputs:
-            yosys_runner._finalize_gzip_netlist(target)
-        for target in expected_outputs:
-            target_path = Path(target)
-            if not target_path.is_file() or target_path.stat().st_size == 0:
-                return StepReport(
-                    step_id=step_id,
-                    attempt_id=attempt_id,
-                    tool_id=self.manifest.tool_id,
-                    status="failed",
-                    invocations=report.invocations,
-                    diagnostics=report.diagnostics,
-                )
-            err = yosys_runner._output_netlist_error(workspace, target)
-            if err is not None:
-                return StepReport(
-                    step_id=step_id,
-                    attempt_id=attempt_id,
-                    tool_id=self.manifest.tool_id,
-                    status="failed",
-                    invocations=report.invocations,
-                    diagnostics=report.diagnostics,
-                )
-        if ecc_module is not None and not getattr(
-            getattr(workspace, "flow", None), "no_clock", False
-        ):
-            yosys_runner._run_ecc_synthesis_sta(workspace, step, ecc_module=ecc_module)
+        if not finish_synthesis(workspace, step, sub_flow, ecc_module):
+            return replace(report, status="failed")
         return report
 
     def execute(self, step: PreparedStep, runner: ManagedToolRunner) -> StepReport:

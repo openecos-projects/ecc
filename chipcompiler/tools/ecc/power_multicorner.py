@@ -111,6 +111,30 @@ def _run_ipw_once(
         ecc_module.destroy_pw()
 
 
+def run_synthesis_power(
+    workspace: Workspace,
+    ecc_module: ECCToolsModule,
+    data_dir: Path,
+    sdc_path: Path,
+    report_dir: Path,
+    feature_dir: Path,
+) -> None:
+    """Estimate power on the mapped netlist already loaded for synthesis STA."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    dataset = _run_ipw_once(
+        workspace.logger.warning,
+        ecc_module,
+        output_dir=data_dir,
+        lib_paths=[str(path) for path in workspace.pdk.libs],
+        sdc_path=sdc_path,
+        spef_path="",
+    )
+    if dataset is not None:
+        payload = parse_power_summary_payload(data_dir)
+        publish_power_report(data_dir, report_dir / STA_POWER_REPORT_FILENAME)
+        write_power_summary(feature_dir, payload)
+
+
 def _power_corner_worker(db_config: str, snapshot: Path, job: dict, log_path: Path) -> None:
     """Run one non-nominal iPW corner in a spawned process so the OS reclaims C++ state."""
     with isolated_corner_module(

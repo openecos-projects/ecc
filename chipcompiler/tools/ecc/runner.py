@@ -33,12 +33,13 @@ from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.power_multicorner import (
     run_multicorner_power_analysis,
     run_power_corner_processes,
+    run_synthesis_power,
 )
 from chipcompiler.tools.ecc.rcx_artifacts import (
     copy_rcx_spef_outputs,
     resolve_rcx_dirs,
 )
-from chipcompiler.tools.ecc.sta_artifacts import discard_sta_outputs, run_sta_attempt
+from chipcompiler.tools.ecc.sta_artifacts import discard_synthesis_sta_outputs, run_sta_attempt
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from chipcompiler.tools.ecc.utility import is_eda_exist
 from chipcompiler.utility import json_read
@@ -209,18 +210,14 @@ def run_sta_without_spef(
     *,
     output_sdf: bool = True,
     max_paths: int | None = None,
+    estimate_power: bool = False,
 ) -> bool:
     """Generate a netlist-level STA report after synthesis.
 
     STA is supplemental to synthesis, so callers can retain a successful
     synthesis result when this function returns ``False``.
     """
-    # A rerun keeps the step directory, so drop the previously published STA
-    # artifacts first; a failed STA rerun must not leave stale reports or
-    # power summaries visible as current outputs.
-    for root in (step.feature.dir, step.report.dir):
-        if root:
-            discard_sta_outputs(Path(root) / POST_SYNTHESIS_STA_CORNER)
+    discard_synthesis_sta_outputs(step)
 
     try:
         netlist_path = step.output.verilog or ""
@@ -298,6 +295,13 @@ def run_sta_without_spef(
     except Exception as exc:
         workspace.logger.warning("Post-synthesis STA failed; synthesis result is kept: %s", exc)
         return False
+    if estimate_power:
+        try:
+            run_synthesis_power(
+                workspace, ecc_module, Path(data_dir) / "pw", sdc_path, report_dir, feature_dir
+            )
+        except Exception as exc:
+            workspace.logger.warning("Post-synthesis power estimation failed: %s", exc)
     workspace.logger.info(
         "Post-synthesis STA artifacts saved to report=%s feature=%s",
         report_dir,

@@ -31,13 +31,11 @@ from chipcompiler.tools.ecc import spef_io
 from chipcompiler.tools.ecc.checklist import EccRcxChecklist
 from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
 from test.tools.ecc.fakes import FakeLogger, FakeSubFlow, _fake_logger, _fake_subflow
+from test.tools.ecc.power_fakes import FakePowerModule
 from test.tools.ecc.sta_requests import sta_step_with_request
 
 
-class FakeSynthesisStaModule:
-    def __init__(self):
-        self.calls = []
-
+class FakeSynthesisStaModule(FakePowerModule):
     def init_config(self, **kwargs):
         self.calls.append(("init_config", kwargs))
 
@@ -116,7 +114,7 @@ def test_run_sta_without_spef_reads_netlist_and_writes_to_step_report_and_featur
     module = FakeSynthesisStaModule()
     monkeypatch.setattr(ecc_runner, "ECCToolsModule", lambda: module)
 
-    assert ecc_runner.run_sta_without_spef(workspace, step) is True
+    assert ecc_runner.run_sta_without_spef(workspace, step, estimate_power=True) is True
 
     assert step.feature.dir is not None
     assert step.report.dir is not None
@@ -146,7 +144,26 @@ def test_run_sta_without_spef_reads_netlist_and_writes_to_step_report_and_featur
                 "corner": "post_synthesis",
             },
         ),
+        (
+            "init_pw",
+            {
+                "output_dir": step.data.dir / "pw",
+                "lib_paths": [str(liberty)],
+                "sdc_path": workspace.directory / "origin/pre_CTS/TYP_25_TYPICAL.tcl",
+                "spef_path": "",
+            },
+        ),
+        ("run_pw",),
+        ("destroy_pw",),
     ]
+    summary = step.feature.dir / "post_synthesis" / "power_summary.json"
+    assert json.loads(summary.read_text()) == {
+        "schema_version": 1,
+        "internal_uw": 1000,
+        "switching_uw": 2000,
+        "dynamic_uw": 3000,
+        "leakage_uw": 4,
+    }
     assert (step.data.dir / "sta").is_dir()
     assert logger.warnings == []
 

@@ -84,7 +84,13 @@ def _quality_gate_items(workspace: Workspace, step: WorkspaceStep) -> list[dict]
 
 
 def refresh_step_checklist(workspace: Workspace, step: WorkspaceStep) -> bool:
-    """Replace one step checklist with its current signoff-relevant evidence."""
+    passed = write_step_checklist(workspace, step)
+    rebuild_home_checklist(workspace)
+    return passed
+
+
+def write_step_checklist(workspace: Workspace, step: WorkspaceStep) -> bool:
+    """Write only the step's evidence, leaving the workspace aggregate to the parent."""
     from chipcompiler.tools.ecc.post_harden_checklist import post_harden_step_checklist_items
 
     checklist_path = Path(step.checklist.path or step_directory(step) / CHECKLIST_FILENAME)
@@ -99,7 +105,6 @@ def refresh_step_checklist(workspace: Workspace, step: WorkspaceStep) -> bool:
         if step.name in ADVISORY_FLOW_STEPS:
             items.extend(item for item in _flow_items(workspace) if item["step"] == step.name)
     step.checklist.checklist = checklist.replace(items)
-    rebuild_home_checklist(workspace)
     return not any(item["blocked"] for item in step.checklist.checklist)
 
 

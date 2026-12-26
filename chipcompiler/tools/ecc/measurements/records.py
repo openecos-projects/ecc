@@ -314,11 +314,6 @@ def build_qor_metrics_payload(
         record["source"] = source
         records.append(record)
 
-    for record in _run_feature_qor_records(step):
-        if _is_feature_source(record.get("source")):
-            records.append(record)
-        else:
-            invalid_metric_source_ids.append(record["id"])
     if step.name == StepEnum.STA.value:
         feature_path = getattr(step.feature, "step", None)
         source_path = _relative_step_path(step, feature_path)
@@ -327,7 +322,6 @@ def build_qor_metrics_payload(
             if target_record is not None:
                 records.append(target_record)
     records.extend(phase_records(step))
-    records.sort(key=lambda record: record["id"])
     details = []
     invalid_detail_ids = []
     for detail in [*_qor_detail_records(step, step_metrics), *phase_details(step)]:
@@ -335,11 +329,43 @@ def build_qor_metrics_payload(
             details.append(detail)
         else:
             invalid_detail_ids.append(detail["id"])
+    payload = {
+        "schema_version": 3,
+        "analysis_revision": QOR_ANALYSIS_REVISION,
+        "tool": step.tool,
+        "step": step.name,
+        "design": workspace.design.name,
+        "status": "success",
+        "metrics": records,
+        "details": details,
+        "integrity": {
+            "status": (
+                "pass" if not invalid_metric_source_ids and not invalid_detail_ids else "incomplete"
+            ),
+            "invalid_metric_source_ids": sorted(set(invalid_metric_source_ids)),
+            "invalid_detail_ids": sorted(set(invalid_detail_ids)),
+        },
+    }
+    add_run_facts(step, payload)
+    return payload
+
+
+def add_run_facts(step: WorkspaceStep, payload: dict) -> None:
+    """Complete the tool measurements with run facts and index their feature sources."""
+    records = payload["metrics"]
+    for record in _run_feature_qor_records(step):
+        if _is_feature_source(record.get("source")):
+            records.append(record)
+        else:
+            payload["integrity"]["invalid_metric_source_ids"].append(record["id"])
+            payload["integrity"]["status"] = "incomplete"
+    records.sort(key=lambda record: record["id"])
     timing_constraints = _timing_constraint_context(step)
     sources = []
     seen_sources = set()
-    source_records = [*records, *details]
+    source_records = [*records, *payload["details"]]
     if timing_constraints is not None and _is_feature_source(timing_constraints["source"]):
+        payload["context"] = {"timing_constraints": timing_constraints}
         source_records.append({"source": timing_constraints["source"]})
     for record in source_records:
         source = record.get("source", record.get("feature_source"))
@@ -351,24 +377,4 @@ def build_qor_metrics_payload(
         seen_sources.add(key)
         sources.append({"kind": key[0], "path": key[1]})
 
-    payload = {
-        "schema_version": 3,
-        "analysis_revision": QOR_ANALYSIS_REVISION,
-        "tool": step.tool,
-        "step": step.name,
-        "design": workspace.design.name,
-        "status": "success",
-        "metrics": records,
-        "details": details,
-        "sources": sources,
-        "integrity": {
-            "status": (
-                "pass" if not invalid_metric_source_ids and not invalid_detail_ids else "incomplete"
-            ),
-            "invalid_metric_source_ids": sorted(set(invalid_metric_source_ids)),
-            "invalid_detail_ids": sorted(set(invalid_detail_ids)),
-        },
-    }
-    if timing_constraints is not None and _is_feature_source(timing_constraints["source"]):
-        payload["context"] = {"timing_constraints": timing_constraints}
-    return payload
+    payload["sources"] = sources
