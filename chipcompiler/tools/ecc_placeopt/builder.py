@@ -499,10 +499,7 @@ def _collect_late_libs(workspace: Workspace, sizer_cfg: Mapping[str, Any]) -> li
         return _dedup_paths([Path(path) for path in (workspace.pdk.libs or []) if path])
 
     libs = _group_lib_paths(selected_group, selected_corner)
-    covered_paths = [
-        *_all_sta_corner_paths(workspace, "TYP"),
-        *_all_sta_corner_paths(workspace, selected_corner),
-    ]
+    covered_paths = _all_sta_liberty_paths(workspace)
     extras = _extra_pdk_override_libs(workspace, covered_paths) if covered_paths else []
     if not extras:
         return _dedup_paths(libs)
@@ -534,14 +531,15 @@ def _collect_late_libs(workspace: Workspace, sizer_cfg: Mapping[str, Any]) -> li
     return _dedup_paths([*libs, *resolved_extras])
 
 
-def _all_sta_corner_paths(workspace: Workspace, corner: str) -> list[Path]:
+def _all_sta_liberty_paths(workspace: Workspace) -> list[Path]:
     sta_config = _read_json_optional(workspace.config.get(StepEnum.STA.value))
     groups = sta_config.get("liberty", [])
     if not isinstance(groups, list):
         return []
     paths: list[Path] = []
     for group in groups:
-        if isinstance(group, Mapping) and group.get("corner") == corner:
+        if isinstance(group, Mapping):
+            corner = str(group.get("corner", ""))
             paths.extend(_group_lib_paths(group, corner))
     return paths
 
@@ -562,9 +560,9 @@ def _collect_early_libs(workspace: Workspace, sizer_cfg: Mapping[str, Any]) -> l
         libs = hold_libraries(workspace.pdk, selected)
     else:
         libs = _group_lib_paths(selected, "MIN")
-    typ_paths = _all_sta_corner_paths(workspace, "TYP")
-    if typ_paths:
-        for extra in _extra_pdk_override_libs(workspace, typ_paths):
+    all_sta_paths = _all_sta_liberty_paths(workspace)
+    if all_sta_paths:
+        for extra in _extra_pdk_override_libs(workspace, all_sta_paths):
             # Dual-supply IO libs are already resolved by hold_libraries(); pass
             # through remaining macro/PLL override libs so OpenSTA has models.
             if not _IO.fullmatch(extra.name):

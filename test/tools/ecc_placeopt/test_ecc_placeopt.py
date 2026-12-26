@@ -1081,6 +1081,22 @@ def test_late_libs_prefer_max_corner_for_ics55_v2_and_match_ss_io(tmp_path):
     assert str(sram_ff) in early_libs
     assert str(io_ff) in early_libs
     assert str(pll_lib) in early_libs
+    assert str(std_ss) not in early_libs
+    assert str(std_tt) not in early_libs
+
+    # Default ICS55 v2 workspaces (without pdk.overrides.libs) have SS libs in
+    # workspace.pdk.libs; those MAX-corner libs must NEVER leak into --min-lib.
+    ws.pdk.libs = [std_ss, pll_lib]
+    argv_default_ss = build_placeopt_argv(ws, step)
+    late_default_ss = [
+        argv_default_ss[i + 1] for i, tok in enumerate(argv_default_ss) if tok == "--lib"
+    ]
+    early_default_ss = [
+        argv_default_ss[i + 1] for i, tok in enumerate(argv_default_ss) if tok == "--min-lib"
+    ]
+    assert late_default_ss == [str(std_ss), str(sram_ss), str(pll_lib)]
+    assert early_default_ss == [str(std_ff), str(sram_ff), str(pll_lib)]
+    assert str(std_ss) not in early_default_ss
 
     # Single-corner PDK without MAX group cleanly falls back to TYP.
     Path(ws.config[StepEnum.STA.value]).write_text(

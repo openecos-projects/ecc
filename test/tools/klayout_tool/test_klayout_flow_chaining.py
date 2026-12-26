@@ -133,12 +133,12 @@ def test_rtl2gds_flow_target_stays_harden_and_stages_group_post_harden_checkers(
     from chipcompiler.rtl2gds import resolve_skip_steps
 
     default_plan = plan_flow(preset_chain("rtl2gds"), skip_steps=resolve_skip_steps(None))
-    assert len(default_plan.enabled_steps) == 21
+    assert len(default_plan.enabled_steps) == 17
     assert default_plan.errors == ()
 
     chain = preset_chain("rtl2gds", klayout_signoff=True)
     assert flow_target(chain) == StepEnum.HARDEN.value
-    full_plan = plan_flow(chain, skip_steps=(SkippableStepEnum.DIFF_OPT.value,))
+    full_plan = plan_flow(chain, skip_steps=())
     stages = {
         step.name: stage
         for step, stage in zip(full_plan.steps, plan_stages(full_plan.steps), strict=True)
@@ -362,18 +362,18 @@ def test_every_creation_path_follows_klayout_signoff(klayout_signoff):
     ranged = [
         str(step)
         for step, _tool, _state in build_flow_range(
-            "synthesis", last, skip=("diff_opt",), klayout_signoff=klayout_signoff
+            "synthesis", last, skip=(), klayout_signoff=klayout_signoff
         )
     ]
 
     assert flow_range_for_preset("rtl2gds", klayout_signoff=klayout_signoff) == ("synthesis", last)
     assert ledger[-1] == planned[-1] == ranged[-1] == last
-    assert ledger == ranged == [name for name in planned if name != "diff_opt"]
+    assert ledger == ranged == planned
 
     # A rerun (`ecc run --from`) reconciles against the same chain.
     from chipcompiler.engine.reconcile import _target_entries
 
-    reconciled = [name for name, _tool in _target_entries({**config, "skip_steps": ["diff_opt"]})]
+    reconciled = [name for name, _tool in _target_entries({**config, "skip_steps": []})]
     assert reconciled == ledger
 
 
