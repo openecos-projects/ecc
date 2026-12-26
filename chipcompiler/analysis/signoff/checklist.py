@@ -4,7 +4,7 @@ from collections.abc import Callable, Mapping
 from copy import deepcopy
 from typing import Any
 
-from chipcompiler.analysis.signoff.gates import checklist_item, quality_gate_items_from_summary
+from chipcompiler.analysis.signoff.gates import checklist_item
 from chipcompiler.data.checklist import CHECKLIST_FILENAME
 from chipcompiler.data.signoff.models import REQUIRED_PHYSICAL_SIGNOFF_STEPS, SignoffLineageContext
 from chipcompiler.data.types import SkippableStepEnum, StateEnum
@@ -42,7 +42,7 @@ def _scope_summary(lineage: SignoffLineageContext) -> str:
     return "Signoff package scope: full_rtl2gds."
 
 
-def _tag_inherited_item(item: Mapping[str, Any], workspace_id: str) -> dict[str, Any]:
+def tag_inherited_item(item: Mapping[str, Any], workspace_id: str) -> dict[str, Any]:
     copied = dict(item)
     source = copied.get("source")
     tagged_source = dict(source) if isinstance(source, Mapping) else {}
@@ -56,21 +56,17 @@ def lineage_checklist_items(
     workspace: Any,
     lineage: SignoffLineageContext,
     *,
-    qor_step_gate_ids: Mapping[str, tuple[str, ...]],
-    qor_summary_filename: str,
     lec_items: Callable[[Workspace, SignoffLineageContext], list[dict]],
-) -> tuple[list[dict[str, Any]], set[str]]:
+) -> list[dict[str, Any]]:
     """Build checklist items from verified lineage steps, scope, and integrity checks."""
     items: list[dict[str, Any]] = []
-    resolved_names: set[str] = set()
     if lineage.lec_ownership_unresolved:
         items.extend(lec_items(workspace, lineage))
 
     for step_name, resolved in sorted(lineage.resolved_steps.items()):
-        resolved_names.add(step_name)
         if step_name == SkippableStepEnum.POST_ROUTE_LEC.value:
             results = lec_items(workspace, lineage)
-            items.extend(_tag_inherited_item(entry, resolved.workspace_id) for entry in results)
+            items.extend(tag_inherited_item(entry, resolved.workspace_id) for entry in results)
         else:
             step_checklist = json_read(resolved.step_dir / CHECKLIST_FILENAME)
             if (
@@ -80,19 +76,7 @@ def lineage_checklist_items(
             ):
                 for entry in step_checklist["checklist"]:
                     if isinstance(entry, Mapping):
-                        items.append(_tag_inherited_item(deepcopy(entry), resolved.workspace_id))
-            elif step_name in qor_step_gate_ids:
-                ancestor_proxy = Workspace(directory=resolved.workspace_dir)
-                backfilled = quality_gate_items_from_summary(
-                    ancestor_proxy,
-                    step_name,
-                    resolved.step_dir,
-                    resolved.step_dir / "analysis" / qor_summary_filename,
-                    gate_ids=qor_step_gate_ids[step_name],
-                )
-                items.extend(
-                    _tag_inherited_item(entry, resolved.workspace_id) for entry in backfilled
-                )
+                        items.append(tag_inherited_item(deepcopy(entry), resolved.workspace_id))
 
         if (
             step_name in REQUIRED_PHYSICAL_SIGNOFF_STEPS
@@ -159,4 +143,4 @@ def lineage_checklist_items(
             )
         )
 
-    return items, resolved_names
+    return items

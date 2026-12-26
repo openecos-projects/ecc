@@ -18,7 +18,6 @@ from chipcompiler.data.artifacts.lef import delivery_kind
 from chipcompiler.data.checklist import workspace_checklist_path
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import (
-    POST_HARDEN_GDS_STEPS,
     POST_HARDEN_STEPS,
     SkippableStepEnum,
     StateEnum,
@@ -34,6 +33,7 @@ from chipcompiler.engine.signoff.models import (
     SignoffPackageOptions,
     SignoffPackageResult,
 )
+from chipcompiler.engine.signoff.readiness import check_harden_timing_models, resolve_final_gds
 from chipcompiler.engine.signoff.summary import render_workspace_report as generate_text_report
 from chipcompiler.utility.filelist import (
     FILELIST_SUFFIXES,
@@ -100,11 +100,6 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
 
         flow_steps = self.workspace.flow.steps()
         local_steps = {str(step.get("name", "")) for step in flow_steps if step.get("name")}
-        succeeded_steps = {
-            str(step.get("name", ""))
-            for step in flow_steps
-            if step.get("state") == StateEnum.Success.value
-        }
         directories = self._directories()
 
         def step_source(step_name: str) -> tuple[Path, str | None, bool]:
@@ -212,7 +207,23 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
                     )
                 )
 
-        harden_output = self._directories().path(StepEnum.HARDEN.value) / "output"
+        harden = directories.path(StepEnum.HARDEN.value)
+        harden_output = harden / "output"
+        if StepEnum.HARDEN.value in local_steps:
+            timing = check_harden_timing_models(
+                harden, config_dir / "sta_ecc.json", design=design, top_module=top_module
+            )
+            if timing == "timing_models_incomplete":
+                files.issues.append(
+                    SignoffPackageIssue(
+                        kind="resource",
+                        required=True,
+                        label="Harden timing models",
+                        reason=timing,
+                        location=f"{harden.name}/output/timing_models",
+                        destination="harden/timing_models",
+                    )
+                )
         files.add_file(
             role="harden.gds",
             source=harden_output / f"{design}_harden.gds",
@@ -395,25 +406,19 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
                     )
                 )
 
-        # The tapeout GDS: the last post-harden GDS step that ran, here or in
-        # an ancestor workspace, else filler's.
-        gds_source_step = next(
-            (
-                name
-                for name in reversed(POST_HARDEN_GDS_STEPS)
-                if name in lineage.resolved_steps or name in succeeded_steps
-            ),
-            StepEnum.FILLER.value,
-        )
+        gds = resolve_final_gds(directories, flow_steps, design, lineage)
         files.collect_design(
             design,
-            gds_source_step,
+            gds,
             step_source,
             proven_gate=lec.gate_verilog if lec.required and lec.status == "proven" else None,
         )
         sta_succeeded = required_steps[StepEnum.STA.value] == StateEnum.Success.value
+        sta_dir, _, _ = step_source(StepEnum.STA.value)
         sta_matrix = (
-            self._sta_matrix(self._read_json(config_dir / "sta_ecc.json")) if sta_succeeded else []
+            self._sta_matrix(self._read_json(sta_dir.parent / "config/sta_ecc.json"))
+            if sta_succeeded
+            else []
         )
         files.collect_timing(top_module, sta_matrix, step_source)
 
@@ -457,12 +462,10 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             persist=options.materialize,
             lineage=lineage,
         )
-        files.add_file(
-            "status.checklist",
-            checklist_path,
-            "final/reports/checklist.json",
-            required=True,
-        )
+        if options.materialize:
+            files.add_file(
+                "status.checklist", checklist_path, "final/reports/checklist.json", required=True
+            )
         checklist_counts = checklist_data.get("summary", {})
         checklist_items = checklist_data.get("checklist", [])
         blocked_items = [
@@ -549,7 +552,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             "pdk": pdk_name,
             "provenance": provenance_summary,
             "delivery_kind": kind,
-            "gds_source_step": gds_source_step,
+            "gds_source_step": gds.source_step,
             "flow": {
                 "source": "home/flow.json",
                 "all_required_steps_success": flow_success,
@@ -603,6 +606,7 @@ class SignoffPackageCollector(CollectorAnalysisMixin, CollectorDiscoveryMixin):
             missing_optional=missing_optional,
             warnings=warnings,
             issues=files.issues,
+            checklist=checklist_data,
         )
 
     def _step_dirs(self) -> dict[str, str]:

@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 
 from chipcompiler.analysis.qor.gate_catalog import QOR_STEP_GATE_IDS
-from chipcompiler.analysis.signoff.checklist import lineage_checklist_items
+from chipcompiler.analysis.signoff.checklist import lineage_checklist_items, tag_inherited_item
 from chipcompiler.analysis.signoff.gates import (
     checklist_item,
     file_state,
@@ -19,9 +19,11 @@ from chipcompiler.analysis.signoff.gates import (
 from chipcompiler.analysis.signoff.gates import (
     quality_gate_items_from_summary as _quality_gate_items_from_summary,
 )
+from chipcompiler.analysis.signoff.readiness import reconcile_checker_qor
 from chipcompiler.data.artifacts.names import QOR_SUMMARY_FILENAME
 from chipcompiler.data.checklist import CHECKLIST_FILENAME, Checklist
 from chipcompiler.data.flow.definition import rtl2gds_step_names
+from chipcompiler.data.signoff.evidence import resolve_step_dir
 from chipcompiler.data.signoff.models import SignoffLineageContext
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import (
@@ -33,6 +35,7 @@ from chipcompiler.data.types import (
 )
 from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.project.records.lineage import resolve_lineage_records
+from chipcompiler.storage.artifacts.freshness import evaluate_workspace_freshness
 from chipcompiler.tools.ecc.emir_checklist import emir_checklist_items
 from chipcompiler.tools.ecc.gds_merge import (
     reconcile_harden_gds_merge_items,
@@ -295,38 +298,67 @@ def rebuild_home_checklist(
         items.extend(
             _lec_result_items(SkippableStepEnum.POST_ROUTE_LEC.value, lec.status, lec.source)
         )
-    lineage_items, lineage_resolved_steps = lineage_checklist_items(
-        workspace,
-        lineage,
-        qor_step_gate_ids=QOR_STEP_GATE_IDS,
-        qor_summary_filename=QOR_SUMMARY_FILENAME,
-        lec_items=inherited_lec_items,
-    )
-    for step_name, gate_ids in QOR_STEP_GATE_IDS.items():
-        if step_name in POST_HARDEN_STEPS:
-            continue
-        step_directory = directories.path(step_name)
-        if step_directory.name in loaded_step_checklists or step_name in lineage_resolved_steps:
-            continue
-        items.extend(
-            _quality_gate_items_from_summary(
-                workspace,
-                step_name,
-                step_directory,
-                step_directory / "analysis" / QOR_SUMMARY_FILENAME,
-                gate_ids=gate_ids,
-            )
-        )
     emir = StepEnum.EMIR.value
     if (
         emir in directories.by_step
         and directories.name(emir) not in loaded_step_checklists
-        and emir not in lineage_resolved_steps
+        and emir not in lineage.resolved_steps
     ):
         items.extend(emir_checklist_items(workspace, directories.path(emir)))
     items.extend(_flow_items(workspace, require_lec=lec.required))
     items.extend(_workspace_items(workspace))
-    items.extend(lineage_items)
+    items.extend(lineage_checklist_items(workspace, lineage, lec_items=inherited_lec_items))
+    steps = workspace.flow.steps()
+    freshness = evaluate_workspace_freshness(workspace_dir, steps, lineage=lineage)
+    if freshness.stale_steps:
+        items.append(
+            checklist_item(
+                item_id="freshness.upstream_stale",
+                step="workspace",
+                category="flow",
+                owner="checklist",
+                policy="block",
+                state="failed",
+                title="Stale upstream inputs",
+                summary=f"Stale: {', '.join(freshness.stale_steps)}. {freshness.rerun_cmd}",
+                source={
+                    "kind": "flow",
+                    "path": "home/flow.json",
+                    "step": freshness.earliest_step,
+                    "rerun_cmd": freshness.rerun_cmd,
+                },
+            )
+        )
+
+    # Replace cached quality gates only after both local and inherited snapshots are loaded.
+    live = {"drc", "lvs", "rcx", "sta"}
+    items = [i for i in items if i.get("category") != "quality_gate" or i.get("step") not in live]
+    rows = {row["name"]: row for row in steps}
+    local_steps = set(rows)
+    for name in QOR_STEP_GATE_IDS:
+        directory, owner, _ = resolve_step_dir(
+            workspace_dir, directories, lineage, name, local_steps=local_steps
+        )
+        if name in POST_HARDEN_STEPS or (
+            name not in live and directory.name in loaded_step_checklists
+        ):
+            continue
+        resolved = lineage.resolved_steps.get(name)
+        producer = Workspace(directory=resolved.workspace_dir) if resolved else workspace
+        gates = None
+        if name in {"drc", "lvs", "sta"}:
+            row = resolved.checker_record() if resolved else rows.get(name)
+            gates = reconcile_checker_qor(producer.directory, row) if row else {}
+        refreshed = _quality_gate_items_from_summary(
+            producer,
+            name,
+            directory,
+            directory / "analysis" / QOR_SUMMARY_FILENAME,
+            gates=gates,
+        )
+        if owner:
+            refreshed = [tag_inherited_item(i, owner) for i in refreshed]
+        items.extend(refreshed)
     items.extend(_package_items(resource_issues))
     items = reconcile_harden_gds_merge_items(workspace_dir, items)
 

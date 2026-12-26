@@ -13,6 +13,7 @@ from chipcompiler.data.flow.definition import (
 from chipcompiler.data.flow.document import load_flow_document
 from chipcompiler.data.handshake.codec import HandshakeError, load_response
 from chipcompiler.data.handshake.messages import ResponseStatus
+from chipcompiler.data.signoff.models import SignoffLineageContext
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.workspace.provenance import (
     UPSTREAM_PROVENANCE_FILENAME as UPSTREAM_PROVENANCE_FILENAME,
@@ -340,3 +341,26 @@ def inherited_layout_mismatches(
                 }
             )
     return mismatches
+
+
+def resolve_step_dir(
+    workspace_dir: Path,
+    directories: StepDirectories,
+    lineage: SignoffLineageContext,
+    step_name: str,
+    *,
+    local_steps: set[str],
+) -> tuple[Path, str | None, bool]:
+    """Resolve *(step_dir, source_workspace_id, inherited)* for *step_name*."""
+    if step_name in local_steps:
+        inherited_entry = lineage.inherited_steps.get(step_name)
+        if isinstance(inherited_entry, Mapping):
+            origin_ws = (
+                str(inherited_entry.get("source_workspace_id") or "") or lineage.source_workspace_id
+            )
+            return directories.path(step_name), origin_ws, True
+        return directories.path(step_name), None, False
+    resolved = lineage.resolved_steps.get(step_name)
+    if resolved is not None:
+        return resolved.step_dir, resolved.workspace_id, True
+    return directories.path(step_name), None, False

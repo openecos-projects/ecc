@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from chipcompiler.data.step import STEP_TOOLS
 from chipcompiler.data.types import StepEnum
 
 REQUIRED_PHYSICAL_SIGNOFF_STEPS = (
@@ -26,6 +27,25 @@ class ResolvedLineageStep:
     step_dir: Path
     state: str
     inherited: bool = True
+
+    def checker_record(self) -> dict[str, str]:
+        """A retained copy may have no row in the local bounded ledger."""
+        return {
+            "name": self.step_name,
+            "state": self.state,
+            "tool": STEP_TOOLS[self.step_name],
+            "directory": self.step_dir.name,
+        }
+
+
+@dataclass(frozen=True)
+class WorkspaceFreshness:
+    stale_steps: tuple[str, ...]
+    earliest_step: str | None
+
+    @property
+    def rerun_cmd(self) -> str | None:
+        return f"ecc run --from {self.earliest_step}" if self.earliest_step else None
 
 
 @dataclass(frozen=True)

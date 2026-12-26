@@ -352,11 +352,11 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
     if not gds_path.is_file():
         return True
     if harden:
+        from chipcompiler.analysis.diagnostics.origin import tool_error
         from chipcompiler.data.workspace.floorplan_pdn import (
             read_native_bondpad_settings,
             workspace_floorplan_config_path,
         )
-        from chipcompiler.analysis.diagnostics.origin import tool_error
 
         missing = [str(path) for path in workspace.pdk.gds if not Path(path).is_file()]
         native_enabled, _ = read_native_bondpad_settings(

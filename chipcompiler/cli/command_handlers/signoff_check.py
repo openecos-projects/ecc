@@ -13,9 +13,9 @@ from chipcompiler.cli.inspection.discovery import (
     workspace_display,
 )
 from chipcompiler.data.checklist import CheckState
-from chipcompiler.data.types import StepEnum
 from chipcompiler.data.flow.policy import FlowInputStepError
 from chipcompiler.data.step import StepDirectories, recorded_step_directory
+from chipcompiler.data.types import StepEnum
 from chipcompiler.engine.signoff.lec_evidence import PostRouteLecVerdict, evaluate_post_route_lec
 from chipcompiler.engine.signoff.lineage import SignoffLineageContext, resolve_signoff_lineage
 from chipcompiler.engine.signoff.models import CLOSURE_GATES

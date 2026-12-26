@@ -28,7 +28,6 @@ from chipcompiler.tools.ecc.metrics import (
     build_step_metrics,
     save_cts_timing_feature_facts,
     save_rcx_spef_feature_facts,
-    save_step_feature_facts,
 )
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.power_multicorner import (

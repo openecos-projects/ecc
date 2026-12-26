@@ -15,7 +15,7 @@ from chipcompiler.data.artifacts.names import (
 )
 from chipcompiler.data.artifacts.power import power_report_source_path
 from chipcompiler.data.types import StepEnum
-from chipcompiler.engine.signoff.models import SignoffPackageIssue
+from chipcompiler.engine.signoff.models import FinalGdsResult, SignoffPackageIssue
 from chipcompiler.tools.ecc.sta_artifacts import read_sta_published_corners
 from chipcompiler.utility import file_digest
 
@@ -220,15 +220,38 @@ class PackageFiles:
     def collect_design(
         self,
         design: str,
-        gds_source_step: str,
+        gds: FinalGdsResult,
         step_source: StepSource,
         *,
         proven_gate: Path | None = None,
     ) -> None:
-        from chipcompiler.storage.generation.store import pin_step_generation
+        from chipcompiler.storage.generation.store import PinnedStepSnapshot, pin_step_generation
 
         filler_dir, filler_ws_id, filler_inherited = step_source(StepEnum.FILLER.value)
-        gds_dir, gds_ws_id, gds_inherited = step_source(gds_source_step)
+        gds_dir, _, _ = step_source(gds.source_step)
+        destination = f"final/design/{design}.gds"
+        if gds.status != "pass":
+            self.issues.append(
+                SignoffPackageIssue(
+                    kind="resource",
+                    required=True,
+                    label="final.design.gds",
+                    reason=gds.reason,
+                    location=self.review_source_path(gds.path, destination),
+                    destination=destination,
+                )
+            )
+
+        def add_gds(snapshot: PinnedStepSnapshot) -> None:
+            self.add_file(
+                role="final.design.gds",
+                source=snapshot.resolve(gds.path.relative_to(gds_dir).as_posix(), required=True),
+                destination=destination,
+                required=True,
+                source_workspace_id=gds.workspace_id,
+                inherited=gds.inherited,
+            )
+
         # R6-06: Pin ONE verified Generation snapshot for the filler step across ALL filler copies
         # (verilog, def, optional image, and gds when filler owns tapeout GDS) so Head changes
         # mid-collection can NEVER combine artifacts across two generations!
@@ -269,17 +292,8 @@ class PackageFiles:
                 source_workspace_id=filler_ws_id,
                 inherited=filler_inherited,
             )
-            if gds_source_step == StepEnum.FILLER.value:
-                self.add_file(
-                    role="final.design.gds",
-                    source=filler_snap.resolve(
-                        f"output/{design}_{gds_source_step}.gds", required=True
-                    ),
-                    destination=f"final/design/{design}.gds",
-                    required=True,
-                    source_workspace_id=gds_ws_id,
-                    inherited=gds_inherited,
-                )
+            if gds.status == "pass" and gds.source_step == StepEnum.FILLER.value:
+                add_gds(filler_snap)
             self.add_file(
                 role="final.design.image",
                 source=filler_snap.resolve(f"output/{design}_filler.png", required=False),
@@ -287,18 +301,9 @@ class PackageFiles:
                 source_workspace_id=filler_ws_id,
                 inherited=filler_inherited,
             )
-        if gds_source_step != StepEnum.FILLER.value:
-            with pin_step_generation(gds_dir, gds_source_step) as gds_snap:
-                self.add_file(
-                    role="final.design.gds",
-                    source=gds_snap.resolve(
-                        f"output/{design}_{gds_source_step}.gds", required=True
-                    ),
-                    destination=f"final/design/{design}.gds",
-                    required=True,
-                    source_workspace_id=gds_ws_id,
-                    inherited=gds_inherited,
-                )
+        if gds.status == "pass" and gds.source_step != StepEnum.FILLER.value:
+            with pin_step_generation(gds_dir, gds.source_step) as gds_snap:
+                add_gds(gds_snap)
 
     def collect_timing(
         self, top_module: str, sta_matrix: list[dict], step_source: StepSource

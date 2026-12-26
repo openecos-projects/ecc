@@ -493,7 +493,6 @@ class TestRunPreflight:
     def test_workspace_run_preflights_selected_steps(
         self, tmp_path, monkeypatch, create_cli_project, create_flow_json, minimal_ics55_pdk_factory
     ):
-        import json
         from types import SimpleNamespace
 
         from chipcompiler.data.workspace.layout import OutputPaths, StepInput

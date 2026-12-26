@@ -6,8 +6,8 @@ from pathlib import Path
 from chipcompiler.engine.flow.runner import EngineFlow
 from chipcompiler.engine.signoff.assessment import build_signoff_assessment
 from chipcompiler.engine.signoff.collector import SignoffPackageCollector
-from chipcompiler.project.import_journal import read_without_recovery
 from chipcompiler.engine.signoff.models import SignoffPackageOptions
+from chipcompiler.project.records.journal import read_without_recovery
 
 
 class SignoffExportError(RuntimeError):

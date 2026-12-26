@@ -2,11 +2,10 @@
 import os
 from pathlib import Path
 
-from chipcompiler.tools.ecc.measurements.artifacts import save_step_feature_facts
-
 from chipcompiler.analysis.qor.sta import sta_artifact_directory
 from chipcompiler.data.types import StateEnum, StepEnum
 from chipcompiler.tools.ecc.lifecycle import finalize_save_stage
+from chipcompiler.tools.ecc.measurements.artifacts import save_step_feature_facts
 from chipcompiler.tools.ecc.sta_artifacts import (
     record_sta_published_corners,
     sta_signoff_item_corners,

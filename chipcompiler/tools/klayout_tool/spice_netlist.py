@@ -11,11 +11,11 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from chipcompiler.data.workspace.floorplan_pdn import resolve_io_cell_definition_path
-from chipcompiler.tools.klayout_tool.bondpads import SCHEME_CELLS
 from chipcompiler.data.types import StepEnum
+from chipcompiler.data.workspace.floorplan_pdn import resolve_io_cell_definition_path
 from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.data.workspace.paths import workspace_config_key_path
+from chipcompiler.tools.klayout_tool.bondpads import SCHEME_CELLS
 from chipcompiler.tools.klayout_tool.def_text import (
     extract_def_section,
     read_def_text,

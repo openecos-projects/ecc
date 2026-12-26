@@ -25,6 +25,7 @@ from chipcompiler.data import (
 from chipcompiler.data.types import AnalysisData
 from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
+from chipcompiler.engine.flow.runner import EngineFlow
 from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.tools.ecc import spef_io
 from chipcompiler.tools.ecc.checklist import EccRcxChecklist

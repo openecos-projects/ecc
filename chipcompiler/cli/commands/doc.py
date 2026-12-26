@@ -1,7 +1,7 @@
 """Render the bundled CLI guide documents in the terminal."""
 
 import sys
-from enum import Enum
+from enum import StrEnum
 from typing import Annotated
 
 import typer
@@ -10,14 +10,14 @@ from chipcompiler.cli.core import docs
 from chipcompiler.cli.rendering.pretty import supports_color
 
 
-class DocTopic(str, Enum):
+class DocTopic(StrEnum):
     config = "config"
     ug = "ug"
     tutorial = "tutorial"
     tuning = "tuning"
 
 
-class DocLanguage(str, Enum):
+class DocLanguage(StrEnum):
     en = "en"
     cn = "cn"
 

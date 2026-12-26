@@ -21,7 +21,13 @@ from chipcompiler.data.signoff.models import (
     SignoffLineageContext,
 )
 from chipcompiler.data.step import StepDirectories, is_step_directory_name
-from chipcompiler.data.types import SkippableStepEnum, StateEnum, StepEnum
+from chipcompiler.data.types import (
+    POST_HARDEN_GDS_STEPS,
+    POST_HARDEN_STEPS,
+    SkippableStepEnum,
+    StateEnum,
+    StepEnum,
+)
 from chipcompiler.data.workspace.provenance import bounded_origin
 from chipcompiler.project.records.manifest import ManifestWorkspace, ProjectManifest, load_manifest
 from chipcompiler.utility.path import path_is_within
@@ -234,15 +240,24 @@ def _retained_step_dir(workspace_dir: Path, record: Mapping[str, Any]) -> Path |
 
 
 def _resolvable_state(name: str, state: str) -> bool:
-    # Unfinished LEC is a blocking declaration, not an absent proof obligation.
-    return state == StateEnum.Success.value or (name == _LEC and state != StateEnum.Skipped.value)
+    # An unfinished proof or GDS producer is a declaration, not an absent step.
+    return state == StateEnum.Success.value or (
+        name in (_LEC, *POST_HARDEN_GDS_STEPS) and state != StateEnum.Skipped.value
+    )
 
 
 def _signoff_sources(
     workspace_dir: Path, step_set: set[str], inherited: Mapping[str, Any]
 ) -> Iterator[tuple[str, str, Path | None]]:
     """Yield missing ledger steps, their declared producer and any retained local copy."""
-    for name in _RESOLVABLE_SIGNOFF_STEPS:
+    # A child restarting before Harden must not inherit a parent's later finishing run.
+    finishing = [
+        name
+        for name in POST_HARDEN_GDS_STEPS
+        if name in inherited
+        or step_set.intersection(POST_HARDEN_STEPS[POST_HARDEN_STEPS.index(name) + 1 :])
+    ]
+    for name in (*_RESOLVABLE_SIGNOFF_STEPS, *finishing):
         if name in step_set:
             continue
         entry = inherited.get(name)

@@ -17,7 +17,6 @@ from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.storage.generation.store import PinnedStepSnapshot, pin_step_generation
 from chipcompiler.utility import JsonReadError, json_read_strict
-from chipcompiler.utility.path import resolve_relative_child
 
 #: (gate_id, title, report_payload_key, artifact_kind) per post-harden checker step.
 POST_HARDEN_CHECKER_SPECS: Final[dict[str, tuple[str, str, str, str]]] = {

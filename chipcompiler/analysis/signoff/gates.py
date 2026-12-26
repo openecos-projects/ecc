@@ -126,37 +126,22 @@ def quality_gate_items_from_summary(
     step_directory: Path,
     summary_path: Path,
     gate_ids=None,
+    *,
+    gates: dict[str, dict] | None = None,
 ) -> list[dict]:
     expected_gate_ids = _expected_quality_gate_ids(workspace, step_name, gate_ids)
     if not expected_gate_ids:
         return []
     step_directory_text = path_text(workspace, step_directory)
-    summary = json_read(summary_path)
-    gates = {
-        gate.get("id"): gate for gate in summary_gates(summary) if isinstance(gate.get("id"), str)
-    }
+    if gates is None:
+        gates = {
+            g["id"]: g
+            for g in summary_gates(json_read(summary_path))
+            if isinstance(g.get("id"), str)
+        }
     result = []
     for gate_id in expected_gate_ids:
-        gate = gates.get(gate_id)
-        if gate is None:
-            result.append(
-                checklist_item(
-                    item_id=f"quality.{gate_id.removeprefix('qor.')}",
-                    step=step_name,
-                    category="quality_gate",
-                    owner="qor",
-                    policy=step_gate_policy(gate_id, "unavailable"),
-                    state="unavailable",
-                    title=gate_id,
-                    summary="Current QoR gate is unavailable; rerun analysis for this step.",
-                    source={
-                        "kind": "qor_gate",
-                        "path": path_text(workspace, summary_path),
-                        "gate_id": gate_id,
-                    },
-                )
-            )
-            continue
+        gate = gates.get(gate_id, {})
         state = gate.get("state")
         state = state if state in {"pass", "failed", "unavailable"} else "unavailable"
         result.append(
@@ -171,7 +156,7 @@ def quality_gate_items_from_summary(
                 summary=_gate_summary(gate),
                 source={
                     "kind": "qor_gate",
-                    "path": path_text(workspace, summary_path),
+                    "path": path_text(workspace, gate.get("source", summary_path)),
                     "gate_id": gate_id,
                 },
                 evidence=_prefixed_evidence(

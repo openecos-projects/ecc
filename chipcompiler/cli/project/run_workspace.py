@@ -77,8 +77,8 @@ def stale_resume_error(
         return None
 
     from chipcompiler.cli.core.records import error_record
-    from chipcompiler.data import is_finished_step_state
     from chipcompiler.data.flow.document import load_flow_document
+    from chipcompiler.data.types import is_finished_step_state
     from chipcompiler.engine.rerun import _through_name_index
     from chipcompiler.engine.signoff.readiness import evaluate_workspace_freshness
 

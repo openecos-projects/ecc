@@ -264,6 +264,12 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
             ("lef", lef_title, output.lef),
             ("lib", "Harden LIB", output.lib),
         )
+        models = Path(output.dir or step_directory(step) / "output") / "timing_models"
+        if models.is_dir():
+            artifacts = (
+                *artifacts,
+                ("timing_models", "Harden timing models", models / "manifest.json"),
+            )
         items = _artifact_items(workspace, step, artifacts)
         missing = []
         if kind == "chip_top_padring":
