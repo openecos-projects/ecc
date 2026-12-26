@@ -129,7 +129,9 @@ def _check_number(fields: dict[str, str], key: str) -> None:
 
 
 def side_files(fields: dict[str, str]) -> set[str]:
-    return (GEOMETRY_FILES & fields.keys()) | {key for key in fields if key.startswith("display.")}
+    return set(GEOMETRY_FILES & fields.keys()) | {
+        key for key in fields if key.startswith("display.")
+    }
 
 
 def validate_manifest(manifest: Path, *, require_drc: bool = False) -> dict[str, str]:
@@ -207,7 +209,10 @@ def read_headless(manifest: Path, *, step: str | None = None) -> dict | None:
         or (step is not None and data["step"] != step)
     ):
         raise ValueError("Invalid headless geometry marker")
-    sidecars = sidecars_path(output, data.get("attempt_id"))
+    attempt_id = data.get("attempt_id")
+    if not isinstance(attempt_id, str):
+        raise ValueError("Invalid headless geometry attempt_id")
+    sidecars = sidecars_path(output, attempt_id)
     if data.get("sidecars_dir") != sidecars.relative_to(output).as_posix() or not sidecars.is_dir():
         raise ValueError("Invalid headless geometry sidecars_dir")
     if data["step"] == StepEnum.DRC and not (sidecars / "geometry.drc.gdisplay").is_file():
@@ -217,7 +222,10 @@ def read_headless(manifest: Path, *, step: str | None = None) -> dict | None:
         request = load_request(directory)
         if request.step != data["step"] or request.attempt_id != data["attempt_id"]:
             raise ValueError("Headless geometry request has been superseded")
-    declared_def(output, data.get("def"))
+    def_relative = data.get("def")
+    if not isinstance(def_relative, str):
+        raise ValueError("Invalid headless geometry def")
+    declared_def(output, def_relative)
     return data
 
 

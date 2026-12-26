@@ -471,6 +471,7 @@ class TestRunStepReturnContract:
         monkeypatch.setattr(tools, "build_step_metrics", lambda **_: StepMetrics(data={}))
         assert flow.run_step(step) == StateEnum.Success
         assert json.loads(workspace.flow.path.read_text())["steps"][0]["state"] == "Success"
+        assert output.geometry_manifest is not None
         assert not output.geometry_manifest.exists()
 
     def test_sizer_bool_return_keeps_success_contract(self, monkeypatch, tmp_path):

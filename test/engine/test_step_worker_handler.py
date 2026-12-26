@@ -410,6 +410,8 @@ def test_worker_accepts_current_headless_attempt(monkeypatch, tmp_path):
     monkeypatch.setattr(flow, "init_db_engine_for_step", lambda step: True)
 
     def run_tool(**kwargs):
+        assert step.output.def_ is not None
+        assert step.output.verilog is not None
         step.output.def_.write_text("design")
         step.output.verilog.write_text("netlist")
         step.output.image = None
@@ -417,7 +419,10 @@ def test_worker_accepts_current_headless_attempt(monkeypatch, tmp_path):
 
     code, result = _run_main(monkeypatch, tmp_path, step, flow, run_tool, layout_image=False)
     assert code == 0 and result["ok"]
+    assert step.directory is not None
+    assert step.output.geometry_manifest is not None
     response = load_response(step.directory)
+    assert response is not None
     assert (response.status, response.attempt_id) == ("success", "test-attempt")
     assert not step.output.geometry_manifest.exists()
 

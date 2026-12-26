@@ -70,12 +70,20 @@ def _step(root, name, monkeypatch):
 
 def test_drc_display_survives_cleanup_and_publishes_once(tmp_path, native, monkeypatch):
     workspace, step = _step(tmp_path, "drc", monkeypatch)
+    assert step.directory is not None
+    assert step.output.dir is not None
+    assert step.output.geometry is not None
+    assert step.output.geometry_manifest is not None
+    step_dir = step.directory
+    output_dir = step.output.dir
+    geometry = step.output.geometry
+    manifest = step.output.geometry_manifest
     write_request(
         StepRequest(
             workspace_directory=tmp_path,
             step=step.name,
             tool=step.tool,
-            step_directory=step.directory.name,
+            step_directory=step_dir.name,
             attempt_id="current",
             inputs=StepInputs(),
             design_source=None,
@@ -86,17 +94,15 @@ def test_drc_display_survives_cleanup_and_publishes_once(tmp_path, native, monke
     )
     started = geometry_display.begin(step)
     assert _save_geometry_snapshot(workspace, step, native)
-    original = step.directory / "data/sta.gdisplay"
+    original = step_dir / "data/sta.gdisplay"
     info = asset(original, kind="sta")
     assert geometry_display.publish(step, started)
-    shutil.rmtree(step.directory / "data")
-    sidecars = step.output.dir / "geometry_sidecars/current"
+    shutil.rmtree(step_dir / "data")
+    sidecars = output_dir / "geometry_sidecars/current"
     assert geometry_display.metadata(sidecars / "display/0000.gdisplay") == info
-    geometry = step.output.geometry
     for name in ("replay", "power"):
         (geometry / name).mkdir()
         (geometry / name / "keep").touch()
-    manifest = step.output.geometry_manifest
     published = []
     replace = Path.replace
 
@@ -155,6 +161,7 @@ def test_clock_request_and_new_attempt_invalidate_cache(tmp_path, native, monkey
     assert (kwargs["clock_tree_stage"], kwargs["clock_tree_graph"]) == ("cts", graph)
     assert materialize_step_geometry(tmp_path, "cts")["cache_hit"]
     manifest = step.output.geometry_manifest
+    assert manifest is not None
     before = manifest.read_bytes()
     assert _save_geometry_snapshot(workspace, step, native)
     manifest.write_bytes(before)
@@ -167,6 +174,7 @@ def test_clock_request_and_new_attempt_invalidate_cache(tmp_path, native, monkey
 )
 def test_failed_forced_export_preserves_old_epoch(tmp_path, native, monkeypatch, failure):
     _, step = _step(tmp_path, "routing", monkeypatch)
+    assert step.output.geometry is not None
     manifest = write_manifest(step.output.geometry, 2, epoch=19)
     previous = manifest.read_bytes()
     if failure == "manifest":
@@ -184,6 +192,8 @@ def test_failed_forced_export_preserves_old_epoch(tmp_path, native, monkeypatch,
 
 def test_materialization_cache_matches_requested_schema(tmp_path, native, monkeypatch):
     _, step = _step(tmp_path, "routing", monkeypatch)
+    assert step.output.geometry is not None
+    assert step.output.geometry_manifest is not None
     write_manifest(step.output.geometry, 1, epoch=19)
     assert materialize_step_geometry(tmp_path, "routing", schema_version=1)["cache_hit"]
     result = materialize_step_geometry(tmp_path, "routing")
@@ -194,6 +204,7 @@ def test_materialization_cache_matches_requested_schema(tmp_path, native, monkey
 
 def test_manifest_rename_failure_leaves_only_previous_epoch(tmp_path, native, monkeypatch):
     _, step = _step(tmp_path, "routing", monkeypatch)
+    assert step.output.geometry is not None
     manifest = write_manifest(step.output.geometry, 2, epoch=19)
     before = manifest.read_bytes()
     replace = Path.replace
@@ -215,6 +226,7 @@ def test_manifest_rename_failure_leaves_only_previous_epoch(tmp_path, native, mo
 
 def test_bad_marker_never_falls_back_to_another_def(tmp_path, native, monkeypatch):
     workspace, step = _step(tmp_path, "routing", monkeypatch)
+    assert step.output.geometry is not None
     assert _save_geometry_snapshot(workspace, step, native)
     marker = step.output.geometry / "headless.json"
     data = json.loads(marker.read_text())
@@ -247,6 +259,7 @@ def test_lock_serializes_callers_and_rereads_ledger(tmp_path, monkeypatch, nativ
         calls = [pool.submit(run) for _ in range(2)]
         assert sorted(call.result(timeout=5)["cache_hit"] for call in calls) == [False, True]
     native.read_def.assert_called_once_with(str(step.output.def_))
+    assert step.output.def_ is not None
     step.output.def_.unlink()
     with pytest.raises(ValueError, match="DEF"):
         materialize_step_geometry(tmp_path, step.name, force=True)
