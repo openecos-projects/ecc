@@ -37,6 +37,12 @@ TOOLS: dict[ToolName, ToolSpec] = {
         skip_dependency_check=True,
         closes_db_after_step=True,
     ),
+    ToolName.PLACEOPT: ToolSpec(
+        "ecc_placeopt",
+        deferred=True,
+        skip_dependency_check=True,
+        closes_db_after_step=True,
+    ),
     # The runner records an Invalid result and feature when the executable is missing.
     ToolName.KEPLER_FORMAL: ToolSpec("kepler_formal", skip_dependency_check=True),
     ToolName.KLAYOUT: ToolSpec(

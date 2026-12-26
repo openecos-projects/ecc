@@ -595,7 +595,7 @@ class TestDirectoryOnlyStepConfig:
                 {"name": "synthesis", "tool": "yosys", "state": "Success", "runtime": "0:00:05"},
             ],
         )
-        create_step_dir(run_dir, "cts", "ecc", subdirs=["output"])
+        create_step_dir(run_dir, "cts", "placeopt", subdirs=["output"])
         create_cts_workspace_config(run_dir)
 
         rc = cli_main.run(["config", "cts", "--plain", "--project", project_dir])
@@ -623,7 +623,7 @@ class TestDirectoryOnlyStepConfig:
                 {"name": "synthesis", "tool": "yosys", "state": "Success", "runtime": "0:00:05"},
             ],
         )
-        create_step_dir(run_dir, "routing", "ecc", subdirs=["output"])
+        create_step_dir(run_dir, "routing", "placeopt", subdirs=["output"])
         create_ecc_workspace_config(run_dir, "routing_ecc.json")
 
         rc = cli_main.run(["config", "routing", "--plain", "--project", project_dir])

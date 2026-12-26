@@ -54,12 +54,12 @@ def test_second_bounded_fork_preserves_explicit_entry_even_with_one_golden(
     db = json.loads(late.config["db"].read_text())
     db["INPUT"]["verilog_path"] = str(_step(late, "routing").output.verilog)
     late.config["db"].write_text(json.dumps(db))
-    entry = late.directory / "origin/ysyx210340_preplace.v.gz"
+    entry = late.directory / "origin/ysyx210340_post_floorplan.v.gz"
     assert load_workspace(late.directory).design.origin_verilog == entry
 
     _fork(project, "late", "short", "--to", "routing")
     short = load_workspace(project / "short")
-    short_entry = project / "short/origin/ysyx210340_preplace.v.gz"
+    short_entry = project / "short/origin/ysyx210340_post_floorplan.v.gz"
     assert short.design.origin_verilog == short_entry
     assert json.loads(short.config["db"].read_text())["INPUT"]["verilog_path"] == str(short_entry)
     snap = read_engineering_snapshot_from_directory(project / "short")
@@ -70,9 +70,9 @@ def test_second_bounded_fork_preserves_explicit_entry_even_with_one_golden(
     short.config["db"].write_text(json.dumps(short_db))
     _fork(project, "short", "short_reset")
     reset = load_workspace(project / "short_reset")
-    reset_entry = project / "short_reset/origin/ysyx210340_preplace.v.gz"
+    reset_entry = project / "short_reset/origin/ysyx210340_post_floorplan.v.gz"
     for candidate in (short, reset):
-        expected = candidate.directory / "origin/ysyx210340_preplace.v.gz"
+        expected = candidate.directory / "origin/ysyx210340_post_floorplan.v.gz"
         assert candidate.design.origin_verilog == expected
         assert candidate.design.origin_verilog is not None
         assert candidate.design.origin_verilog.name != (

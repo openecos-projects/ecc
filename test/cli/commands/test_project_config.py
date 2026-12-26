@@ -280,7 +280,7 @@ def test_project_show_reads_nested_pdk_overrides_and_flow_fields(
         ["project", "set", "pdk.overrides.tech", "tech/custom.lef"],
         ["project", "set", "pdk.overrides.mapping_file", "tech/layer.map"],
         ["project", "set", "pdk.overrides.gds", "gds/std.gds", "gds/io.gds"],
-        ["project", "set", "flow.skip_steps", "diff_opt", "emir"],
+        ["project", "set", "flow.skip_steps", "post_route_lec", "emir"],
         ["project", "set", "flow.insert_steps", "lec@cts"],
         ["project", "set", "flow.lec_engine", "kepler_formal"],
         ["project", "set", "flow.max_parallel_steps", "4"],
@@ -306,7 +306,7 @@ def test_project_show_reads_nested_pdk_overrides_and_flow_fields(
     assert shown["pdk.overrides.tech"] == "tech/custom.lef"
     assert shown["pdk.overrides.mapping_file"] == "tech/layer.map"
     assert shown["pdk.overrides.gds"] == '["gds/std.gds", "gds/io.gds"]'
-    assert shown["flow.skip_steps"] == '["diff_opt", "emir"]'
+    assert shown["flow.skip_steps"] == '["post_route_lec", "emir"]'
     assert shown["flow.insert_steps"] == '["lec@cts"]'
     assert shown["flow.lec_engine"] == "kepler_formal"
     assert shown["flow.max_parallel_steps"] == "4"

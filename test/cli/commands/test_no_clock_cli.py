@@ -29,7 +29,7 @@ from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 from chipcompiler.rtl2gds import NoClockDecision, resolve_skip_steps
 
 _DEFAULT_SKIPS = resolve_skip_steps(None)
-_NO_CLOCK_SKIPS = ("preplace", "diff_opt", "diff_sizing", "cts", "timing_optimization")
+_NO_CLOCK_SKIPS = ("cts",)
 _NO_CLOCK_ADDED_SKIPS = frozenset(_NO_CLOCK_SKIPS).difference(_DEFAULT_SKIPS)
 _CLOCK_ERRORS = ("design.clock_port", "design.frequency_mhz")
 
@@ -229,7 +229,7 @@ def test_preflight_paths_without_config_keep_no_material_behavior(monkeypatch):
 
 @pytest.mark.parametrize(
     ("start_step", "end_step"),
-    [("preplace", "harden"), ("synthesis", "cts"), ("diff_sizing", "cts")],
+    [("cts", "harden"), ("synthesis", "cts"), ("cts", "cts")],
     ids=["skipped-start", "skipped-end", "clock-steps-only"],
 )
 def test_no_clock_flow_range_with_skipped_boundaries_degrades_to_no_preflight(
@@ -432,7 +432,7 @@ def test_invalid_project_values_fail_before_workspace_creation(
 
 @pytest.mark.parametrize(
     ("start_step", "end_step"),
-    [("preplace", "harden"), ("synthesis", "cts"), ("diff_sizing", "cts")],
+    [("cts", "harden"), ("synthesis", "cts"), ("cts", "cts")],
     ids=["skipped-start", "skipped-end", "no-runnable-steps"],
 )
 def test_no_clock_cli_range_rejects_skipped_boundaries_before_creation(

@@ -60,6 +60,20 @@ SIZER = (
         r"(?P<substage>setup_opt|hold_opt|legaliz(?:e|ation)) (?:stage )?failed",
     ),
 )
+PLACEOPT = (
+    Pattern(
+        "placeopt.cli_or_config_error",
+        r"ecc-placeopt:\s*(?:error|unknown (?:option|mode)|missing required)",
+    ),
+    Pattern(
+        "placeopt.dr_failed",
+        r"\[iECO-DR\].*(?:failed|abort|error)",
+    ),
+    Pattern(
+        "placeopt.flow_failed",
+        r"ecc-placeopt failed for step .*failure_reason=",
+    ),
+)
 UTILIZATION_OVERFLOW = (
     Pattern(
         "placement.area_or_density_infeasible",

@@ -20,6 +20,8 @@ classifiers = [
   "Programming Language :: Python :: 3.14",
 ]
 dependencies = [
+  # Legacy Python placement engine (superseded by standalone C++20 ecc-placeopt
+  # resolved via ECC_PLACEOPT_BINARY / CHIPCOMPILER_ECC_PLACEOPT_ROOT / PATH).
   "ecc-dreamplace==0.1.0a7",
   "ecc-tools-bin==0.1.0a13",
   "fastapi>=0.109",

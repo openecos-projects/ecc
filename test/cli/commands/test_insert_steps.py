@@ -89,18 +89,18 @@ def test_edit_writes_and_removes_insert_steps(capsys, create_cli_project):
     project_dir = create_cli_project()
     edit = ("flow", "edit", "--project", project_dir, "--yes")
 
-    inserted = _run(capsys, *edit, "--insert", "lec@routing", "--insert", "lec@timing_optimization")
+    inserted = _run(capsys, *edit, "--insert", "lec@routing", "--insert", "lec@cts")
     written = _flow_table(project_dir)
-    removed = _run(capsys, *edit, "--remove", "lec@routing", "--remove", "lec@timing_optimization")
+    removed = _run(capsys, *edit, "--remove", "lec@routing", "--remove", "lec@cts")
 
     assert (inserted[0], inserted[1][0]["inserted"], written["insert_steps"]) == (
         0,
-        ["lec@timing_optimization", "lec@routing"],
-        ["lec@timing_optimization", "lec@routing"],
+        ["lec@cts", "lec@routing"],
+        ["lec@cts", "lec@routing"],
     )
     assert (removed[0], removed[1][0]["removed"], "insert_steps" in _flow_table(project_dir)) == (
         0,
-        ["lec@timing_optimization", "lec@routing"],
+        ["lec@cts", "lec@routing"],
         False,
     )
 
@@ -139,8 +139,7 @@ def test_check_rejects_an_invalid_declared_insertion(create_cli_project):
 
     assert [error for error in errors if "insert_steps" in error] == [
         "insert_steps entry 'lec@filler': lec can be inserted after synthesis, pre_floorplan, "
-        "macro_placement, post_floorplan, preplace, placement, diff_opt, diff_sizing, cts, "
-        "legalization, timing_optimization, routing"
+        "macro_placement, post_floorplan, placement, cts, routing"
     ]
 
 

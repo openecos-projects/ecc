@@ -75,6 +75,7 @@
 
     chipcompiler = {
       ecc-dreamplace,
+      ecc-placeopt ? null,
       ecc-tools,
       keplerFormal,
       rosettakit,
@@ -127,7 +128,10 @@
         wrapProgram "$out/bin/ecc" \
           --set CHIPCOMPILER_OSS_CAD_DIR "${yosysWithSlang}" \
           --set CHIPCOMPILER_KEPLER_FORMAL_ROOT "${keplerFormal}" \
-          --prefix PATH : "${yosysWithSlang}/bin"
+          ${lib.optionalString (ecc-placeopt != null) ''
+            --set CHIPCOMPILER_ECC_PLACEOPT_ROOT "${ecc-placeopt}" \
+            --prefix PATH : "${ecc-placeopt}/bin" \
+          ''}--prefix PATH : "${yosysWithSlang}/bin"
       '';
 
       pythonImportsCheck = [

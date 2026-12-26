@@ -81,7 +81,7 @@ def test_aggregate_and_bundle(project, tmp_path, set_flow, inspect_project):
 
 def test_older_gate_chain_and_bundle_evidence(project, tmp_path, set_flow, inspect_project):
     set_flow(
-        ["macro_placement", "post_floorplan", "preplace"],
+        ["macro_placement", "post_floorplan", "placement"],
         macro_placement={
             "checklist_status": {"status": "blocked", "failed_items": ["manual.macro.placement"]}
         },
@@ -91,7 +91,7 @@ def test_older_gate_chain_and_bundle_evidence(project, tmp_path, set_flow, inspe
                 "failed_items": ["prerequisite:macro_placement"],
             }
         },
-        preplace={
+        placement={
             "checklist_status": {
                 "status": "blocked",
                 "failed_items": ["prerequisite:post_floorplan"],
@@ -102,8 +102,8 @@ def test_older_gate_chain_and_bundle_evidence(project, tmp_path, set_flow, inspe
     bundle = tmp_path / "report.json"
     _, report = inspect_project("diagnose", "--bundle", str(bundle))
     [gate] = [d for d in report["diagnostics"] if d["code"] == "macro.manual_placement_required"]
-    assert gate["blocked_steps"] == ["post_floorplan", "preplace"]
-    assert json.loads(bundle.read_text())["memory"]["preplace"] == {"peak_rss_bytes": 20480}
+    assert gate["blocked_steps"] == ["post_floorplan", "placement"]
+    assert json.loads(bundle.read_text())["memory"]["placement"] == {"peak_rss_bytes": 20480}
 
 
 def test_diagnose_without_a_unique_workspace_reports_project_consistency(project, inspect_project):
@@ -119,18 +119,18 @@ def test_diagnose_without_a_unique_workspace_reports_project_consistency(project
 def test_diagnose_retroactively_classifies_utilization_overflow(project, set_flow, inspect_project):
     (project / "source/home/params.toml").write_text("[params.core]\nutilitization = 0.78\n")
     set_flow(
-        ["synthesis", "pre_floorplan", "timing_optimization"],
-        timing_optimization={
+        ["synthesis", "pre_floorplan", "placement"],
+        placement={
             "state": "Incomplete",
             "failure": {
                 "kind": "tool_error",
                 "summary": (
-                    "timing_optimization(sizer) worker reported failure: "
+                    "placement(placeopt) worker reported failure: "
                     "RuntimeError: utilization 103.44% is larger than the 99.00% limit. "
                     "Please change the core size."
                 ),
                 "message": (
-                    "timing_optimization(sizer) worker reported failure: "
+                    "placement(placeopt) worker reported failure: "
                     "RuntimeError: utilization 103.44% is larger than the 99.00% limit. "
                     "Please change the core size."
                 ),

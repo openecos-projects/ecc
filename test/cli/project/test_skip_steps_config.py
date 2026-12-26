@@ -221,7 +221,7 @@ class TestSkipStepsShadowWarning:
 
     def test_warning_when_ecc_toml_shadows_a_different_manifest_entry(self, tmp_path):
         entry, cfg = self._entry_and_cfg(
-            tmp_path, manifest_skip=["timing_optimization"], toml_skip=["lec"]
+            tmp_path, manifest_skip=["cts"], toml_skip=["post_route_lec"]
         )
 
         warning = skip_steps_shadow_warning(entry, cfg)
@@ -317,11 +317,7 @@ class TestManifestSkipBoundary:
     def test_skipped_manifest_boundary_fails_the_load(self, tmp_path):
         _write_manifest(
             tmp_path,
-            [
-                _workspace(
-                    tmp_path, start_step="synthesis", end_step="diff_opt", skip_steps=["diff_opt"]
-                )
-            ],
+            [_workspace(tmp_path, start_step="synthesis", end_step="cts", skip_steps=["cts"])],
         )
 
         with pytest.raises(ManifestError, match="cannot bound the flow range"):
@@ -334,15 +330,15 @@ class TestManifestSkipBoundary:
                 _workspace(
                     tmp_path,
                     start_step="synthesis",
-                    end_step="cts",
-                    skip_steps=["diff_opt"],
+                    end_step="routing",
+                    skip_steps=["cts"],
                 )
             ],
         )
 
         (entry,) = load_manifest(str(tmp_path)).workspaces
 
-        assert entry.skip_steps == ("diff_opt",)
+        assert entry.skip_steps == ("cts",)
 
 
 @pytest.mark.parametrize(
@@ -350,7 +346,7 @@ class TestManifestSkipBoundary:
     [
         # Optional data missing: warnings, and the check passes.
         (
-            ["diff_opt", "cts"],
+            ["cts"],
             0,
             [
                 f'warning=flow_step_degraded step={step} missing="[\\"clock_tree\\"]" '
@@ -361,11 +357,11 @@ class TestManifestSkipBoundary:
         ),
         # Required data missing: a configuration error.
         (
-            ["diff_opt", "legalization", "timing_optimization"],
+            ["routing"],
             1,
             [
-                'check=config status=fail reason="flow.skip_steps: routing requires legal; '
-                'enable timing_optimization or legalization"'
+                'check=config status=fail reason="flow.skip_steps: filler requires routed; '
+                'enable routing"'
             ],
         ),
     ],

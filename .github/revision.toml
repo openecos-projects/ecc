@@ -16,6 +16,14 @@ archive = "ecc-sizer-linux-x64.tar.gz"
 root_marker = "src/sizer_os.tcl"
 sha256 = "c2951a9edec4fce4aecbb6e893c9f30777ef6e506d6dbb20581c7251cf9501b2"
 
+[placeopt]
+repo = "openecos-projects/ecc-placeopt"
+release = "v0.1.0"
+git_commit = "3321ceaa2e952ff093411e35da58908d08611e14"
+archive = "ecc-placeopt-v0.1.0-linux-x86_64-cpu.tar.gz"
+root_marker = "bin/ecc-placeopt"
+sha256 = "c8666c50165aabd7bed737247043944b73552b925d9aaf2fc6efb9b5fb05d58e"
+
 [kepler-formal]
 repo = "openecos-projects/kepler-formal"
 workflow = "package.yml"

@@ -522,12 +522,10 @@ class TestDesignResolution:
 
 def _index_step_directories(root: Path) -> None:
     """Move each step directory to its indexed name and record it in the ledger."""
-    from chipcompiler.data.step import STEP_DIRECTORIES
-
     flow_path = root / "home" / "flow.json"
     flow = json.loads(flow_path.read_text(encoding="utf-8"))
     for index, record in enumerate(flow["steps"], start=1):
-        legacy = STEP_DIRECTORIES[record["name"]]
+        legacy = f"{record['name']}_{record['tool']}"
         record["directory"] = f"{index:02d}_{legacy}"
         if (root / legacy).is_dir():
             (root / legacy).rename(root / record["directory"])

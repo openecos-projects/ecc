@@ -65,9 +65,9 @@ def test_create_workspace_without_insertions_chains_pre_floorplan_after_synthesi
 @pytest.mark.parametrize(
     ("policy", "expected"),
     [
-        ({}, ["placement", "diff_sizing", "cts"]),
-        ({"skip_steps": ["diff_opt"]}, ["placement", "diff_sizing", "cts"]),
-        ({"skip_steps": []}, ["placement", "diff_opt", "diff_sizing", "cts"]),
+        ({}, ["placement", "cts"]),
+        ({"skip_steps": ["diff_opt"]}, ["placement", "cts"]),
+        ({"skip_steps": []}, ["placement", "cts"]),
     ],
 )
 def test_create_workspace_diff_opt_policy_preserves_diff_sizing(
@@ -110,16 +110,16 @@ def test_create_workspace_skip_timing_opt_chains_route_after_legalization(
         parameters=deepcopy(default_ics55_parameters),
         pdk_root=pdk_root,
         flow_config={
-            "start_step": "legalization",
+            "start_step": "placement",
             "end_step": "routing",
-            "skip_steps": ["timing_optimization"],
+            "skip_steps": ["cts"],
         },
     )
 
     flow_data = json_read(workspace_dir / "home" / "flow.json")
     assert [(step["name"], step["tool"]) for step in flow_data["steps"]] == [
-        ("legalization", "dreamplace"),
-        ("routing", "ecc"),
+        ("placement", "placeopt"),
+        ("routing", "placeopt"),
     ]
 
 

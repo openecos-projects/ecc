@@ -236,6 +236,43 @@ def probe_sizer() -> ProbeResult:
     )
 
 
+def probe_ecc_placeopt() -> ProbeResult:
+    from chipcompiler.tools.ecc_placeopt.utility import (
+        get_placeopt_command,
+        get_placeopt_not_found_error,
+        get_placeopt_runtime,
+        query_placeopt_version,
+    )
+
+    command = get_placeopt_command()
+    if not command:
+        return ProbeResult(
+            "ecc-placeopt",
+            FAIL,
+            detail="required by placement, legalization, and timing optimization steps",
+            remediation=get_placeopt_not_found_error(),
+        )
+    runtime_cmd, runtime_env = get_placeopt_runtime()
+    ver = query_placeopt_version(runtime_cmd, runtime_env)
+    installed_at = _installed_at_for_command(command)
+    if ver is None:
+        return ProbeResult(
+            "ecc-placeopt",
+            FAIL,
+            detail=" ".join(command),
+            remediation="ecc-placeopt --version failed; verify the binary and runtime libraries.",
+            installed_at=installed_at,
+        )
+    cuda_suffix = f", CUDA={ver.cuda}" if ver.cuda else ""
+    detail = f"{' '.join(command)} (v{ver.version}{cuda_suffix})"
+    return ProbeResult(
+        "ecc-placeopt",
+        PASS,
+        detail=detail,
+        installed_at=installed_at,
+    )
+
+
 def probe_kepler_formal() -> ProbeResult:
     from chipcompiler.tools.kepler_formal.utility import (
         get_kepler_formal_command,
@@ -326,6 +363,7 @@ _PROBES = {
     "klayout": probe_klayout,
     "klayout-cli": probe_klayout_cli,
     "sizer": probe_sizer,
+    "ecc-placeopt": probe_ecc_placeopt,
     "kepler-formal": probe_kepler_formal,
 }
 
@@ -360,6 +398,7 @@ _TOOL_COMPONENTS = {
     "kepler_formal": "kepler-formal",
     "dreamplace": "dreamplace",
     "sizer": "sizer",
+    "placeopt": "ecc-placeopt",
     "klayout": "klayout-cli",
 }
 
@@ -410,6 +449,7 @@ def probe_components_for_steps(steps) -> tuple[str, ...]:
             "yosys",
             "dreamplace",
             "sizer",
+            "ecc-placeopt",
             "kepler-formal",
             "klayout-cli",
         )

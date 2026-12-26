@@ -13,9 +13,9 @@ from test.flow_fixture import step_fields
 
 _LEDGER = [
     ("synthesis", "yosys"),
-    ("cts", "ecc"),
+    ("cts", "placeopt"),
     ("lec@cts", "kepler_formal"),
-    ("legalization", "dreamplace"),
+    ("routing", "placeopt"),
 ]
 
 
@@ -67,14 +67,14 @@ def test_a_range_ending_at_a_step_keeps_its_inserted_check(tmp_path, monkeypatch
 
 
 def test_a_derived_range_keeps_the_effective_no_clock_policy(tmp_path, monkeypatch):
-    no_clock_skips = ["preplace", "diff_opt", "diff_sizing", "cts", "timing_optimization"]
+    no_clock_skips = ["cts"]
     workspace, flow = _derived(
         tmp_path,
         monkeypatch,
         ledger=[
             ("synthesis", "yosys"),
-            ("placement", "dreamplace"),
-            ("legalization", "dreamplace"),
+            ("placement", "placeopt"),
+            ("routing", "placeopt"),
         ],
         flow_policy={
             "preset": "rtl2gds",
@@ -83,25 +83,23 @@ def test_a_derived_range_keeps_the_effective_no_clock_policy(tmp_path, monkeypat
         },
     )
 
-    derive_range.bound_derived_flow(workspace, flow, "", "legalization")
+    derive_range.bound_derived_flow(workspace, flow, "", "routing")
 
     assert (
         [step["name"] for step in workspace.flow.data["steps"]],
         workspace.parameters.data["_flow"],
     ) == (
-        ["synthesis", "placement", "legalization"],
+        ["synthesis", "placement", "routing"],
         {
             "start": "synthesis",
-            "end": "legalization",
+            "end": "routing",
             "no_clock": True,
             "skip_steps": no_clock_skips,
         },
     )
 
 
-@pytest.mark.parametrize(
-    ("from_step", "through_step"), [("lec@cts", "legalization"), ("", "lec@cts")]
-)
+@pytest.mark.parametrize(("from_step", "through_step"), [("lec@cts", "routing"), ("", "lec@cts")])
 def test_an_inserted_step_cannot_bound_the_range(tmp_path, monkeypatch, from_step, through_step):
     workspace, flow = _derived(tmp_path, monkeypatch)
 

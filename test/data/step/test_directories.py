@@ -46,7 +46,7 @@ def test_new_ledgers_record_the_directory_each_step_is_built_in(tmp_path):
     ]
     assert (records[0].get("directory"), records[-1].get("directory")) == (
         "01_synthesis_yosys",
-        "23_harden_ecc",
+        "18_harden_ecc",
     )
 
 
@@ -70,7 +70,7 @@ def test_a_recorded_directory_is_where_the_step_is_built(tmp_path):
     lec = flow.get_workspace_step("lec@synthesis")
     assert place is not None and isinstance(lec, KeplerFormalStep)
     assert (_directory_name(place), _directory_name(lec)) == (
-        "07_placement_dreamplace",
+        "06_placement_placeopt",
         "02_lec@synthesis_kepler_formal",
     )
 

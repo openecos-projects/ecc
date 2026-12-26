@@ -461,9 +461,9 @@ class TestRunPreflight:
                 (step, tool, "Unstart")
                 for step, tool, _state in [
                     ("synthesis", "yosys", "Unstart"),
-                    ("diff_opt", "dreamplace", "Unstart"),
                     ("floorplan", "ecc", "Unstart"),
-                    ("timing_optimization", "sizer", "Unstart"),
+                    ("placement", "placeopt", "Unstart"),
+                    ("post_route_lec", "kepler_formal", "Unstart"),
                 ]
                 if step not in set(skip)
             ],
@@ -480,15 +480,14 @@ class TestRunPreflight:
             lambda components, **kwargs: [],
         )
 
-        # No policy: the default skips diff_opt; no flow_config: probe the
-        # preset filtered by that default.
+        # No policy: all canonical steps are probed.
         _preflight_environment("rtl2gds", None, None)
-        assert seen["tools"] == ("ecc", "sizer", "yosys")
+        assert seen["tools"] == ("ecc", "kepler_formal", "placeopt", "yosys")
 
-        # Skipping timing_optimization removes the sizer probe.
+        # Skipping post_route_lec removes the kepler_formal probe.
         seen.clear()
-        _preflight_environment("rtl2gds", None, {"skip_steps": ["timing_optimization"]})
-        assert "sizer" not in seen["tools"]
+        _preflight_environment("rtl2gds", None, {"skip_steps": ["post_route_lec"]})
+        assert "kepler_formal" not in seen["tools"]
 
     def test_workspace_run_preflights_selected_steps(
         self, tmp_path, monkeypatch, create_cli_project, minimal_ics55_pdk_factory

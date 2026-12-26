@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from chipcompiler.data import StepEnum, Workspace, WorkspaceStep
+from chipcompiler.data import SkippableStepEnum, StepEnum, Workspace, WorkspaceStep
 from chipcompiler.data.handshake import input_design_states, load_request
 from chipcompiler.data.handshake.files import HandshakeError
 from chipcompiler.data.types import DesignState
@@ -71,6 +71,8 @@ def reads_clock_tree(step: WorkspaceStep) -> bool:
             request = None
         if request is not None and request.design_source is not None:
             return DesignState.CLOCK_TREE in input_design_states(request)
+    if step.name in {StepEnum.LEGALIZATION.value, SkippableStepEnum.TIMING_OPT.value}:
+        return True
     names = rtl2gds_step_names()
     return step.name in names and names.index(step.name) > names.index(StepEnum.CTS.value)
 

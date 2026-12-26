@@ -30,12 +30,7 @@ from chipcompiler.cli.core.options import (
 from chipcompiler.cli.inspection.event_view import LEVELS
 from chipcompiler.cli.inspection.log_view import DEFAULT_ERROR_LINES
 
-_ROUTABILITY_ONLY_SKIP_STEPS = (
-    "preplace",
-    "diff_opt",
-    "diff_sizing",
-    "timing_optimization",
-)
+_ROUTABILITY_ONLY_SKIP_STEPS: tuple[str, ...] = ()
 _ROUTABILITY_ONLY_PARAM_SETS = (
     "placement:place.timing_opt_enabled=0",
     "placement:place.diff_timing_driven_placement=0",

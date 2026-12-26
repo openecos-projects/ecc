@@ -83,6 +83,7 @@ def test_discovery_finds_flow_step_tools():
     assert {
         "ecc",
         "ecc_dreamplace",
+        "ecc_placeopt",
         "ecc_sizer",
         "yosys",
         "kepler_formal",

@@ -52,7 +52,7 @@ def test_flow_status_on_ascii_stdout(create_cli_project, monkeypatch):
         captured = output.buffer.getvalue()
 
     assert rc == 0
-    assert b"rtl2gds - 20 of 22 steps enabled" in captured
+    assert b"rtl2gds - 16 of 17 steps enabled" in captured
 
 
 def test_flow_edit_on_ascii_stdout(create_cli_project, monkeypatch):

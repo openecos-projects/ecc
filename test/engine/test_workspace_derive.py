@@ -235,7 +235,7 @@ def test_derive_retains_only_upstream_tool_notices_and_clears_failed_attempt(
     source, target = source_workspace.directory, tmp_path / "branch"
     flow = build_flow_for_workspace(source_workspace)
     records = {step["name"]: step for step in source_workspace.flow.steps()}
-    for name in ("placement", "legalization"):
+    for name in ("placement", "cts"):
         records[name].update(
             state="Success",
             notices=[
@@ -248,13 +248,13 @@ def test_derive_retains_only_upstream_tool_notices_and_clears_failed_attempt(
     )
     assert flow.save()
 
-    derive_workspace(source, target, reset_from_step="legalization")
+    derive_workspace(source, target, reset_from_step="cts")
 
     ledger = load_flow_document(target / "home/flow.json")
     assert "steps" in ledger
     copied = {step["name"]: step for step in ledger["steps"]}
     assert copied["placement"] == records["placement"]
-    assert "notices" not in copied["legalization"]
+    assert "notices" not in copied["cts"]
     assert "failure" not in copied["routing"]
 
 

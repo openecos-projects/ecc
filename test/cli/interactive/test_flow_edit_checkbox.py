@@ -75,12 +75,12 @@ def test_the_flow_target_stays_enabled():
 
 
 def test_a_selection_missing_required_data_cannot_be_saved():
-    keys = [*_moves_to("legalization"), _SPACE, _DOWN, _SPACE, _ENTER, "q"]
+    keys = [*_moves_to("routing"), _SPACE, _ENTER, "q"]
 
     result, output = _edit(keys)
 
     assert result is None
-    assert "routing requires legal; enable timing_optimization or legalization" in output
+    assert "filler requires routed; enable routing" in output
     assert "resolve the errors before saving" in output
 
 
@@ -143,9 +143,11 @@ def test_the_default_bounds_the_value_when_no_stage_is_parallel():
 
 
 def test_toggles_alone_keep_the_value_the_editor_started_with():
-    result, _output = _edit([*_moves_to("diff_opt"), _SPACE, _ENTER], view_of=_view_of_project(2))
+    result, _output = _edit(
+        [*_moves_to("post_route_lec"), _SPACE, _ENTER], view_of=_view_of_project(2)
+    )
 
-    assert result == EditedSelection((), (), 2)
+    assert result == EditedSelection(("post_route_lec",), (), 2)
 
 
 def test_the_legend_and_key_hint_follow_the_value():
@@ -215,10 +217,10 @@ def test_interrupt_declines_the_write():
 
 
 def test_windows_arrow_keys_move_the_cursor():
-    # \xe0 + P is the Windows down arrow: enable diff_opt (row 7), then save.
-    result, _output = _edit([*(["\xe0", "P"] * 6), _SPACE, _ENTER])
+    # \xe0 + P is the Windows down arrow: toggle post_route_lec (index 11), then save.
+    result, _output = _edit([*(["\xe0", "P"] * 11), _SPACE, _ENTER])
 
-    assert result == EditedSelection((), (), 4)
+    assert result == EditedSelection(("post_route_lec",), (), 4)
 
 
 @pytest.mark.parametrize(
@@ -235,15 +237,13 @@ def test_one_terminal_read_splits_into_its_keys(chunk, keys):
 
 
 def test_i_inserts_an_lec_after_the_step_under_the_cursor():
-    # route, then the row above it (timing_optimization), then route again,
-    # now two rows down: below the inserted lec@timing_optimization.
+    # route, then the row above it (cts), then route again,
+    # now two rows down: below the inserted lec@cts.
     keys = [*_moves_to("routing"), "i", _UP, "i", _DOWN, _DOWN, "i", _ENTER]
 
     result, output = _edit(keys)
 
-    assert result == EditedSelection(
-        DEFAULT_SKIP_STEPS, ("lec@timing_optimization", "lec@routing"), 4
-    )
+    assert result == EditedSelection(DEFAULT_SKIP_STEPS, ("lec@cts", "lec@routing"), 4)
     assert "lec@routing is already inserted" in output
 
 

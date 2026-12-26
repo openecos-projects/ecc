@@ -8,7 +8,7 @@ SCHEMAS = (
         "sizer",
         ("vt_suffixes",),
         [],
-        applies="timing_optimization",
+        applies="cts, routing, timing_optimization",
         description="Ordered VT cell-name suffixes, slow to fast, for the Sizer hold-only pass.",
     ),
     config_param(
@@ -16,7 +16,7 @@ SCHEMAS = (
         "sizer",
         ("setup_stage", "global_routing_rc"),
         {},
-        applies="timing_optimization",
+        applies="placement, cts, routing, timing_optimization",
         description=(
             "Per-layer and via RC written to the setup/DRV setRCFile. Values "
             "use ohm/um, pF/um and ohm. An empty object keeps techLEF RC."
@@ -28,7 +28,7 @@ SCHEMAS = (
         "sizer",
         ("hold_stage", "hold_margin"),
         0.1,
-        applies="timing_optimization",
+        applies="cts, routing, timing_optimization",
         description="Additional hold slack margin in ns for the Sizer hold-only pass.",
     ),
     config_param(
@@ -36,7 +36,7 @@ SCHEMAS = (
         "sizer",
         ("hold_stage", "rc_mode"),
         "global_routing",
-        applies="timing_optimization",
+        applies="cts, routing, timing_optimization",
         choices=("global_routing", "placement"),
         description="Parasitic model used by the Sizer hold-only pass.",
     ),
@@ -45,7 +45,7 @@ SCHEMAS = (
         "sizer",
         ("hold_stage", "global_routing_rc"),
         {},
-        applies="timing_optimization",
+        applies="cts, routing, timing_optimization",
         description=(
             "Per-layer and via RC written to the hold-stage setRCFile. Values "
             "use ohm/um, pF/um and ohm. Supply characterized data "
@@ -58,7 +58,7 @@ SCHEMAS = (
         "sizer",
         ("hold_stage", "placement_wire_rc", "corner"),
         "",
-        applies="timing_optimization",
+        applies="cts, routing, timing_optimization",
         description=(
             "Source corner label for the configured placement unit wire RC; "
             "must match the PDK release in use."
@@ -69,7 +69,7 @@ SCHEMAS = (
         "sizer",
         ("hold_stage", "placement_wire_rc", "resistance_ohm_per_um"),
         0.0,
-        applies="timing_optimization",
+        applies="cts, routing, timing_optimization",
         description=(
             "Placement wire resistance in ohm/um for the selected hold-pass parasitic model."
         ),
@@ -79,7 +79,7 @@ SCHEMAS = (
         "sizer",
         ("hold_stage", "placement_wire_rc", "capacitance_pf_per_um"),
         0.0,
-        applies="timing_optimization",
+        applies="cts, routing, timing_optimization",
         description=(
             "Placement wire capacitance in pF/um for the selected hold-pass parasitic model."
         ),

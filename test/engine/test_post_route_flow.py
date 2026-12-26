@@ -4,6 +4,7 @@ from chipcompiler.data import OriginDesign, StepEnum, Workspace
 from chipcompiler.engine.flow.runner import EngineFlow
 from chipcompiler.rtl2gds import build_flow_range
 from chipcompiler.tools.ecc.builder import build_step as build_ecc_step
+from chipcompiler.tools.ecc_placeopt.builder import build_step as build_placeopt_step
 from chipcompiler.tools.kepler_formal.builder import build_step as build_kepler_step
 from chipcompiler.tools.yosys.builder import build_step as build_yosys_step
 from chipcompiler.utility import json_write
@@ -62,6 +63,7 @@ def test_post_route_flow_preserves_physical_inputs_and_sta_parasitics(
     def create_step(workspace, step, eda, input_def, input_verilog, input_db=None, **kwargs):
         builders = {
             "ecc": build_ecc_step,
+            "placeopt": build_placeopt_step,
             "kepler_formal": build_kepler_step,
             "yosys": build_yosys_step,
         }
@@ -187,9 +189,7 @@ def test_an_inserted_lec_checks_its_steps_netlist_and_stays_out_of_the_chain(
                 "state": state.value,
                 **step_fields(str(getattr(name, "value", name)), tool),
             }
-            for name, tool, state in build_flow_range(
-                "synthesis", "legalization", insert=("lec@cts",)
-            )
+            for name, tool, state in build_flow_range("synthesis", "routing", insert=("lec@cts",))
         ],
     }
     flow_path = tmp_path / "flow.json"
@@ -220,7 +220,7 @@ def test_an_inserted_lec_checks_its_steps_netlist_and_stays_out_of_the_chain(
         "design": workspace.design.golden_verilog,
     }[golden_source]
     assert (lec.input.gate_verilog, lec.input.golden_verilog) == (cts.output.verilog, golden)
-    assert (steps["legalization"].input.def_, steps["legalization"].input.verilog) == (
+    assert (steps["routing"].input.def_, steps["routing"].input.verilog) == (
         cts.output.def_,
         cts.output.verilog,
     )
