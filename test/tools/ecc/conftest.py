@@ -12,6 +12,7 @@ from chipcompiler.data.workspace.timing_constraints import generate_timing_scrip
 from chipcompiler.tools.ecc import ECCToolsModule
 from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.utility import json_write
+from test.geometry_fixture import write_manifest
 from test.tools.ecc.sta_requests import sta_config
 
 
@@ -99,9 +100,7 @@ def native_geometry(monkeypatch):
     )
 
     def save_geometry(output_dir, **_kwargs):
-        directory = Path(output_dir)
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / "geometry.manifest").write_text("schema=ecc.geometry.v1\n")
+        write_manifest(Path(output_dir))
         return True
 
     module.geometry_snapshot_save.side_effect = save_geometry

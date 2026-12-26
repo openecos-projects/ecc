@@ -17,6 +17,7 @@ from chipcompiler.cli.project.timing_template import SDC_INPUT_TEMPLATE
 from chipcompiler.data import PDK, EccStep, OriginDesign, Parameters, Workspace
 from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
+from test.geometry_fixture import write_manifest
 
 
 def _workspace(tmp_path):
@@ -136,7 +137,7 @@ def _patch_success_legalize(monkeypatch, sizer_runner, step: EccStep, ecc=None):
         Path(step.output.verilog).write_text("module gcd; endmodule\n", encoding="utf-8")
         if step.output.geometry_manifest is not None:
             Path(step.output.geometry).mkdir(parents=True, exist_ok=True)
-            Path(step.output.geometry_manifest).write_text("schema=ecc.geometry.v1\n")
+            write_manifest(Path(step.output.geometry_manifest).parent)
         return True
 
     monkeypatch.setattr(sizer_runner, "refine_layout_timing_dp", fake_refine_tdp)

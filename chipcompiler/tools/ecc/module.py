@@ -359,7 +359,7 @@ class ECCToolsModule:
     ########################################################################
     def init_config(self, db_config: PathArg, output_dir: PathArg, feature_dir: PathArg):
         """init_config"""
-        self.ecc.db_init(
+        return self.ecc.db_init(
             config_path=db_config,
             output_path=output_dir,
             feature_path=feature_dir,
@@ -476,11 +476,11 @@ class ECCToolsModule:
     ########################################################################
     def init_techlef(self, tech_lef_path: PathArg):
         """init tech lef"""
-        self.ecc.tech_lef_init(tech_lef_path)
+        return self.ecc.tech_lef_init(tech_lef_path)
 
     def init_lefs(self, lef_paths: list):
         """init_lef"""
-        self.ecc.lef_init(lef_paths=lef_paths)
+        return self.ecc.lef_init(lef_paths=lef_paths)
 
     def read_def(self, path: PathArg = "") -> bool:
         """init def"""

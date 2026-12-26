@@ -107,13 +107,13 @@ def edit_workspace(tmp_path, monkeypatch):
 
     class Native:
         def init_config(self, *_args):
-            pass
+            return True
 
         def init_techlef(self, tech):
-            assert Path(tech).is_file()
+            return Path(tech).is_file()
 
         def init_lefs(self, lefs):
-            assert lefs and all(Path(path).is_file() for path in lefs)
+            return bool(lefs) and all(Path(path).is_file() for path in lefs)
 
         def read_def(self, source):
             self.design = gzip.decompress(Path(source).read_bytes())

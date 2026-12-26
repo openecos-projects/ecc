@@ -76,6 +76,9 @@ def _case(root, name):
 def _geometry(path: Path, version=1):
     fields = {
         "active_epoch": "2",
+        "shape_count": "1",
+        "owner_count": "1",
+        "payload_size": "0",
         "dbu_per_micron": "1000",
         "clock_tree_meta": "removed",
         "display.0000": "removed",
@@ -147,7 +150,9 @@ def test_independent_manifest_multi_epoch_and_native_overwrite(tmp_path, name, v
     assert filler.output.def_.read_text() == filler.output.def_.name
 
 
-@pytest.mark.parametrize("key", ["view", "instances", "grids", "schema_version"])
+@pytest.mark.parametrize(
+    "key", ["view", "instances", "wires", "wire_count", "grids", "schema_version"]
+)
 def test_reuse_rejects_invalid_v2_base(tmp_path, key):
     workspace, filler, step = _case(tmp_path, "sta")
     src = filler.output.geometry
@@ -156,7 +161,7 @@ def test_reuse_rejects_invalid_v2_base(tmp_path, key):
     if key == "view":
         fields[key] = ""
     elif key == "schema_version":
-        fields[key] = "3"
+        fields[key] = "99"
     else:
         del fields[key]
     (src / "geometry.manifest").write_text("".join(f"{k}={v}\n" for k, v in fields.items()))

@@ -7,9 +7,12 @@ import re
 import shutil
 import struct
 import uuid
+import zlib
 from contextlib import suppress
+from io import BytesIO
 from pathlib import Path
 
+from chipcompiler.tools.geometry import manifest_version, parse_manifest, read_headless
 from chipcompiler.utility.compressed_io import link_or_copy_atomic
 from chipcompiler.utility.file import write_text_atomic
 from chipcompiler.utility.path import resolve_within
@@ -40,6 +43,8 @@ def metadata(path: Path, *, validate_index: bool = False) -> dict:
             valid = record_size == 32 and index == 0 and length == start + count * 32
         elif encoding == 2:
             valid = record_size == 0 and index >= start and length == index + (count + 1) * 8
+        elif encoding == 3:
+            valid = record_size == 0 and length > start
         else:
             valid = False
         if not valid:
@@ -50,15 +55,26 @@ def metadata(path: Path, *, validate_index: bool = False) -> dict:
             for key in ("kind", "key", "label")
         ):
             raise ValueError("Missing geometry display identity")
-        if encoding == 2 and validate_index:
-            stream.seek(index)
-            previous = struct.unpack("<Q", stream.read(8))[0]
+        if encoding in (2, 3) and validate_index:
+            if encoding == 3:
+                try:
+                    decoded = zlib.decompress(stream.read())
+                except zlib.error as error:
+                    raise ValueError("Invalid compressed geometry display") from error
+                if len(decoded) != index + (count + 1) * 8:
+                    raise ValueError("Invalid decoded geometry display size/index")
+                offsets = BytesIO(decoded)
+                start = 0  # encoding 3 indexes the decoded records, not the file.
+            else:
+                offsets = stream
+            offsets.seek(index)
+            previous = struct.unpack("<Q", offsets.read(8))[0]
             if previous != 0:
                 raise ValueError("Invalid first geometry display offset")
             remaining = count
             while remaining:
                 size = min(remaining, 8192)
-                for (offset,) in struct.iter_unpack("<Q", stream.read(size * 8)):
+                for (offset,) in struct.iter_unpack("<Q", offsets.read(size * 8)):
                     if (
                         offset <= previous
                         or offset > index - start
@@ -116,9 +132,13 @@ def begin(step) -> int:
 def publish(step, started_ns: int, *, require_fresh_manifest: bool = False) -> bool:
     """Bind fresh native assets after the tool succeeds and before Replay finalizes."""
     manifest = _manifest(step)
-    if manifest is None or not manifest.is_file():
+    if manifest is None:
         return False
-    if require_fresh_manifest and manifest.stat().st_mtime_ns < started_ns:
+    marker = None if manifest.is_file() else read_headless(manifest, step=step.name)
+    binding = manifest.with_name("headless.json") if marker else manifest
+    if not binding.is_file() or (
+        require_fresh_manifest and binding.stat().st_mtime_ns < started_ns
+    ):
         return False
     root = Path(step.directory).resolve()
     candidates = []
@@ -129,15 +149,10 @@ def publish(step, started_ns: int, *, require_fresh_manifest: bool = False) -> b
             candidates.extend(directory.rglob("*.gdisplay"))
     sources = []
     keys = {}
-    fields = {}
-    before = manifest.read_bytes()
-    for line in before.decode().splitlines():
-        if "=" not in line:
-            continue
-        key, value = (part.strip() for part in line.split("=", 1))
-        if key in fields:
-            raise ValueError(f"Duplicate geometry manifest key: {key}")
-        fields[key] = value
+    before = b"" if marker else manifest.read_bytes()
+    fields = None if marker else parse_manifest(before.decode())
+    if fields is not None:
+        manifest_version(fields)
     for path in sorted(candidates):
         try:
             if path.lstat().st_mtime_ns < started_ns:
@@ -156,23 +171,43 @@ def publish(step, started_ns: int, *, require_fresh_manifest: bool = False) -> b
             if filecmp.cmp(keys[key], source, shallow=False):
                 continue
             raise ValueError(f"Duplicate geometry display dataset: {key}")
-        if info.get("coordinate_unit", "dbu") != "dbu":
-            raise ValueError(f"Unsupported geometry display coordinates: {key}")
-        dbu = info.get("dbu_per_micron")
-        if "dbu_per_micron" not in fields:
-            raise ValueError("Missing dbu_per_micron in geometry manifest")
-        if dbu is not None and dbu != int(fields["dbu_per_micron"]):
-            raise ValueError(f"Geometry display unit mismatch: {key}")
+        check_units(info, fields)
         keys[key] = source
         sources.append(source)
     if not sources:
         return False
+    if marker:
+        destination = manifest.parent.parent / marker["sidecars_dir"] / "display"
+        temporary = destination.with_name(f".display-{uuid.uuid4().hex}")
+        temporary.mkdir()
+        try:
+            # Scratch reporters may truncate these names in place on the next attempt.
+            for index, source in enumerate(sources):
+                shutil.copyfile(source, temporary / f"{index:04}.gdisplay")
+            temporary.rename(destination)
+        except BaseException:
+            shutil.rmtree(temporary, ignore_errors=True)
+            raise
+        return True
     # A unique directory avoids overwriting mapped bytes in another open viewer.
     if (manifest.parent / "display").is_symlink():
         raise ValueError("Geometry display directory is a symlink")
     with workspace_lock(manifest.parent / "display"):
         _publish_files(manifest, sources, before)
     return True
+
+
+def check_units(info: dict, fields: dict[str, str] | None) -> None:
+    key = info["key"]
+    if info.get("coordinate_unit", "dbu") != "dbu":
+        raise ValueError(f"Unsupported geometry display coordinates: {key}")
+    if fields is None:  # Headless: DBU scale is known only after loading LEF + DEF.
+        return
+    dbu = info.get("dbu_per_micron")
+    if "dbu_per_micron" not in fields:
+        raise ValueError("Missing dbu_per_micron in geometry manifest")
+    if dbu is not None and dbu != int(fields["dbu_per_micron"]):
+        raise ValueError(f"Geometry display unit mismatch: {key}")
 
 
 def _publish_files(manifest: Path, sources: list[Path], before: bytes) -> None:

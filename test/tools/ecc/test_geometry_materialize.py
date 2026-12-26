@@ -1,0 +1,252 @@
+"""Exercise the workspace lock and publication boundary with a fake native exporter."""
+
+import json
+import shutil
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Event
+from unittest.mock import Mock
+
+import pytest
+
+from chipcompiler.data import OriginDesign, Workspace
+from chipcompiler.data.handshake import StepInputs, StepRequest, write_request
+from chipcompiler.engine.workspace.edit import worker
+from chipcompiler.tools import geometry_display
+from chipcompiler.tools.ecc import geometry_materialize as materialize
+from chipcompiler.tools.ecc.builder import build_step, build_step_space
+from chipcompiler.tools.ecc.geometry_materialize import materialize_step_geometry
+from chipcompiler.tools.ecc.runner import _save_geometry_snapshot
+from chipcompiler.tools.geometry import CLOCK_TREE_FILES, read_manifest, validate_manifest
+from chipcompiler.utility.workspace_lock import workspace_lock
+from test.flow_fixture import current_flow_document
+from test.geometry_fixture import write_manifest
+from test.tools.test_geometry_display import asset
+
+
+@pytest.fixture
+def native(monkeypatch):
+    module = Mock()
+    monkeypatch.setattr(worker, "ECCToolsModule", lambda: module)
+    monkeypatch.setattr(worker, "run_worker", worker.execute)
+
+    def export(output_dir, schema_version, thumbnail_path, clock_tree_stage, clock_tree_graph):
+        assert thumbnail_path is None
+        assert output_dir.name.startswith(".materialize-staging-")
+        epoch = module.geometry_snapshot_save.call_count
+        manifest = write_manifest(output_dir, schema_version, epoch=epoch)
+        if clock_tree_stage:
+            with manifest.open("a") as stream:
+                for key in CLOCK_TREE_FILES:
+                    path = f"epochs/{epoch}/{key}.bin"
+                    (output_dir / path).write_bytes(b"tree")
+                    stream.write(f"{key}={path}\n")
+        return True
+
+    module.geometry_snapshot_save.side_effect = export
+    module.ecc.export_geometry_drc_display.side_effect = lambda path: asset(
+        Path(path), kind="drc", key="drc", records=True
+    )
+    return module
+
+
+def _step(root, name, monkeypatch):
+    workspace = Workspace(
+        directory=root, design=OriginDesign(name="chip"), config={"db": root / "db.json"}
+    )
+    workspace.parameters.data["geometry"] = {"clock_tree": True}
+    monkeypatch.setattr(materialize, "load_workspace", lambda *args, **kwargs: workspace)
+    step = build_step(workspace, name, None, None)
+    build_step_space(step)
+    flow = current_flow_document([{"name": name, "tool": "ecc", "state": "Success"}])
+    (root / "home").mkdir()
+    (root / "home/flow.json").write_text(json.dumps(flow))
+    assert step.output.def_ and step.output.dir
+    step.output.def_.write_bytes(b"design")
+    (step.output.dir / "a.pre_edit.def.gz").write_bytes(b"stale")
+    monkeypatch.setenv("ECC_GEOMETRY_MODE", "headless")
+    return workspace, step
+
+
+def test_drc_display_survives_cleanup_and_publishes_once(tmp_path, native, monkeypatch):
+    workspace, step = _step(tmp_path, "drc", monkeypatch)
+    write_request(
+        StepRequest(
+            workspace_directory=tmp_path,
+            step=step.name,
+            tool=step.tool,
+            step_directory=step.directory.name,
+            attempt_id="current",
+            inputs=StepInputs(),
+            design_source=None,
+            upstream={},
+            final_step=False,
+            layout_image=True,
+        )
+    )
+    started = geometry_display.begin(step)
+    assert _save_geometry_snapshot(workspace, step, native)
+    original = step.directory / "data/sta.gdisplay"
+    info = asset(original, kind="sta")
+    assert geometry_display.publish(step, started)
+    shutil.rmtree(step.directory / "data")
+    sidecars = step.output.dir / "geometry_sidecars/current"
+    assert geometry_display.metadata(sidecars / "display/0000.gdisplay") == info
+    geometry = step.output.geometry
+    for name in ("replay", "power"):
+        (geometry / name).mkdir()
+        (geometry / name / "keep").touch()
+    manifest = step.output.geometry_manifest
+    published = []
+    replace = Path.replace
+
+    def observe(path, target):
+        if target == manifest:
+            assert not target.exists()
+            fields = read_manifest(path)
+            for key in ("drc", "display.0000", "wires"):
+                assert Path(fields[key]).is_relative_to("epochs/1")
+                assert ".." not in fields[key]
+                assert (geometry / fields[key]).is_file()
+            published.append(fields)
+        return replace(path, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", observe)
+        cold = materialize_step_geometry(tmp_path, "drc")
+    assert published == [validate_manifest(manifest, require_drc=True)]
+    assert cold["cache_hit"] is False and cold["schema_version"] == 2
+    assert set(cold["timings_ms"]) == {
+        "lock",
+        "resolve",
+        "cache_check",
+        "import",
+        "lef",
+        "def",
+        "export",
+        "sidecars",
+        "total",
+    }
+    assert [call[0] for call in native.method_calls][-5:] == [
+        "init_config",
+        "init_techlef",
+        "init_lefs",
+        "read_def",
+        "geometry_snapshot_save",
+    ]
+    native.read_def.assert_called_once_with(str(step.output.def_))
+    hot = materialize_step_geometry(tmp_path, "drc")
+    assert hot == cold | {"cache_hit": True, "timings_ms": hot["timings_ms"]}
+    assert hot["timings_ms"]["total"] >= hot["timings_ms"]["cache_check"] > 0
+    native.geometry_snapshot_save.assert_called_once()
+    (geometry / published[0]["display.0000"]).unlink()
+    assert not materialize_step_geometry(tmp_path, "drc")["cache_hit"]
+    assert not materialize_step_geometry(tmp_path, "drc", force=True)["cache_hit"]
+    assert all((geometry / name / "keep").exists() for name in ("replay", "power"))
+    assert not list(geometry.glob(".materialize-*"))
+
+
+@pytest.mark.parametrize("graph", [None, {"clocks": []}])
+def test_clock_request_and_new_attempt_invalidate_cache(tmp_path, native, monkeypatch, graph):
+    workspace, step = _step(tmp_path, "cts", monkeypatch)
+    assert _save_geometry_snapshot(workspace, step, native, clock_tree_graph=graph)
+    assert not materialize_step_geometry(tmp_path, "cts")["cache_hit"]
+    kwargs = native.geometry_snapshot_save.call_args.kwargs
+    assert (kwargs["clock_tree_stage"], kwargs["clock_tree_graph"]) == ("cts", graph)
+    assert materialize_step_geometry(tmp_path, "cts")["cache_hit"]
+    manifest = step.output.geometry_manifest
+    before = manifest.read_bytes()
+    assert _save_geometry_snapshot(workspace, step, native)
+    manifest.write_bytes(before)
+    assert not materialize_step_geometry(tmp_path, "cts")["cache_hit"]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ["init_config", "init_techlef", "init_lefs", "read_def", "geometry_snapshot_save", "manifest"],
+)
+def test_failed_forced_export_preserves_old_epoch(tmp_path, native, monkeypatch, failure):
+    _, step = _step(tmp_path, "routing", monkeypatch)
+    manifest = write_manifest(step.output.geometry, 2, epoch=19)
+    previous = manifest.read_bytes()
+    if failure == "manifest":
+        native.geometry_snapshot_save.side_effect = lambda output_dir, **kwargs: write_manifest(
+            output_dir, 1, epoch=20
+        )
+    else:
+        getattr(native, failure).side_effect = lambda *args, **kwargs: False
+    with pytest.raises((ValueError, OSError)):
+        materialize_step_geometry(tmp_path, "routing", force=True)
+    assert manifest.read_bytes() == previous
+    assert validate_manifest(manifest)["active_epoch"] == "19"
+    assert not list(manifest.parent.glob(".materialize-*"))
+
+
+def test_materialization_cache_matches_requested_schema(tmp_path, native, monkeypatch):
+    _, step = _step(tmp_path, "routing", monkeypatch)
+    write_manifest(step.output.geometry, 1, epoch=19)
+    assert materialize_step_geometry(tmp_path, "routing", schema_version=1)["cache_hit"]
+    result = materialize_step_geometry(tmp_path, "routing")
+    assert not result["cache_hit"]
+    assert validate_manifest(step.output.geometry_manifest)["schema_version"] == "2"
+    native.geometry_snapshot_save.assert_called_once()
+
+
+def test_manifest_rename_failure_leaves_only_previous_epoch(tmp_path, native, monkeypatch):
+    _, step = _step(tmp_path, "routing", monkeypatch)
+    manifest = write_manifest(step.output.geometry, 2, epoch=19)
+    before = manifest.read_bytes()
+    replace = Path.replace
+
+    def fail(path, target):
+        if target == manifest:
+            assert (manifest.parent / "epochs/1/geometry.wires.bin").is_file()
+            assert manifest.read_bytes() == before
+            raise OSError("publish failed")
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", fail)
+    with pytest.raises(OSError, match="publish failed"):
+        materialize_step_geometry(tmp_path, "routing", force=True)
+    assert manifest.read_bytes() == before
+    assert [path.name for path in (manifest.parent / "epochs").iterdir()] == ["19"]
+    assert not list(manifest.parent.glob(".materialize-*"))
+
+
+def test_bad_marker_never_falls_back_to_another_def(tmp_path, native, monkeypatch):
+    workspace, step = _step(tmp_path, "routing", monkeypatch)
+    assert _save_geometry_snapshot(workspace, step, native)
+    marker = step.output.geometry / "headless.json"
+    data = json.loads(marker.read_text())
+    for change in ({"def": "a.pre_edit.def.gz"}, {"step": "cts"}, {"attempt_id": ".."}):
+        marker.write_text(json.dumps(data | change))
+        with pytest.raises(ValueError):
+            materialize_step_geometry(tmp_path, "routing")
+    native.read_def.assert_not_called()
+
+
+def test_lock_serializes_callers_and_rereads_ledger(tmp_path, monkeypatch, native):
+    _, step = _step(tmp_path, "routing", monkeypatch)
+    entered = Event()
+
+    def run():
+        entered.set()
+        return materialize_step_geometry(tmp_path, step.name)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with workspace_lock(tmp_path):
+            future = pool.submit(run)
+            assert entered.wait(5)
+            assert not future.done()
+            flow = tmp_path / "home/flow.json"
+            previous = flow.read_text()
+            flow.write_text(previous.replace("Success", "Incomplete"))
+        with pytest.raises(ValueError, match="successful"):
+            future.result(timeout=5)
+        flow.write_text(previous)
+        calls = [pool.submit(run) for _ in range(2)]
+        assert sorted(call.result(timeout=5)["cache_hit"] for call in calls) == [False, True]
+    native.read_def.assert_called_once_with(str(step.output.def_))
+    step.output.def_.unlink()
+    with pytest.raises(ValueError, match="DEF"):
+        materialize_step_geometry(tmp_path, step.name, force=True)

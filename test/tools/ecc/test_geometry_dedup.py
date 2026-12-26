@@ -9,7 +9,7 @@ from chipcompiler.data import EccOutput, EccStep, StepEnum, Workspace
 from chipcompiler.tools.ecc import runner
 from chipcompiler.tools.ecc.geometry_dedup import deduplicate_step_geometry
 from chipcompiler.tools.ecc.module import ECCToolsModule
-from test.geometry_fixture import V2_FILES
+from test.geometry_fixture import V2_FILES, write_manifest
 
 
 @pytest.mark.parametrize("outcome", ["success", "failed", "missing_manifest", "disabled"])
@@ -30,8 +30,7 @@ def test_snapshot_pipeline_deduplicates_only_completed_exports(tmp_path, monkeyp
     def export(**_kwargs):
         events.append("export")
         if outcome == "success":
-            geometry.mkdir(parents=True)
-            manifest.write_text("schema=ecc.geometry.v1\n", encoding="utf-8")
+            write_manifest(geometry)
         return outcome != "failed"
 
     def deduplicate(directory, workspace_dir):

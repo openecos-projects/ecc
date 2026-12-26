@@ -22,7 +22,7 @@ UNKNOWN_MANIFESTS = [
     None,
     b"\xff",
     b"step=routing\n",
-    b"schema_version=3\n",
+    b"schema_version=4\n",
     b"schema_version=1\nschema_version=2\n",
 ]
 
@@ -119,7 +119,7 @@ def test_edit_uses_source_schema_for_shape_ids_and_export(
 
 
 @pytest.mark.parametrize("op", [WIRE, REMOVE_VIA])
-def test_legacy_binding_rejects_all_v2_edits(op):
+def test_legacy_binding_rejects_instanced_edits(op):
     module = object.__new__(ECCToolsModule)
     module.ecc = Mock()
     module.ecc.layout_edit_apply = lambda patch, dry_run, snap_to_grid: '{"ok":true}'

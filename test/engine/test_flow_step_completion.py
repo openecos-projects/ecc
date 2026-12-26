@@ -460,6 +460,19 @@ class TestRunStepReturnContract:
         assert persisted_step["state"] == StateEnum.Success.value
         assert observer.completed == [(StateEnum.Success, None)]
 
+    def test_headless_step_commits_success(self, monkeypatch, tmp_path):
+        from chipcompiler.tools.ecc.headless import save_headless
+
+        output = self._valid_route_output(tmp_path)
+        output.geometry_manifest = tmp_path / "output/geometry/geometry.manifest"
+        flow, workspace, step = self._make_flow(tmp_path, "routing", "ecc", output)
+        monkeypatch.setattr(tools, "run_step", lambda **_: save_headless(step, None, None, None))
+        monkeypatch.setattr(tools, "save_layout_image", lambda **_: True)
+        monkeypatch.setattr(tools, "build_step_metrics", lambda **_: StepMetrics(data={}))
+        assert flow.run_step(step) == StateEnum.Success
+        assert json.loads(workspace.flow.path.read_text())["steps"][0]["state"] == "Success"
+        assert not output.geometry_manifest.exists()
+
     def test_sizer_bool_return_keeps_success_contract(self, monkeypatch, tmp_path):
         output_dir = tmp_path / "output"
         output_dir.mkdir()

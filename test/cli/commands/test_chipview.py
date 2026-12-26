@@ -3,11 +3,12 @@ from pathlib import Path
 
 import pytest
 
+from chipcompiler.cli import main as cli_main
 from chipcompiler.cli.command_handlers import chipview
 from chipcompiler.cli.core.inputs import ChipviewInput, OutputOptions, ProjectOptions
 from chipcompiler.cli.core.types import CommandContext, OutputMode
-from test.flow_fixture import step_fields
-from test.geometry_fixture import V2_COUNTS, V2_FILES
+from test.flow_fixture import current_flow_document
+from test.geometry_fixture import V2_COUNTS, V2_FILES, write_manifest
 
 
 def _context(workspace: Path) -> CommandContext:
@@ -20,50 +21,13 @@ def _context(workspace: Path) -> CommandContext:
     )
 
 
-def _manifest(geometry: Path, version: int = 1) -> None:
-    geometry.mkdir(parents=True, exist_ok=True)
-    files = {
-        "meta": "geometry.meta.bin",
-        "shapes": "geometry.shapes.bin",
-        "owners": "geometry.owners.bin",
-        "payload": "geometry.payload.bin",
-        "names": "geometry.names.bin",
-        "name_index": "geometry.name_index.bin",
-        "sidmap": "geometry.sidmap.bin",
-    }
-    lines = [f"schema_version={version}", "shape_count=1", "owner_count=1", "payload_size=1"]
-    if version == 2:
-        files.update(V2_FILES, grids="geometry.grids.txt")
-        lines.extend(f"{key}={value}" for key, value in V2_COUNTS.items())
-    else:
-        files["view"] = "geometry.view.bin"
-    for name in files.values():
-        (geometry / name).write_bytes(b"x")
-    lines.extend(f"{key}={value}" for key, value in files.items())
-    (geometry / "geometry.manifest").write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-
-def _workspace(tmp_path: Path, *, step: str = "routing", version: int = 1) -> Path:
+def _workspace(tmp_path: Path, *, step: str = "routing", version: int = 2) -> Path:
     workspace = tmp_path / "workspace"
     step_dir = workspace / f"{step}_ecc" / "output"
-    _manifest(step_dir / "geometry", version)
+    write_manifest(step_dir / "geometry", version)
     (workspace / "home").mkdir(parents=True)
-    (workspace / "home" / "flow.json").write_text(
-        json.dumps(
-            {
-                "schema_version": 3,
-                "steps": [
-                    {
-                        "name": step,
-                        "tool": "ecc",
-                        "state": "Success",
-                        **step_fields(step, "ecc"),
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
+    flow = current_flow_document([{"name": step, "tool": "ecc", "state": "Success"}])
+    (workspace / "home" / "flow.json").write_text(json.dumps(flow), encoding="utf-8")
     return workspace
 
 
@@ -73,6 +37,94 @@ def _input(step: str = "routing") -> ChipviewInput:
         project=ProjectOptions(),
         step=step,
     )
+
+
+def test_materialize_only_cli_json_without_viewer(tmp_path, manifest_stubs, capsys, monkeypatch):
+    workspace = _workspace(tmp_path)
+    manifest_stubs.write(tmp_path, [manifest_stubs.entry(tmp_path, workspace.name)])
+    monkeypatch.delenv("DISPLAY", raising=False)
+    code = cli_main.run(
+        [
+            "chipview",
+            "--project",
+            str(tmp_path),
+            "--workspace",
+            workspace.name,
+            "--step",
+            "routing",
+            "--materialize-only",
+            "--json",
+        ]
+    )
+    (result,) = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert result["disk_bytes"] > 0 and result["timings_ms"]["total"] > 0
+    assert result == {
+        "manifest": str(workspace / "routing_ecc/output/geometry/geometry.manifest"),
+        "cache_hit": True,
+        "schema_version": 2,
+        "disk_bytes": result["disk_bytes"],
+        "timings_ms": result["timings_ms"],
+    }
+
+
+def test_materialize_only_cold_cli_uses_declared_workspace_def(
+    edit_workspace, manifest_stubs, monkeypatch, capsys
+):
+    from chipcompiler.engine.workspace.edit import worker
+
+    project = edit_workspace.parent
+    name = edit_workspace.name
+    manifest_stubs.write(project, [manifest_stubs.entry(project, name)])
+    (source,) = edit_workspace.glob("*/output/gcd_routing.def.gz")
+    manifest = source.parent / "geometry/geometry.manifest"
+    manifest.unlink()
+    source.with_name("a.pre_edit.def.gz").write_bytes(b"not the published DEF")
+
+    def export(self, output_dir, *, schema_version, **kwargs):
+        assert self.design == b"original"
+        write_manifest(output_dir, schema_version, epoch=8)
+        return True
+
+    monkeypatch.setattr(worker.ECCToolsModule, "geometry_snapshot_save", export)
+    args = [
+        "chipview",
+        "--project",
+        str(project),
+        "--workspace",
+        name,
+        "--step",
+        "routing",
+        "--materialize-only",
+        "--json",
+    ]
+    for hit in (False, True):
+        code = cli_main.run(args)
+        (result,) = json.loads(capsys.readouterr().out)
+        assert code == 0, result
+        assert (result["manifest"], result["cache_hit"], result["schema_version"]) == (
+            str(manifest),
+            hit,
+            2,
+        )
+
+
+def test_chipview_materializes_before_viewer(tmp_path, monkeypatch):
+    workspace = _workspace(tmp_path)
+    manifest = workspace / "routing_ecc/output/geometry/geometry.manifest"
+    manifest.unlink()
+    (manifest.parent.parent / "gcd_routing.def.gz").write_bytes(b"design")
+
+    def materialize(root, name):
+        assert (root, name) == (workspace, "routing")
+        return {"manifest": str(write_manifest(manifest.parent))}
+
+    monkeypatch.setattr(chipview, "materialize_step_geometry", materialize)
+    monkeypatch.setattr(chipview, "_resolve_viewer", lambda env: (Path("viewer"), "test"))
+    monkeypatch.setattr(chipview, "_require_display", lambda: None)
+    monkeypatch.setattr(chipview, "_launch_viewer", lambda *args: {"pid": 42})
+    result = chipview.chipview(_input("routing_ecc"), _context(workspace))
+    assert result.records[0]["pid"] == 42
 
 
 def test_chipview_rejects_missing_display(tmp_path, monkeypatch):
@@ -116,7 +168,7 @@ def test_chipview_reports_unknown_step(tmp_path, monkeypatch):
 
 
 def test_chipview_rejects_incomplete_geometry_manifest(tmp_path, monkeypatch):
-    workspace = _workspace(tmp_path)
+    workspace = _workspace(tmp_path, version=1)
     manifest = workspace / "routing_ecc/output/geometry/geometry.manifest"
     manifest.write_text(
         manifest.read_text(encoding="utf-8").replace("geometry.view.bin", "missing.view.bin"),
@@ -138,12 +190,13 @@ def test_chipview_rejects_incomplete_geometry_manifest(tmp_path, monkeypatch):
         ("view", ""),
         ("view", "geometry.meta.bin"),
         ("instance_count", "-1"),
-        ("schema_version", "3"),
+        ("wire_count", "-1"),
+        ("schema_version", "99"),
         ("via_instances", "../outside.bin"),
     ],
 )
 def test_chipview_rejects_invalid_v2_manifest(tmp_path, key, value):
-    workspace = _workspace(tmp_path, version=2)
+    workspace = _workspace(tmp_path)
     manifest = workspace / "routing_ecc/output/geometry/geometry.manifest"
     (manifest.parent.parent / "outside.bin").touch()
     lines = [line for line in manifest.read_text().splitlines() if not line.startswith(f"{key}=")]
@@ -159,7 +212,7 @@ def test_chipview_rejects_invalid_v2_manifest(tmp_path, key, value):
 
 @pytest.mark.parametrize("invalid_path", ["absolute", "symlink", "duplicate"])
 def test_chipview_rejects_unsafe_or_ambiguous_v2_paths(tmp_path, invalid_path):
-    workspace = _workspace(tmp_path, version=2)
+    workspace = _workspace(tmp_path)
     geometry = workspace / "routing_ecc/output/geometry"
     manifest = geometry / "geometry.manifest"
     instances = geometry / V2_FILES["instances"]

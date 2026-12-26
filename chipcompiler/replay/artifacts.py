@@ -4,29 +4,15 @@ from pathlib import Path
 
 from chipcompiler.replay.integrity import fingerprint
 from chipcompiler.replay.storage import within
-from chipcompiler.tools.geometry import AUXILIARY_FILES, CORE_FILES, INSTANCING_FILES, read_manifest
-
-GEOMETRY_FILES = {
-    *CORE_FILES,
-    *AUXILIARY_FILES,
-    *INSTANCING_FILES,
-    "view",
-    "drc",
-    "clock_tree_meta",
-    "clock_tree_nodes",
-    "clock_tree_edges",
-    "clock_tree_timing",
-    "clock_tree_strings",
-}
+from chipcompiler.tools.geometry import manifest_version, read_manifest, side_files
 
 
 def reference_geometry(source: Path) -> dict:
     """Bind the existing snapshot by content; reruns invalidate the recording."""
     fields = read_manifest(source)
+    manifest_version(fields)
     files = {source.name: fingerprint(source)}
-    for key in sorted(
-        (GEOMETRY_FILES & fields.keys()) | {key for key in fields if key.startswith("display.")}
-    ):
+    for key in sorted(side_files(fields)):
         value = fields[key]
         if not value:
             continue

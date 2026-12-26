@@ -4,13 +4,14 @@ import inspect
 from collections.abc import Callable
 from typing import Any
 
+from chipcompiler.tools.geometry import check_version
+
 
 def schema_kwargs(function: Callable, key: str, version: int | None) -> dict[str, Any]:
     """Check before calling: retrying a mutating edit after TypeError is unsafe."""
     if version is None:
         return {}
-    if version not in (1, 2):
-        raise ValueError(f"Unsupported {key}: {version}")
+    check_version(version, key)
     try:
         parameters = inspect.signature(function).parameters
     except (TypeError, ValueError):

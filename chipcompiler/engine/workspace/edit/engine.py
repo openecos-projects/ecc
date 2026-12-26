@@ -34,7 +34,7 @@ from chipcompiler.engine.workspace.lifecycle import (
 )
 from chipcompiler.tools.ecc.builder import GEOMETRY_MANIFEST_FILENAME, build_step
 from chipcompiler.tools.ecc.clock_tree import clock_tree_stage_for_step
-from chipcompiler.tools.geometry import read_manifest
+from chipcompiler.tools.geometry import manifest_version, read_manifest
 from chipcompiler.utility.workspace_lock import workspace_lock
 
 
@@ -78,10 +78,9 @@ def _geometry_schema_version(output: Path) -> int | None:
     # Shape IDs belong to the published geometry, not the edit patch format.
     try:
         fields = read_manifest(output / "geometry" / GEOMETRY_MANIFEST_FILENAME)
+        return manifest_version(fields)
     except (OSError, ValueError):
         return None
-    version = fields.get("schema_version")
-    return int(version) if version in ("1", "2") else None
 
 
 def _worker(workspace, step, action, patch, source, stage):
