@@ -83,7 +83,7 @@ def test_every_step_rebuilds_from_its_request(tmp_path, monkeypatch):
 def test_sta_accepts_the_filled_design_and_rcx_parasitics(tmp_path):
     flow = _wired_flow(tmp_path)
     write_response(
-        tmp_path / "18_rcx_ecc",
+        tmp_path / "13_rcx_ecc",
         StepResponse(
             step="rcx",
             tool="ecc",
@@ -103,11 +103,11 @@ def test_sta_accepts_the_filled_design_and_rcx_parasitics(tmp_path):
 
     # The design comes from filler; each design data item from the step that
     # provided it.
-    assert request.design_source == UpstreamResponse("13_filler_ecc", None)
+    assert request.design_source == UpstreamResponse("08_filler_ecc", None)
     assert dict(request.upstream) == {
-        DesignState.FILLED: UpstreamResponse("13_filler_ecc", None),
-        DesignState.CLOCK_TREE: UpstreamResponse("09_cts_ecc", None),
-        AnalysisData.PARASITICS: UpstreamResponse("18_rcx_ecc", "attempt-rcx"),
+        DesignState.FILLED: UpstreamResponse("08_filler_ecc", None),
+        DesignState.CLOCK_TREE: UpstreamResponse("06_cts_placeopt", None),
+        AnalysisData.PARASITICS: UpstreamResponse("13_rcx_ecc", "attempt-rcx"),
     }
     assert request.final_step is False
 
@@ -121,7 +121,7 @@ def test_a_request_accepts_only_the_run_the_ledger_claims(tmp_path):
     """
     flow = _wired_flow(tmp_path)
     write_response(
-        tmp_path / "18_rcx_ecc",
+        tmp_path / "13_rcx_ecc",
         StepResponse(
             step="rcx",
             tool="ecc",
@@ -138,7 +138,7 @@ def test_a_request_accepts_only_the_run_the_ledger_claims(tmp_path):
 
     step, request = _request(flow, StepEnum.STA.value)
 
-    assert request.upstream[AnalysisData.PARASITICS] == UpstreamResponse("18_rcx_ecc", None)
+    assert request.upstream[AnalysisData.PARASITICS] == UpstreamResponse("13_rcx_ecc", None)
     assert AnalysisData.PARASITICS in missing_design_data(request, step, declared_spef=None)
 
 
@@ -169,10 +169,10 @@ def test_emir_links_the_pdn_and_power_to_the_steps_that_produced_them(tmp_path):
     _step, request = _request(_wired_flow(tmp_path), StepEnum.EMIR.value)
 
     assert {item: source.step_directory for item, source in request.upstream.items()} == {
-        DesignState.FILLED: "13_filler_ecc",
+        DesignState.FILLED: "08_filler_ecc",
         DesignState.PDN: "04_post_floorplan_ecc",
-        AnalysisData.POWER: "20_power_analysis_ecc",
-        AnalysisData.PARASITICS: "18_rcx_ecc",
+        AnalysisData.POWER: "15_power_analysis_ecc",
+        AnalysisData.PARASITICS: "13_rcx_ecc",
     }
 
 
@@ -180,6 +180,6 @@ def test_routing_links_legality_to_the_last_legalizing_step(tmp_path):
     _step, request = _request(_wired_flow(tmp_path), StepEnum.ROUTING.value)
 
     assert {item: source.step_directory for item, source in request.upstream.items()} == {
-        DesignState.LEGAL: "11_timing_optimization_placeopt",
-        DesignState.CLOCK_TREE: "09_cts_ecc",
+        DesignState.LEGAL: "06_cts_placeopt",
+        DesignState.CLOCK_TREE: "06_cts_placeopt",
     }

@@ -218,7 +218,7 @@ def test_skipped_extend_to_does_not_fail_as_non_canonical(tmp_path):
     from chipcompiler.rtl2gds.builder import rtl2gds_step_names
 
     all_steps = rtl2gds_step_names()
-    skipped_step = "diff_opt"
+    skipped_step = "post_route_lec"
     end_index = all_steps.index(skipped_step) - 1
     run_dir = tmp_path / "ws_skip"
     _bounded_existing_workspace(run_dir, step_count=end_index + 1, skip_steps=[skipped_step])

@@ -24,7 +24,7 @@ def test_every_flow_step_has_a_policy():
 
 def test_only_a_canonical_inserted_step_has_the_lec_policy():
     lec = FLOW_STEP_POLICIES[StepEnum.LEC.value]
-    assert [flow_step_policy(name) for name in ("lec@synthesis", "lec@timing_optimization")] == [
+    assert [flow_step_policy(name) for name in ("lec@synthesis", "lec@routing")] == [
         lec,
         lec,
     ]
@@ -94,7 +94,7 @@ def test_skipped_steps_hand_their_input_to_the_next_enabled_step():
         {
             "start_step": "placement",
             "end_step": "routing",
-            "skip_steps": ["diff_opt", "diff_sizing", "cts"],
+            "skip_steps": ["cts"],
         }
     )
     records = ledger.get("steps", [])
@@ -104,7 +104,5 @@ def test_skipped_steps_hand_their_input_to_the_next_enabled_step():
         step["name"]: resolver.input_step_name(index) for index, step in enumerate(records)
     } == {
         "placement": None,
-        "legalization": "placement",
-        "timing_optimization": "legalization",
-        "routing": "timing_optimization",
+        "routing": "placement",
     }

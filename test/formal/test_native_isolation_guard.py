@@ -61,6 +61,10 @@ _ALLOWLIST = {
         "legalize_layout",
     ): "Sizer legalization inside worker",
     (
+        "chipcompiler.tools.ecc_placeopt.runner",
+        "_export_geometry_snapshot",
+    ): "placeopt geometry snapshot export inside worker",
+    (
         "chipcompiler.engine.workspace.edit.worker",
         "execute",
     ): "one-shot layout edit worker",

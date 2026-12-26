@@ -6,17 +6,17 @@ import pytest
 
 from chipcompiler.cli import main as cli_main
 
-REASON = "the path contains whitespace, which Sizer (preplace, timing_optimization) cannot read: "
+REASON = "the path contains whitespace, which Sizer (placement, routing) cannot read: "
 
 
 def _new_project(tmp_path, monkeypatch, directory="project", *, preset=None):
-    from chipcompiler.data import SkippableStepEnum, StepEnum, ToolName
+    from chipcompiler.data import StepEnum, ToolName
     from chipcompiler.rtl2gds import builder as rtl2gds_builder
 
     # Exercise the legacy Sizer whitespace guard even though default rtl2gds uses ecc-placeopt.
     sizer_chain = tuple(
         (step, ToolName.SIZER.value)
-        if step in {StepEnum.PREPLACE, SkippableStepEnum.TIMING_OPT}
+        if step in {StepEnum.PLACEMENT, StepEnum.ROUTING}
         else (step, tool)
         for step, tool in rtl2gds_builder._RTL2GDS_CHAIN
     )

@@ -232,10 +232,7 @@ def test_create_workspace_persists_dynamic_flow_steps(
     flow_data = json_read(workspace_dir / "home" / "flow.json")
     assert [step["name"] for step in flow_data["steps"]] == [
         "placement",
-        "diff_sizing",
         "cts",
-        "legalization",
-        "timing_optimization",
         "routing",
         "filler",
         "lvs",
@@ -244,10 +241,7 @@ def test_create_workspace_persists_dynamic_flow_steps(
     assert [step["tool"] for step in flow_data["steps"]] == [
         "placeopt",
         "placeopt",
-        "ecc",
         "placeopt",
-        "placeopt",
-        "ecc",
         "ecc",
         "ecc",
         "ecc",
@@ -378,9 +372,7 @@ def test_create_workspace_non_contiguous_flow_seeds_both_stores_contiguous(
         "pre_floorplan",
         "macro_placement",
         "post_floorplan",
-        "preplace",
         "placement",
-        "diff_sizing",
         "cts",
     ]
     assert workspace.parameters.data["_flow"] == {"start": "synthesis", "end": "cts"}
@@ -413,10 +405,7 @@ def test_create_workspace_derives_dynamic_flow_from_boundaries(
     flow_data = json_read(workspace_dir / "home" / "flow.json")
     assert [step["name"] for step in flow_data["steps"]] == [
         "placement",
-        "diff_sizing",
         "cts",
-        "legalization",
-        "timing_optimization",
         "routing",
         "filler",
         "lvs",
@@ -497,7 +486,7 @@ def test_create_workspace_from_step_output_copies_only_origin_inputs_and_rebuild
         pdk_root=pdk_root,
         flow_config={
             "start_step": "placement",
-            "end_step": "legalization",
+            "end_step": "routing",
         },
     )
     assert workspace is not None
@@ -512,9 +501,8 @@ def test_create_workspace_from_step_output_copies_only_origin_inputs_and_rebuild
     flow_data = json_read(workspace_dir / "home" / "flow.json")
     assert [step["name"] for step in flow_data["steps"]] == [
         "placement",
-        "diff_sizing",
         "cts",
-        "legalization",
+        "routing",
     ]
     assert all(step["state"] == "Unstart" for step in flow_data["steps"])
     assert all(step["runtime"] == "" for step in flow_data["steps"])
@@ -550,16 +538,14 @@ def test_build_flow_for_dynamic_workspace_initializes_step_metadata_files(
     build_flow_for_workspace(workspace)
 
     step_dir = StepDirectories.at(workspace_dir).path("cts")
-    assert step_dir.name == "01_cts_ecc"
+    assert step_dir.name == "01_cts_placeopt"
     step_subflow = json_read(step_dir / "subflow.json")
     step_checklist = json_read(step_dir / "checklist.json")
     home_checklist = json_read(workspace_dir / "home" / "checklist.json")
 
     assert [step["name"] for step in step_subflow["steps"]] == [
-        "load data",
-        "run CTS",
+        "run placeopt",
         "save data",
-        "analysis",
     ]
     assert all(step["state"] == "Unstart" for step in step_subflow["steps"])
     assert step_checklist["schema_version"] == 3

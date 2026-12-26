@@ -105,7 +105,7 @@ def test_a_diff_opt_value_invalidates_from_diff_opt_and_keeps_placement(
     } == {"placement": baseline, "diff_opt": other}
 
 
-def test_a_sizer_hold_value_keeps_preplace_through_legalization_successful(
+def test_a_hold_value_keeps_placement_successful_and_invalidates_from_cts(
     tmp_path, minimal_ics55_pdk_factory, monkeypatch
 ) -> None:
     from chipcompiler.tools import eda
@@ -123,33 +123,32 @@ def test_a_sizer_hold_value_keeps_preplace_through_legalization_successful(
         1,
         {"timing_opt.hold_margin": 0.2},
         (),
-        step_id="timing_optimization",
+        step_id="cts",
     )
 
-    assert _states(updated) == _states_from(workspace, "timing_optimization")
+    assert _states(updated) == _states_from(workspace, "cts")
     states = _states(updated)
-    assert [
-        states[step] for step in ("preplace", "placement", "diff_sizing", "cts", "legalization")
-    ] == ["Success"] * 5
-    assert states["timing_optimization"] == "Unstart"
+    assert states["placement"] == "Success"
+    assert states["cts"] == "Unstart"
+    assert states["routing"] == "Unstart"
 
 
 @pytest.mark.parametrize(
     "edit",
     [
         lambda directory: apply_workspace_parameters(
-            directory, 1, {"legalization:place.target_density": 0.6}, ()
+            directory, 1, {"routing:place.target_density": 0.6}, ()
         ),
         lambda directory: apply_workspace_parameters(
-            directory, 1, {"place.target_density": 0.6}, (), step_id="legalization"
+            directory, 1, {"place.target_density": 0.6}, (), step_id="routing"
         ),
         lambda directory: update_workspace_step_configuration(
-            directory, 1, "legalization", {"place.target_density": 0.6}
+            directory, 1, "routing", {"place.target_density": 0.6}
         ),
     ],
     ids=["qualified", "step_id", "step_configuration"],
 )
-def test_no_dreamplace_parameter_is_settable_at_legalization(
+def test_no_placement_density_parameter_is_settable_at_routing(
     tmp_path, minimal_ics55_pdk_factory, edit
 ) -> None:
     workspace, _ = _workspace(tmp_path, minimal_ics55_pdk_factory)

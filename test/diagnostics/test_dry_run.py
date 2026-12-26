@@ -1,5 +1,5 @@
 def test_create_plan_and_step_scoping(inspect_project, monkeypatch):
-    from chipcompiler.data import SkippableStepEnum, StepEnum, ToolName
+    from chipcompiler.data import StepEnum, ToolName
     from chipcompiler.rtl2gds import builder as rtl2gds_builder
 
     rc, report = inspect_project(
@@ -13,7 +13,7 @@ def test_create_plan_and_step_scoping(inspect_project, monkeypatch):
     # Legacy Sizer flows still reject whitespace workspace paths in dry-run preflight.
     sizer_chain = tuple(
         (step, ToolName.SIZER.value)
-        if step in {StepEnum.PREPLACE, SkippableStepEnum.TIMING_OPT}
+        if step in {StepEnum.PLACEMENT, StepEnum.ROUTING}
         else (step, tool)
         for step, tool in rtl2gds_builder._RTL2GDS_CHAIN
     )

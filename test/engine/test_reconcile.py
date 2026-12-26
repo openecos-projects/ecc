@@ -324,35 +324,43 @@ def test_adoption_failure_is_an_error_not_a_tolerated_stale_target(tmp_path, mon
 
 
 class TestSkipPolicyReconcile:
-    """Policy-driven targets: default-skip reproduces post-#280 ledgers;
-    skipped ledger steps are inert, never removed or re-inserted."""
+    """Policy-driven targets: skipped ledger steps are inert, never removed
+    or re-inserted."""
 
-    def test_default_policy_reproduces_ledger_without_diff_opt(self, tmp_path):
-        without_diff_opt = [(name, tool) for name, tool in RTL2GDS_STEPS if name != "diff_opt"]
+    def test_skip_policy_reproduces_ledger_without_post_route_lec(self, tmp_path):
+        without_lec = [(name, tool) for name, tool in RTL2GDS_STEPS if name != "post_route_lec"]
+        section = {"preset": "rtl2gds", "skip_steps": ["post_route_lec"]}
 
-        workspace_dir = _write_workspace(
-            tmp_path, without_diff_opt, flow_section={"preset": "rtl2gds"}
-        )
+        workspace_dir = _write_workspace(tmp_path, without_lec, flow_section=section)
 
-        result = reconcile_workspace(workspace_dir, {"preset": "rtl2gds"})
+        result = reconcile_workspace(workspace_dir, section)
         assert result.outcome == "no_op"
 
-    def test_ledger_with_diff_opt_stays_runnable_under_default_policy(self, tmp_path):
+    def test_ledger_with_post_route_lec_stays_runnable_when_skipped(self, tmp_path):
         workspace_dir = _write_workspace(
             tmp_path, RTL2GDS_STEPS, flow_section={"preset": "rtl2gds"}
         )
 
-        result = reconcile_workspace(workspace_dir, {"preset": "rtl2gds"})
+        result = reconcile_workspace(
+            workspace_dir,
+            {"preset": "rtl2gds", "skip_steps": ["post_route_lec"]},
+        )
 
         assert result.outcome == "no_op"
-        # The ledger keeps its diff_opt entry: policy changes never remove steps.
+        # The ledger keeps its post_route_lec entry: policy changes never remove steps.
         names = [step["name"] for step in _flow_steps(workspace_dir)]
-        assert "diff_opt" in names
+        assert "post_route_lec" in names
 
-    def test_a_ledger_without_diff_opt_never_gains_it_when_policy_enables_it(self, tmp_path):
-        without_diff_opt = [(name, tool) for name, tool in RTL2GDS_STEPS if name != "diff_opt"]
+    def test_a_ledger_without_post_route_lec_never_gains_it_when_policy_enables_it(self, tmp_path):
+        without_lec = [(name, tool) for name, tool in RTL2GDS_STEPS if name != "post_route_lec"]
         workspace_dir = _write_workspace(
-            tmp_path, without_diff_opt, flow_section={"start": "synthesis", "end": "harden"}
+            tmp_path,
+            without_lec,
+            flow_section={
+                "start": "synthesis",
+                "end": "harden",
+                "skip_steps": ["post_route_lec"],
+            },
         )
 
         result = reconcile_workspace(
@@ -362,10 +370,10 @@ class TestSkipPolicyReconcile:
 
         assert result.outcome == "mismatch"
         names = [step["name"] for step in _flow_steps(workspace_dir)]
-        assert "diff_opt" not in names
+        assert "post_route_lec" not in names
 
     def test_partial_ledger_with_lec_appends_only_the_missing_suffix(self, tmp_path):
-        prefix = RTL2GDS_STEPS[: RTL2GDS_STEPS.index(("cts", "ecc")) + 1]
+        prefix = RTL2GDS_STEPS[: RTL2GDS_STEPS.index(("cts", "placeopt")) + 1]
         states = ["Success"] * len(prefix)
         workspace_dir = _write_workspace(
             tmp_path, prefix, states=states, flow_section={"preset": "rtl2gds"}
@@ -379,8 +387,6 @@ class TestSkipPolicyReconcile:
         assert result.appended == tuple(name for name, _tool in RTL2GDS_STEPS[len(prefix) :])
 
     def test_declared_policy_extends_the_target_chain(self, tmp_path):
-        # A workspace declaring skip_steps=[] gets a target WITH diff_opt: a
-        # ledger without it extends by the suffix after the last kept step.
         prefix = RTL2GDS_STEPS[:2]  # Synthesis, pre_floorplan
         workspace_dir = _write_workspace(
             tmp_path,
@@ -400,14 +406,14 @@ class TestTargetPrefixWithSkippedLedgerSteps:
         """A skipped ledger entry before the target boundary must not shift
         the state evaluation: an unfinished in-range step means resume, not
         no_op."""
-        ledger = RTL2GDS_STEPS  # full chain including diff_opt
+        ledger = RTL2GDS_STEPS  # full chain including post_route_lec
         target_end = next(
-            index for index, (name, _tool) in enumerate(RTL2GDS_STEPS) if name == "rcx"
+            index for index, (name, _tool) in enumerate(RTL2GDS_STEPS) if name == "sta"
         )
-        # Everything finished except filler: inside the target range by
-        # name, but shifted out of a positional slice by the skipped diff_opt.
+        # Everything finished except rcx: inside the target range by name,
+        # but shifted out of a positional slice by the skipped post_route_lec.
         unfinished = next(
-            index for index, (name, _tool) in enumerate(RTL2GDS_STEPS) if name == "filler"
+            index for index, (name, _tool) in enumerate(RTL2GDS_STEPS) if name == "rcx"
         )
         states = ["Unstart" if index == unfinished else "Success" for index in range(len(ledger))]
         assert unfinished < target_end
@@ -417,7 +423,7 @@ class TestTargetPrefixWithSkippedLedgerSteps:
 
         result = reconcile_workspace(
             workspace_dir,
-            {"start": "synthesis", "end": "rcx", "skip_steps": ["diff_opt"]},
+            {"start": "synthesis", "end": "sta", "skip_steps": ["post_route_lec"]},
         )
 
         assert result.outcome == "resume"
@@ -469,11 +475,10 @@ def test_a_malformed_lec_engine_stays_an_invalid_workspace_config(tmp_path):
     )
 
 
-@pytest.mark.parametrize("anchor", ["synthesis", "cts", "diff_opt"])
+@pytest.mark.parametrize("anchor", ["synthesis", "placement", "cts"])
 def test_a_ledger_without_a_flow_target_keeps_its_inserted_steps(tmp_path, anchor):
     # No [flow] in home/params.toml: the target is derived from the ledger,
-    # whose inserted step is no range boundary but an insertion. The default
-    # policy skips diff_opt: its ledger entry and its check are both inert.
+    # whose inserted step is no range boundary but an insertion.
     names = [name for name, _tool in RTL2GDS_STEPS]
     ledger = _with_lec_after(anchor, RTL2GDS_STEPS[: names.index(anchor) + 2])
     workspace_dir = _write_workspace(tmp_path, ledger, flow_section=None)
@@ -498,12 +503,8 @@ class TestInsertedStepReconcile:
 
         assert [name for name, _tool in entries] == [
             "placement",
-            "diff_opt",
-            "diff_sizing",
             "cts",
             "lec@cts",
-            "legalization",
-            "timing_optimization",
             "routing",
         ]
 
@@ -529,16 +530,16 @@ class TestInsertedStepReconcile:
 
     def test_skipping_an_anchor_leaves_its_check_inert(self, tmp_path):
         names = [name for name, _tool in RTL2GDS_STEPS]
-        ledger = _with_lec_after("diff_opt", RTL2GDS_STEPS[: names.index("diff_sizing") + 1])
+        ledger = _with_lec_after("cts", RTL2GDS_STEPS[: names.index("routing") + 1])
         section = {
             "start": "synthesis",
-            "end": "diff_sizing",
+            "end": "routing",
             "skip_steps": [],
-            "insert_steps": ["lec@diff_opt"],
+            "insert_steps": ["lec@cts"],
         }
         workspace_dir = _write_workspace(tmp_path, ledger, flow_section=section)
 
-        result = reconcile_workspace(workspace_dir, {**section, "skip_steps": ["diff_opt"]})
+        result = reconcile_workspace(workspace_dir, {**section, "skip_steps": ["cts"]})
 
         assert (result.outcome, result.error) == ("no_op", None)
 
@@ -568,10 +569,10 @@ class TestInsertedStepReconcile:
         workspace_dir = _write_workspace(tmp_path, ledger, flow_section=section)
 
         result = reconcile_workspace(
-            workspace_dir, {**section, "end": "legalization", "insert_steps": ["lec@legalization"]}
+            workspace_dir, {**section, "end": "routing", "insert_steps": ["lec@routing"]}
         )
 
         assert (result.outcome, result.appended) == (
             "extended",
-            ("legalization", "lec@legalization"),
+            ("routing", "lec@routing"),
         )

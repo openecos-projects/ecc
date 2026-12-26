@@ -61,12 +61,10 @@ def test_workspace_spec_discovery_and_validation_are_canonical_and_side_effect_f
     flows = {flow["flowId"]: flow for flow in discovery["flowDefinitions"]}
     rtl2gds = flows["rtl2gds"]
     assert set(rtl2gds["skippableStepIds"]) == {
-        "diff_opt",
         "post_route_lec",
-        "timing_optimization",
     }
     assert set(rtl2gds["skippableStepIds"]) <= set(rtl2gds["stepIds"])
-    assert rtl2gds["defaultSkippedStepIds"] == ["diff_opt"]
+    assert rtl2gds["defaultSkippedStepIds"] == []
     assert result["issues"] == []
     assert len(result["resolvedWorkspaceSpec"]["pdk"]["contentHash"]) == 64
     assert str(pdk) not in json.dumps(result["resolvedWorkspaceSpec"])
@@ -503,9 +501,9 @@ def test_workspace_spec_create_and_update_materialize_step_directories(
         "synthesis_yosys",
         "pre_floorplan_ecc",
         "macro_placement_ecc",
-        "preplace_placeopt",
-        "timing_optimization_placeopt",
-        "routing_ecc",
+        "placement_placeopt",
+        "cts_placeopt",
+        "routing_placeopt",
         "harden_ecc",
     ]
     _assert_step_directories(target, expected_directories)

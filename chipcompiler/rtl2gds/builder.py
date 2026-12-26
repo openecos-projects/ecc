@@ -23,12 +23,17 @@ from chipcompiler.data.types import INSERTED_STEP_MARK
 #: One built chain entry: (step, tool, state).
 BuiltStep = tuple[StepBaseEnum | str, str, StateEnum | str]
 
-_NO_CLOCK_SKIP_STEPS: Final = frozenset(
+_NO_CLOCK_SKIP_STEPS: Final = frozenset({StepEnum.CTS.value})
+
+# Legacy steps retired from the default rtl2gds chain; accepted and dropped in
+# skip_steps so existing ecc.toml, project.json, params.toml, and CLI flags stay valid.
+_RETIRED_SKIP_STEPS: Final = frozenset(
     {
+        StepEnum.LEC.value,
         StepEnum.PREPLACE.value,
         SkippableStepEnum.DIFF_OPT.value,
         StepEnum.DIFF_SIZING.value,
-        StepEnum.CTS.value,
+        StepEnum.LEGALIZATION.value,
         SkippableStepEnum.TIMING_OPT.value,
     }
 )
@@ -89,14 +94,9 @@ _RTL2GDS_CHAIN: Final[tuple[tuple[StepBaseEnum, str | None], ...]] = (
     (StepEnum.PRE_FLOORPLAN, ToolName.ECC.value),
     (StepEnum.MACRO_PLACEMENT, ToolName.ECC.value),
     (StepEnum.POST_FLOORPLAN, ToolName.ECC.value),
-    (StepEnum.PREPLACE, ToolName.PLACEOPT.value),
     (StepEnum.PLACEMENT, ToolName.PLACEOPT.value),
-    (SkippableStepEnum.DIFF_OPT, ToolName.PLACEOPT.value),
-    (StepEnum.DIFF_SIZING, ToolName.PLACEOPT.value),
-    (StepEnum.CTS, ToolName.ECC.value),
-    (StepEnum.LEGALIZATION, ToolName.PLACEOPT.value),
-    (SkippableStepEnum.TIMING_OPT, ToolName.PLACEOPT.value),
-    (StepEnum.ROUTING, ToolName.ECC.value),
+    (StepEnum.CTS, ToolName.PLACEOPT.value),
+    (StepEnum.ROUTING, ToolName.PLACEOPT.value),
     (StepEnum.FILLER, ToolName.ECC.value),
     (StepEnum.LVS, ToolName.ECC.value),
     (StepEnum.DRC, ToolName.ECC.value),
@@ -196,7 +196,7 @@ def normalize_skip_steps(raw: object) -> tuple[str, ...]:
         if not isinstance(entry, str):
             raise ValueError(f"skip_steps entries must be strings, not {entry!r}")
         requested.add(entry.strip())
-    requested.discard(StepEnum.LEC.value)
+    requested -= _RETIRED_SKIP_STEPS
     chain_names = rtl2gds_step_names()
     unknown = sorted(requested - set(chain_names))
     if unknown:

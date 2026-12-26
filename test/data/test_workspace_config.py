@@ -352,15 +352,15 @@ def test_flow_section_skip_steps_three_states_round_trip(tmp_path):
         "end": "harden",
         "skip_steps": [],
     }
-    assert _round_trip({"preset": "rtl2gds", "skip_steps": ["diff_opt"]}) == {
+    assert _round_trip({"preset": "rtl2gds", "skip_steps": ["cts"]}) == {
         "preset": "rtl2gds",
-        "skip_steps": ["diff_opt"],
+        "skip_steps": ["cts"],
     }
 
 
 def test_flow_section_policy_only_skip_steps_is_valid():
-    assert validate_flow_config({"skip_steps": ["diff_opt"]}) == {"skip_steps": ["diff_opt"]}
-    assert flow_range_of({"skip_steps": ["diff_opt"]}) is None
+    assert validate_flow_config({"skip_steps": ["cts"]}) == {"skip_steps": ["cts"]}
+    assert flow_range_of({"skip_steps": ["cts"]}) is None
 
 
 def test_flow_section_keeps_the_lec_engine():
@@ -402,12 +402,12 @@ def test_preset_section_may_skip_its_first_step_but_not_its_final_step():
 
 def test_flow_section_from_flow_config_carries_declared_skip():
     section = flow_section_from_flow_config(
-        {"start_step": "placement", "end_step": "routing", "skip_steps": ["timing_optimization"]}
+        {"start_step": "placement", "end_step": "routing", "skip_steps": ["cts"]}
     )
     assert section == {
         "start": "placement",
         "end": "routing",
-        "skip_steps": ["timing_optimization"],
+        "skip_steps": ["cts"],
     }
 
     # An undeclared policy stays absent; the code default keeps applying.
@@ -512,17 +512,17 @@ def test_save_drops_null_list_elements_with_a_warning(tmp_path):
 
 def test_flow_section_rejects_skipped_step_as_range_boundary():
     with pytest.raises(WorkspaceFlowTargetError, match="cannot bound the flow range"):
-        validate_flow_config({"start": "synthesis", "end": "diff_opt", "skip_steps": ["diff_opt"]})
+        validate_flow_config({"start": "synthesis", "end": "cts", "skip_steps": ["cts"]})
     # Same rule when the boundary step is the start.
     with pytest.raises(WorkspaceFlowTargetError, match="cannot bound the flow range"):
-        validate_flow_config({"start": "diff_opt", "end": "harden", "skip_steps": ["diff_opt"]})
+        validate_flow_config({"start": "cts", "end": "harden", "skip_steps": ["cts"]})
     # A skipped step INSIDE the range is fine.
     assert validate_flow_config(
-        {"start": "synthesis", "end": "cts", "skip_steps": ["diff_opt"]}
+        {"start": "synthesis", "end": "routing", "skip_steps": ["cts"]}
     ) == {
         "start": "synthesis",
-        "end": "cts",
-        "skip_steps": ["diff_opt"],
+        "end": "routing",
+        "skip_steps": ["cts"],
     }
 
 

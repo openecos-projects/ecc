@@ -19,13 +19,13 @@ _RTL2GDS = preset_chain("rtl2gds")
 
 
 def test_plan_marks_skipped_and_optional_steps():
-    plan = plan_flow(_RTL2GDS, skip_steps=["diff_opt"], start="placement", end="diff_sizing")
+    plan = plan_flow(_RTL2GDS, skip_steps=["cts"], start="placement", end="routing")
 
     assert plan == FlowPlan(
         steps=(
             PlannedStep("placement", "placeopt", enabled=True, optional=False),
-            PlannedStep("diff_opt", "placeopt", enabled=False, optional=True),
-            PlannedStep("diff_sizing", "placeopt", enabled=True, optional=False),
+            PlannedStep("cts", "placeopt", enabled=False, optional=False),
+            PlannedStep("routing", "placeopt", enabled=True, optional=False),
         ),
         available=frozenset(
             {
@@ -37,7 +37,14 @@ def test_plan_marks_skipped_and_optional_steps():
                 DesignState.PDN,
             }
         ),
-        violations=(),
+        violations=(
+            PlanViolation(
+                "routing",
+                Severity.WARNING,
+                frozenset({DesignState.CLOCK_TREE}),
+                ("cts",),
+            ),
+        ),
     )
 
 
@@ -65,17 +72,16 @@ def test_skipping_cts_degrades_timing_steps_and_names_cts_as_the_fix():
 
 
 def test_unlegalized_clock_tree_blocks_routing_and_names_every_legalizing_fix():
-    plan = plan_flow(_RTL2GDS, skip_steps=["diff_opt", "legalization", "timing_optimization"])
+    plan = plan_flow(_RTL2GDS, skip_steps=["placement", "cts"])
 
-    # diff_opt legalizes too, but CTS runs after it, so enabling it is no fix.
     error = PlanViolation(
         "routing",
         Severity.ERROR,
         frozenset({DesignState.LEGAL}),
-        ("timing_optimization", "legalization"),
+        ("cts", "placement"),
     )
     assert plan.errors == (error,)
-    assert error.message() == "routing requires legal; enable timing_optimization or legalization"
+    assert error.message() == "routing requires legal; enable cts or placement"
 
 
 def test_leading_steps_are_supplied_by_the_entry_inputs():
@@ -151,17 +157,15 @@ def test_an_inserted_step_follows_its_step_and_is_enabled_with_it():
         skip_steps=["cts"],
         inserted=inserted_chain(["lec@placement", "lec@cts"]),
         start="placement",
-        end="legalization",
+        end="routing",
     )
 
     assert plan.steps == (
         PlannedStep("placement", "placeopt", enabled=True, optional=False),
         PlannedStep("lec@placement", "kepler_formal", enabled=True, optional=True, inserted=True),
-        PlannedStep("diff_opt", "placeopt", enabled=True, optional=True),
-        PlannedStep("diff_sizing", "placeopt", enabled=True, optional=False),
-        PlannedStep("cts", "ecc", enabled=False, optional=False),
+        PlannedStep("cts", "placeopt", enabled=False, optional=False),
         PlannedStep("lec@cts", "kepler_formal", enabled=False, optional=True, inserted=True),
-        PlannedStep("legalization", "placeopt", enabled=True, optional=False),
+        PlannedStep("routing", "placeopt", enabled=True, optional=False),
     )
     # An inserted step is declared by insert_steps, never skipped.
     assert (plan.skip_steps, plan.insert_steps) == (("cts",), ("lec@placement", "lec@cts"))

@@ -227,12 +227,12 @@ FLOW_STEP_POLICIES: Final[dict[str, FlowStepPolicy]] = {
         requires=_data(DesignState.PLACED),
         legality=PlacementLegality.LEGALIZED,
     ),
-    # Inserted clock buffers are left for the legalization step.
+    # Unified ecc-placeopt CTS includes post-CTS incremental legalization and optimization.
     StepEnum.CTS.value: FlowStepPolicy(
         FlowStepCategory.PNR,
         requires=_data(DesignState.PLACED),
         provides=_data(DesignState.CLOCK_TREE),
-        legality=PlacementLegality.NEEDS_LEGALIZATION,
+        legality=PlacementLegality.LEGALIZED,
     ),
     StepEnum.LEGALIZATION.value: FlowStepPolicy(
         FlowStepCategory.PNR,
@@ -421,9 +421,10 @@ def default_flow_step_category(step: StepBaseEnum | str) -> FlowStepCategory:
     return policy.category if policy is not None else FlowStepCategory.PNR
 
 
-# New flows skip placement-parasitic diff_opt by default. An explicit skip
-# list replaces this policy; existing ledgers are preserved.
-DEFAULT_SKIP_STEPS: Final = (SkippableStepEnum.DIFF_OPT.value,)
+# New flows run the streamlined 3-stage unified ecc-placeopt chain with no
+# steps skipped by default. An explicit skip list replaces this policy;
+# existing ledgers are preserved.
+DEFAULT_SKIP_STEPS: Final = ()
 
 #: The post-harden steps that write a new tapeout GDS, in chain order.
 POST_HARDEN_GDS_STEPS: Final[tuple[str, ...]] = (

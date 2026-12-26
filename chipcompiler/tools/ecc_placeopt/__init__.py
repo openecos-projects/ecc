@@ -103,6 +103,8 @@ STEP_CONFIG_READS = {
         ConfigRead("cts"),
         ConfigRead("sizer"),
         ConfigRead("sta", ("liberty",)),
+        ConfigRead("routing", ("RT", "-bottom_routing_layer")),
+        ConfigRead("routing", ("RT", "-top_routing_layer")),
     ),
     StepEnum.LEGALIZATION: _LEGALIZATION_READS,
     SkippableStepEnum.TIMING_OPT: _TIMING_OPT_READS,

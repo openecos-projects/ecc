@@ -45,23 +45,23 @@ def test_the_post_filler_stage_is_bracketed_and_lettered():
     lines = _render(_view())
 
     assert [_row(lines, step).split()[1:3] for step in ("lvs", "drc", "rcx")] == [
-        ["13a", "+"],
-        ["13b", "|"],
-        ["13e", "+"],
+        ["9a", "+"],
+        ["9b", "|"],
+        ["9e", "+"],
     ]
-    assert _row(lines, "sta").split()[1:3] == ["14a", "+"]
-    assert _row(lines, "power_analysis").split()[1:3] == ["14b", "+"]
+    assert _row(lines, "sta").split()[1:3] == ["10a", "+"]
+    assert _row(lines, "power_analysis").split()[1:3] == ["10b", "+"]
     assert _LEGEND in lines
 
 
 def test_a_step_alone_in_its_stage_has_a_bare_number_and_no_bracket():
-    assert _row(_render(_view()), "routing").split()[:4] == ["[x]", "11", "routing", "ecc"]
+    assert _row(_render(_view()), "routing").split()[:4] == ["[x]", "7", "routing", "placeopt"]
 
 
 def test_the_table_lists_producers_and_the_check_tag():
     lines = _render(_view())
 
-    assert "timing_optimization, cts" in _row(lines, "routing")
+    assert "cts" in _row(lines, "routing")
     assert _row(lines, "sta").split()[4:] == ["ecc", "rcx,", "cts", "check"]
     assert "(rtl)" in _row(lines, "synthesis")
 
@@ -70,28 +70,28 @@ def test_the_label_and_bracket_share_one_column_aligned_to_the_widest_label():
     lines = _render(_view())
 
     assert [_row(lines, step)[5:10].rstrip() for step in ("filler", "lvs", "drc", "rcx")] == [
-        "12",
-        "13a +",
-        "13b |",
-        "13e +",
+        "8",
+        "9a  +",
+        "9b  |",
+        "9e  +",
     ]
 
 
 def test_a_disabled_step_has_an_empty_number_and_the_stages_renumber():
     lines = _render(_view(skip=[*DEFAULT_SKIP_STEPS, "cts"]))
 
-    assert _row(lines, "cts").split()[:4] == ["[", "]", "cts", "ecc"]
-    assert _row(lines, "legalization").split()[1] == "8"
-    assert _row(lines, "harden").split()[1] == "15"
+    assert _row(lines, "cts").split()[:4] == ["[", "]", "cts", "placeopt"]
+    assert _row(lines, "routing").split()[1] == "6"
+    assert _row(lines, "harden").split()[1] == "11"
 
 
 def test_a_disabled_step_inside_a_parallel_stage_keeps_the_bracket_continuous():
     lines = _render(_view(skip=[*DEFAULT_SKIP_STEPS, "drc"]))
 
     assert [_row(lines, step).split()[:3] for step in ("lvs", "drc", "antenna_check")] == [
-        ["[x]", "13a", "+"],
+        ["[x]", "9a", "+"],
         ["[", "]", "|"],
-        ["[x]", "13b", "|"],
+        ["[x]", "9b", "|"],
     ]
     assert _LEGEND in lines
 
@@ -101,8 +101,8 @@ def test_a_disabled_step_before_a_parallel_stage_is_outside_the_bracket():
 
     assert [_row(lines, step).split()[:3] for step in ("lvs", "drc", "rcx")] == [
         ["[", "]", "lvs"],
-        ["[x]", "13a", "+"],
-        ["[x]", "13d", "+"],
+        ["[x]", "9a", "+"],
+        ["[x]", "9d", "+"],
     ]
 
 
@@ -127,7 +127,7 @@ def test_the_legend_states_how_many_steps_of_a_stage_run_at_once(max_parallel_st
 
     assert [line for line in lines if "+...+" in line] == [legend]
     # The stage labels and brackets show whatever the value.
-    assert _row(lines, "lvs").split()[1:3] == ["13a", "+"]
+    assert _row(lines, "lvs").split()[1:3] == ["9a", "+"]
 
 
 def test_no_legend_for_one_at_a_time_without_a_parallel_stage():
@@ -236,7 +236,7 @@ def _expected_rows(view: StatusView) -> list[list[str]]:
     ],
 )
 def test_a_narrow_terminal_wraps_every_cell_without_cutting_a_word(view):
-    lines = _render(view, width=110)
+    lines = _render(view, width=96)
 
     assert not any("…" in line for line in lines if line != _LEGEND)
     assert len([line for line in lines if line.startswith(("[", " "))]) > len(view.steps) + 1
@@ -259,7 +259,7 @@ def test_piped_output_is_as_wide_as_the_table_needs():
 
     lines = out.getvalue().splitlines()
     assert not any("…" in line for line in lines if line != _LEGEND)
-    assert "timing_optimization, cts" in _row(lines, "routing")
+    assert "cts" in _row(lines, "routing")
     assert "check - optional" in _row(lines, "post_route_lec")
 
 
@@ -287,7 +287,7 @@ def test_an_inserted_lec_row_follows_its_step_and_is_tagged_inserted():
 
     assert _row(lines, "lec@cts").split() == [
         "[x]",
-        "9",
+        "7",
         "lec@cts",
         "kepler_formal",
         "cts,",

@@ -48,9 +48,9 @@ def test_code_default_policy_is_not_rechecked(tmp_path):
 
 
 def test_selection_missing_required_data_is_a_config_error(tmp_path):
-    cfg = _config(tmp_path, 'skip_steps = ["legalization", "timing_optimization"]\n')
+    cfg = _config(tmp_path, 'skip_steps = ["routing"]\n')
 
-    expected = "flow.skip_steps: routing requires legal; enable timing_optimization or legalization"
+    expected = "flow.skip_steps: filler requires routed; enable routing"
     assert selection_errors(cfg, None) == [expected]
     assert expected in validate_project_config(cfg)
 

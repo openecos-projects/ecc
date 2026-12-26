@@ -116,7 +116,18 @@ def _make_workspace(
             "hold_margin": 0.05,
             "dont_use": ["*DEL*", "*X0*"],
             "setup_stage": {"global_routing_rc": {"corner": "TYP/Cworst"}},
-            "hold_stage": {"global_routing_rc": {"corner": "MIN/Cbest"}},
+            "hold_stage": {
+                "global_routing_rc": {
+                    "corner": "MIN/Cbest",
+                    "layers": {
+                        "MET2": {
+                            "resistance_ohm_per_um": 0.1,
+                            "capacitance_pf_per_um": 0.0001,
+                        }
+                    },
+                    "vias": {},
+                }
+            },
             "placeopt": {"sta_threads": 4, "rt_threads": 4, "dr_mode": "fresh"},
         }
     )
@@ -127,7 +138,14 @@ def _make_workspace(
         SimpleNamespace(
             directory=ws_dir,
             design=SimpleNamespace(name="demo_top", top_module="demo_top"),
-            pdk=SimpleNamespace(root=pdk_dir, libs=[typ_lib], tech=None, lefs=[], sdc=sdc_file),
+            pdk=SimpleNamespace(
+                root=pdk_dir,
+                libs=[typ_lib],
+                tech=None,
+                lefs=[],
+                sdc=sdc_file,
+                config_variant="",
+            ),
             config={
                 "db": db_json,
                 "dreamplace": dp_json,
@@ -136,7 +154,7 @@ def _make_workspace(
                 StepEnum.ROUTING.value: rt_json,
                 StepEnum.STA.value: sta_json,
             },
-            flow=SimpleNamespace(read_only=False, data={"steps": []}),
+            flow=SimpleNamespace(read_only=False, data={"steps": []}, steps=lambda: []),
             parameters=SimpleNamespace(
                 data={} if geometry_snapshot else {"geometry": {"snapshot": False}},
                 path=None,
@@ -661,7 +679,8 @@ pathlib.Path(arg("--telemetry-json")).write_text(json.dumps({{
 
     cases = (
         (StepEnum.PREPLACE.value, "unified_flow", None, "preplace"),
-        (StepEnum.CTS.value, "ccopt_unified", "cts", "cts"),
+        (StepEnum.CTS.value, "ccopt_unified", None, None),
+        (StepEnum.ROUTING.value, "route_opt_unified", None, None),
         (SkippableStepEnum.TIMING_OPT.value, "route_opt_unified", "global_route", "post_gr"),
     )
     for step_name, expected_mode, expected_resume, expected_stop in cases:
@@ -915,6 +934,92 @@ pathlib.Path(arg("--telemetry-json")).write_text(json.dumps({
     assert step.subflow.steps[1]["state"] == StateEnum.Imcomplete.value
     assert not step.output.geometry_manifest.exists()
     assert step.output.def_ is not None and not Path(step.output.def_).exists()
+
+
+def test_certified_three_stage_cli_flag_parity(tmp_path):
+    """3-stage unified flow (placement, cts, routing) emits certified CLI flags by default."""
+    ws = _make_workspace(tmp_path, sizer_cfg={"max_fanout": 32, "max_utilization": 0.96})
+    in_def = tmp_path / "in.def"
+    in_def.write_text("VERSION 5.8 ;\nDESIGN demo_top ;\nEND DESIGN\n", encoding="utf-8")
+
+    # 1. placement -> place_opt_unified with Phase-2 physyn, 2-tier HFN, ConeOpt, and RT config
+    pl = build_step(ws, StepEnum.PLACEMENT.value, in_def, None)
+    build_step_space(pl)
+    build_step_config(ws, pl)
+    pl_argv = json.loads(placeopt_cmd_manifest_path(pl).read_text(encoding="utf-8"))["argv"]
+    assert pl_argv[:2] == ["--mode", "place_opt_unified"]
+    assert "--rt-config" in pl_argv
+    assert pl_argv[pl_argv.index("--phase2-engine") + 1] == "physyn"
+    assert pl_argv[pl_argv.index("--phase2-max-cones") + 1] == "10"
+    assert pl_argv[pl_argv.index("--enable-two-tier-hfn") + 1] == "1"
+    assert pl_argv[pl_argv.index("--cone-opt-windows") + 1] == "2"
+    assert pl_argv[pl_argv.index("--cone-opt-area-budget") + 1] == "0.03"
+    assert "--dr-mode" not in pl_argv
+
+    # 2. cts -> ccopt_unified through post_cts with post-CTS opt enabled
+    cts = build_step(ws, StepEnum.CTS.value, in_def, None)
+    build_step_space(cts)
+    build_step_config(ws, cts)
+    cts_argv = json.loads(placeopt_cmd_manifest_path(cts).read_text(encoding="utf-8"))["argv"]
+    assert cts_argv[:2] == ["--mode", "ccopt_unified"]
+    assert "--cts-config" in cts_argv
+    assert "--stop-after" not in cts_argv
+    assert cts_argv[cts_argv.index("--enable-post-cts-opt") + 1] == "1"
+
+    # 3. routing -> route_opt_unified through resident DR by default
+    rt = build_step(ws, StepEnum.ROUTING.value, in_def, None)
+    build_step_space(rt)
+    build_step_config(ws, rt)
+    rt_argv = json.loads(placeopt_cmd_manifest_path(rt).read_text(encoding="utf-8"))["argv"]
+    assert rt_argv[:2] == ["--mode", "route_opt_unified"]
+    assert "--rt-config" in rt_argv
+    assert "--stop-after" not in rt_argv
+    assert rt_argv[rt_argv.index("--enable-detailed-route") + 1] == "1"
+    assert rt_argv[rt_argv.index("--dr-mode") + 1] == "resident"
+
+
+def test_pdk_override_macro_and_io_hold_libs_preserved(tmp_path):
+    """Extra pdk.overrides.libs macros and ICS55 v2 FF IO libs are forwarded to ecc-placeopt."""
+    ws = _make_workspace(tmp_path)
+    lib_dir = tmp_path / "pdk" / "lib"
+    std_tt = lib_dir / "ics55_tt_v1p2_25c_basic_nldm.lib"
+    std_ff = lib_dir / "ics55_ff_v1p32_-40c_basic_nldm.lib"
+    io_tt = lib_dir / "ics55_io_tt_v1p2_v3p3_25c_nldm.lib"
+    io_ff = lib_dir / "ics55_io_ff_v1p32_v3p63_m40c_nldm.lib"
+    sram_lib = lib_dir / "sram_4096x64.lib"
+    for p in (std_tt, std_ff, io_tt, io_ff, sram_lib):
+        p.write_text("library(x) {}\n", encoding="utf-8")
+
+    Path(ws.config[StepEnum.STA.value]).write_text(
+        json.dumps(
+            {
+                "liberty": [
+                    {"corner": "TYP", "rc_corner": "Cworst", "path": [str(std_tt)]},
+                    {"corner": "MIN", "rc_corner": "Cbest", "path": [str(std_ff)]},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    ws.pdk.libs = [std_tt, io_tt, sram_lib]
+    ws.pdk.config_variant = "ics55-v2"  # type: ignore[attr-defined]
+
+    in_def = tmp_path / "in.def"
+    in_def.write_text("VERSION 5.8 ;\nDESIGN demo_top ;\nEND DESIGN\n", encoding="utf-8")
+    step = build_step(ws, StepEnum.PLACEMENT.value, in_def, None)
+    build_step_space(step)
+    argv = build_placeopt_argv(ws, step)
+
+    late_libs = [argv[i + 1] for i, tok in enumerate(argv) if tok == "--lib"]
+    early_libs = [argv[i + 1] for i, tok in enumerate(argv) if tok == "--min-lib"]
+    assert str(std_tt) in late_libs
+    assert str(io_tt) in late_libs
+    assert str(sram_lib) in late_libs
+    assert str(std_ff) in early_libs
+    assert str(io_ff) in early_libs
+    assert str(sram_lib) in early_libs
+    assert str(std_tt) not in early_libs
+    assert str(io_tt) not in early_libs
 
 
 def test_real_binary_smoke_if_configured():

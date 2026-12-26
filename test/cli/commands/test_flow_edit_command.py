@@ -25,9 +25,13 @@ def _edit(capsys, project_dir, *args):
 
 def test_toggles_write_every_flow_key_explicitly(capsys, create_cli_project):
     project_dir = create_cli_project()
+    with open(os.path.join(project_dir, "ecc.toml"), "a") as f:
+        f.write('skip_steps = ["post_route_lec"]\n')
     before = _toml(project_dir)
 
-    rc, records = _edit(capsys, project_dir, "--disable", "cts", "--enable", "diff_opt", "--yes")
+    rc, records = _edit(
+        capsys, project_dir, "--disable", "cts", "--enable", "post_route_lec", "--yes"
+    )
 
     assert rc == 0
     assert records[0] == {
@@ -39,7 +43,7 @@ def test_toggles_write_every_flow_key_explicitly(capsys, create_cli_project):
         "skip_steps": ["cts"],
         "insert_steps": [],
         "max_parallel_steps": 4,
-        "enabled": ["diff_opt"],
+        "enabled": ["post_route_lec"],
         "disabled": ["cts"],
         "inserted": [],
         "removed": [],
@@ -69,19 +73,17 @@ def test_selection_missing_required_data_is_not_written(capsys, create_cli_proje
     with open(os.path.join(project_dir, "ecc.toml")) as f:
         before = f.read()
 
-    rc, records = _edit(
-        capsys, project_dir, "--disable", "legalization", "--disable", "timing_optimization"
-    )
+    rc, records = _edit(capsys, project_dir, "--disable", "routing")
 
     assert rc == 1
     assert records == [
         {
             "kind": "error",
             "error": "flow_selection_invalid",
-            "step": "routing",
-            "missing": ["legal"],
-            "fixes": ["timing_optimization", "legalization"],
-            "reason": "routing requires legal; enable timing_optimization or legalization",
+            "step": "filler",
+            "missing": ["routed"],
+            "fixes": ["routing"],
+            "reason": "filler requires routed; enable routing",
         }
     ]
     with open(os.path.join(project_dir, "ecc.toml")) as f:
@@ -133,7 +135,7 @@ def test_max_parallel_steps_alone_is_written_and_the_rest_of_ecc_toml_stays(
             "path": os.path.join(project_dir, "ecc.toml"),
             "preset": "rtl2gds",
             "lec_engine": "kepler_formal",
-            "skip_steps": ["diff_opt"],
+            "skip_steps": [],
             "insert_steps": [],
             "max_parallel_steps": 1,
             "enabled": [],
@@ -146,7 +148,7 @@ def test_max_parallel_steps_alone_is_written_and_the_rest_of_ecc_toml_stays(
     assert after["flow"] == {
         "preset": "rtl2gds",
         "lec_engine": "kepler_formal",
-        "skip_steps": ["diff_opt"],
+        "skip_steps": [],
         "max_parallel_steps": 1,
     }
     assert {key: value for key, value in after.items() if key != "flow"} == {
@@ -175,7 +177,7 @@ def test_the_flag_and_toggles_are_written_together(capsys, create_cli_project):
     assert rc == 0
     assert (records[0]["disabled"], records[0]["max_parallel_steps"]) == (["cts"], 3)
     flow = _toml(project_dir)["flow"]
-    assert (flow["skip_steps"], flow["max_parallel_steps"]) == (["diff_opt", "cts"], 3)
+    assert (flow["skip_steps"], flow["max_parallel_steps"]) == (["cts"], 3)
 
 
 def test_max_parallel_steps_without_a_terminal_needs_yes(capsys, create_cli_project):
@@ -218,9 +220,7 @@ def test_the_flag_with_a_selection_missing_required_data_is_not_written(capsys, 
         capsys,
         project_dir,
         "--disable",
-        "legalization",
-        "--disable",
-        "TimingOpt",
+        "routing",
         "--max-parallel-steps",
         "2",
         "--yes",
@@ -264,8 +264,8 @@ def test_a_dumb_terminal_cannot_draw_the_checkbox(capsys, monkeypatch, create_cl
     assert "flow_edit_requires_terminal" in capsys.readouterr().out
 
 
-#: Down from Synthesis to diff_opt, the one step skipped by default.
-_TO_DIFF_OPT = "\x1b[B" * 6
+#: Down from Synthesis to post_route_lec (index 11).
+_TO_POST_ROUTE_LEC = "\x1b[B" * 11
 
 
 def _scripted_terminal(monkeypatch, keys):
@@ -283,10 +283,10 @@ def _scripted_terminal(monkeypatch, keys):
 @pytest.mark.parametrize(
     ("args", "keys"),
     [
-        # One read may hold several keys: enable diff_opt (row 7), save, confirm.
-        ([], [_TO_DIFF_OPT + " ", "\r", "y"]),
-        (["--enable", "diff_opt"], ["y"]),
-        (["--yes"], [_TO_DIFF_OPT + " ", "\r"]),
+        # One read may hold several keys: disable post_route_lec (row 12), save, confirm.
+        ([], [_TO_POST_ROUTE_LEC + " ", "\r", "y"]),
+        (["--disable", "post_route_lec"], ["y"]),
+        (["--yes"], [_TO_POST_ROUTE_LEC + " ", "\r"]),
     ],
 )
 def test_terminal_selection_is_written_once_confirmed(
@@ -299,7 +299,7 @@ def test_terminal_selection_is_written_once_confirmed(
 
     assert rc == 0
     assert "+ wrote [flow] to" in capsys.readouterr().out
-    assert _toml(project_dir)["flow"]["skip_steps"] == []
+    assert _toml(project_dir)["flow"]["skip_steps"] == ["post_route_lec"]
 
 
 def test_the_checkbox_saves_the_chosen_max_parallel_steps(capsys, monkeypatch, create_cli_project):
@@ -315,12 +315,12 @@ def test_the_checkbox_saves_the_chosen_max_parallel_steps(capsys, monkeypatch, c
     assert _toml(project_dir)["flow"] == {
         "preset": "rtl2gds",
         "lec_engine": "kepler_formal",
-        "skip_steps": ["diff_opt"],
+        "skip_steps": [],
         "max_parallel_steps": 2,
     }
 
 
-@pytest.mark.parametrize("keys", [["\r", "y"], [_TO_DIFF_OPT + " ", "\r", "y"]])
+@pytest.mark.parametrize("keys", [["\r", "y"], [_TO_POST_ROUTE_LEC + " ", "\r", "y"]])
 def test_the_checkbox_keeps_the_current_value_unless_asked(
     capsys, monkeypatch, create_cli_project, keys
 ):
@@ -374,7 +374,7 @@ def test_declined_selection_is_not_written(capsys, monkeypatch, create_cli_proje
     project_dir = create_cli_project()
     with open(os.path.join(project_dir, "ecc.toml")) as f:
         before = f.read()
-    _scripted_terminal(monkeypatch, [_TO_DIFF_OPT + " ", "\r", answer])
+    _scripted_terminal(monkeypatch, [_TO_POST_ROUTE_LEC + " ", "\r", answer])
 
     rc = cli_main.run(["flow", "edit", "--project", project_dir])
 
@@ -425,7 +425,7 @@ def test_plain_records_state_the_written_selection(capsys, create_cli_project):
     assert rc == 0
     assert capsys.readouterr().out.splitlines() == [
         f"record=flow_edit status=written path={os.path.join(project_dir, 'ecc.toml')} "
-        'preset=rtl2gds lec_engine=kepler_formal skip_steps="[\\"diff_opt\\", \\"cts\\"]" '
+        'preset=rtl2gds lec_engine=kepler_formal skip_steps="[\\"cts\\"]" '
         'insert_steps=[] max_parallel_steps=4 enabled=[] disabled="[\\"cts\\"]" '
         "inserted=[] removed=[]",
         *(

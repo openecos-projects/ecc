@@ -107,6 +107,7 @@ _STEP_MODE_SPECS: Mapping[str, PlaceOptModeSpec] = {
     StepEnum.PLACEMENT.value: PlaceOptModeSpec(
         mode="place_opt_unified",
         needs_sta=True,
+        needs_rt_config=True,
         needs_dp_config=True,
         needs_sizer_config=True,
         writes_verilog=True,
@@ -127,8 +128,6 @@ _STEP_MODE_SPECS: Mapping[str, PlaceOptModeSpec] = {
     ),
     StepEnum.CTS.value: PlaceOptModeSpec(
         mode="ccopt_unified",
-        resume_from="cts",
-        stop_after="cts",
         needs_sta=True,
         needs_cts_config=True,
         needs_dp_config=False,
@@ -155,7 +154,6 @@ _STEP_MODE_SPECS: Mapping[str, PlaceOptModeSpec] = {
     ),
     StepEnum.ROUTING.value: PlaceOptModeSpec(
         mode="route_opt_unified",
-        resume_from="global_route",
         needs_sta=True,
         needs_cts_config=False,
         needs_rt_config=True,
@@ -377,20 +375,22 @@ def _resolve_pdk_relative(workspace: Workspace, raw: object) -> Path | None:
     return Path(workspace.directory) / path
 
 
-def _select_sta_corner_libs(
+def _select_sta_corner_group(
     workspace: Workspace,
     corner: str,
     rc_corner: str = "",
-) -> list[Path]:
+) -> dict[str, Any] | None:
     sta_config = _read_json_optional(workspace.config.get(StepEnum.STA.value))
     groups = sta_config.get("liberty", [])
     if not isinstance(groups, list) or not groups:
-        return []
+        return None
     if not any(isinstance(g, dict) and g.get("corner") == corner for g in groups):
-        return []
+        return None
     selected = select_liberty_group(groups, corner, rc_corner)
-    if selected is None:
-        return []
+    return selected if isinstance(selected, dict) else None
+
+
+def _group_lib_paths(selected: Mapping[str, Any], corner: str) -> list[Path]:
     paths: list[Path] = []
     for key in ("path", "min_path" if corner == "MIN" else "max_path"):
         entries = selected.get(key, [])
@@ -401,6 +401,37 @@ def _select_sta_corner_libs(
     return paths
 
 
+def _extra_pdk_override_libs(
+    workspace: Workspace,
+    typ_paths: Sequence[Path],
+) -> list[Path]:
+    """Return ``workspace.pdk.libs`` entries not already covered by the STA TYP group."""
+    pdk_libs = [Path(path) for path in (workspace.pdk.libs or []) if path]
+    if not pdk_libs:
+        return []
+    seen = {str(p.resolve()) if p.exists() else str(p) for p in typ_paths}
+    seen_names = {p.name for p in typ_paths}
+    extras: list[Path] = []
+    for lib in pdk_libs:
+        key = str(lib.resolve()) if lib.exists() else str(lib)
+        if key not in seen and lib.name not in seen_names:
+            extras.append(lib)
+            seen.add(key)
+            seen_names.add(lib.name)
+    return extras
+
+
+def _dedup_paths(paths: Sequence[Path]) -> list[Path]:
+    seen: set[str] = set()
+    result: list[Path] = []
+    for path in paths:
+        key = str(path.resolve()) if path.exists() else str(path)
+        if key not in seen:
+            seen.add(key)
+            result.append(path)
+    return result
+
+
 def _collect_late_libs(workspace: Workspace, sizer_cfg: Mapping[str, Any]) -> list[Path]:
     setup_stage = sizer_cfg.get("setup_stage", {})
     rc_corner = ""
@@ -408,21 +439,56 @@ def _collect_late_libs(workspace: Workspace, sizer_cfg: Mapping[str, Any]) -> li
         gr_rc = setup_stage.get("global_routing_rc", {})
         if isinstance(gr_rc, Mapping):
             rc_corner = str(gr_rc.get("corner", "")).partition("/")[2]
+    typ_group = _select_sta_corner_group(workspace, "TYP", rc_corner)
+    typ_paths = _group_lib_paths(typ_group, "TYP") if typ_group is not None else []
+    extras = _extra_pdk_override_libs(workspace, typ_paths) if typ_paths else []
     for corner in ("TYP", "MAX"):
-        libs = _select_sta_corner_libs(workspace, corner, rc_corner)
-        if libs:
-            return libs
-    return [Path(path) for path in (workspace.pdk.libs or []) if path]
+        group = (
+            typ_group if corner == "TYP" else _select_sta_corner_group(workspace, corner, rc_corner)
+        )
+        if group is not None:
+            libs = _group_lib_paths(group, corner)
+            if libs:
+                return _dedup_paths([*libs, *extras])
+    return _dedup_paths([Path(path) for path in (workspace.pdk.libs or []) if path])
+
+
+def _all_sta_corner_paths(workspace: Workspace, corner: str) -> list[Path]:
+    sta_config = _read_json_optional(workspace.config.get(StepEnum.STA.value))
+    groups = sta_config.get("liberty", [])
+    if not isinstance(groups, list):
+        return []
+    paths: list[Path] = []
+    for group in groups:
+        if isinstance(group, Mapping) and group.get("corner") == corner:
+            paths.extend(_group_lib_paths(group, corner))
+    return paths
 
 
 def _collect_early_libs(workspace: Workspace, sizer_cfg: Mapping[str, Any]) -> list[Path]:
+    from chipcompiler.tools.ecc_sizer.liberty import _IO, hold_libraries
+
     hold_stage = sizer_cfg.get("hold_stage", {})
     rc_corner = ""
     if isinstance(hold_stage, Mapping):
         gr_rc = hold_stage.get("global_routing_rc", {})
         if isinstance(gr_rc, Mapping):
             rc_corner = str(gr_rc.get("corner", "")).partition("/")[2]
-    return _select_sta_corner_libs(workspace, "MIN", rc_corner)
+    selected = _select_sta_corner_group(workspace, "MIN", rc_corner)
+    if selected is None:
+        return []
+    if hasattr(workspace.pdk, "config_variant") and "path" in selected:
+        libs = hold_libraries(workspace.pdk, selected)
+    else:
+        libs = _group_lib_paths(selected, "MIN")
+    typ_paths = _all_sta_corner_paths(workspace, "TYP")
+    if typ_paths:
+        for extra in _extra_pdk_override_libs(workspace, typ_paths):
+            # Dual-supply IO libs are already resolved by hold_libraries(); pass
+            # through remaining macro/PLL override libs so OpenSTA has models.
+            if not _IO.fullmatch(extra.name):
+                libs.append(extra)
+    return _dedup_paths(libs)
 
 
 def _extract_route_layers(
@@ -690,10 +756,12 @@ def build_placeopt_argv(
     if spec.stop_after:
         argv.extend(["--stop-after", spec.stop_after])
 
+    has_dp_config = False
     if spec.needs_dp_config and workspace.config.get("dreamplace"):
         native_dp_cfg = prepare_native_dreamplace_config(workspace, step, spec)
         if native_dp_cfg is not None:
             argv.extend(["--config", str(native_dp_cfg)])
+            has_dp_config = True
 
     db_cfg = workspace.config.get("db")
     if db_cfg:
@@ -792,7 +860,45 @@ def build_placeopt_argv(
         for pattern in _extract_dont_use(sizer_cfg):
             argv.extend(["--dont-use", pattern])
 
-    if spec.needs_rt_config:
+    if (
+        spec.mode in {"unified_flow", "place_opt_unified"}
+        and has_dp_config
+        and spec.resume_from is None
+        and spec.stop_after != "preplace"
+    ):
+        resolved_backend = (
+            (sta_backend or str(placeopt_cfg.get("sta_backend", "opensta"))).strip().lower()
+        )
+        if resolved_backend == "opensta":
+            phase2_engine = str(placeopt_cfg.get("phase2_engine", "physyn")).strip().lower()
+            if phase2_engine and phase2_engine != "legacy":
+                argv.extend(["--phase2-engine", phase2_engine])
+                phase2_max_cones = _positive_int(
+                    placeopt_cfg.get("phase2_max_cones", 10),
+                    field_name="phase2_max_cones",
+                )
+                if phase2_max_cones is not None:
+                    argv.extend(["--phase2-max-cones", str(phase2_max_cones)])
+        two_tier_hfn = placeopt_cfg.get("enable_two_tier_hfn", True)
+        argv.extend(["--enable-two-tier-hfn", "1" if two_tier_hfn else "0"])
+        cone_opt_windows = _positive_int(
+            placeopt_cfg.get("cone_opt_windows", 2),
+            field_name="cone_opt_windows",
+        )
+        if cone_opt_windows is not None:
+            argv.extend(["--cone-opt-windows", str(cone_opt_windows)])
+        cone_opt_budget = _finite_float(
+            placeopt_cfg.get("cone_opt_area_budget", 0.03),
+            field_name="cone_opt_area_budget",
+        )
+        if cone_opt_budget is not None:
+            argv.extend(["--cone-opt-area-budget", f"{cone_opt_budget:g}"])
+
+    if spec.mode == "ccopt_unified":
+        post_cts_opt = placeopt_cfg.get("enable_post_cts_opt", True)
+        argv.extend(["--enable-post-cts-opt", "1" if post_cts_opt else "0"])
+
+    if spec.needs_rt_config and spec.mode in {"unified_flow", "route_opt_unified"}:
         if "enable_detailed_route" in placeopt_cfg:
             enable_dr = placeopt_cfg["enable_detailed_route"]
             if isinstance(enable_dr, bool):
@@ -804,8 +910,18 @@ def build_placeopt_argv(
                     f"invalid ecc-placeopt enable_detailed_route {enable_dr!r}; "
                     "expected bool or 0/1"
                 )
+        elif spec.mode == "route_opt_unified" and spec.stop_after != "post_gr":
+            argv.extend(["--enable-detailed-route", "1"])
+
+        default_dr_mode = (
+            "resident"
+            if spec.mode == "route_opt_unified" and spec.stop_after != "post_gr"
+            else None
+        )
         resolved_dr_mode = dr_mode or (
-            str(placeopt_cfg["dr_mode"]).strip().lower() if placeopt_cfg.get("dr_mode") else None
+            str(placeopt_cfg["dr_mode"]).strip().lower()
+            if placeopt_cfg.get("dr_mode")
+            else default_dr_mode
         )
         if resolved_dr_mode is not None:
             resolved_dr_mode = _DR_MODE_ALIASES.get(resolved_dr_mode, resolved_dr_mode)
@@ -858,3 +974,7 @@ def build_step_config(workspace: Workspace, step: EccStep) -> None:
 
     subflow = PlaceOptSubFlow(workspace=workspace, workspace_step=step)
     subflow.build_sub_flow()
+
+    from .checklist import PlaceOptChecklist
+
+    PlaceOptChecklist(workspace=workspace, workspace_step=step)
