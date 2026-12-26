@@ -26,7 +26,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import AbstractContextManager, nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -83,6 +83,7 @@ __all__ = [
     "decode_raw_crash_bytes",
     "decode_raw_crash_record",
     "inspect_core_dump_policy",
+    "prepare_mirror_log_path",
     "record_invocation",
 ]
 
@@ -160,6 +161,14 @@ def _cancel(_signum, _frame) -> None:
     raise _Cancelled
 
 
+def prepare_mirror_log_path(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise ToolInvocationError(
+            "tool.unsafe_mirror_log", f"Refusing to mirror tool output to symlink: {path}"
+        )
+
+
 @dataclass(eq=False, kw_only=True)
 class ProcessManagedToolRunner:
     """Authoritative ManagedToolRunner implementation (S4)."""
@@ -168,8 +177,18 @@ class ProcessManagedToolRunner:
     merge_stderr: bool = False
     stdout_fd: int | None = None
     mirror_log_path: Path | None = None
+    # A borrowed stream lets a caller synchronize truncation and write a preamble.
+    mirror_stream: BinaryIO | None = None
     stdin_devnull: bool = False
     reply: Callable[[str], str | None] | None = None
+
+    def _open_mirror(self) -> AbstractContextManager[BinaryIO | None]:
+        if self.reply is not None or self.stdout_fd is not None:
+            return nullcontext()
+        if self.mirror_log_path is None:
+            return nullcontext(self.mirror_stream)
+        prepare_mirror_log_path(self.mirror_log_path)
+        return self.mirror_log_path.open("wb")
 
     def _wait(
         self, proc: subprocess.Popen[bytes], spec: InvocationSpec, log: BinaryIO
@@ -336,29 +355,17 @@ class ProcessManagedToolRunner:
                 _child_preexec_setup()
 
             try:
-                use_mirror = (
-                    self.mirror_log_path is not None
-                    and self.reply is None
-                    and self.stdout_fd is None
-                )
-                with stdout_log.open("wb") as out_fh, stderr_log.open("wb") as err_fh:
-                    mirror_fh: BinaryIO | None = None
+                with (
+                    stdout_log.open("wb") as out_fh,
+                    stderr_log.open("wb") as err_fh,
+                    self._open_mirror() as mirror_fh,
+                ):
                     pump_thread: threading.Thread | None = None
-                    if use_mirror:
-                        assert self.mirror_log_path is not None
-                        self.mirror_log_path.parent.mkdir(parents=True, exist_ok=True)
-                        if self.mirror_log_path.is_symlink():
-                            raise ToolInvocationError(
-                                "tool.unsafe_mirror_log",
-                                "Refusing to mirror tool output to symlink: "
-                                f"{self.mirror_log_path}",
-                            )
-                        mirror_fh = self.mirror_log_path.open("wb")
                     try:
                         stdin = subprocess.DEVNULL if self.stdin_devnull else None
                         stdout = (
                             subprocess.PIPE
-                            if (self.reply is not None or use_mirror)
+                            if (self.reply is not None or mirror_fh is not None)
                             else (self.stdout_fd if self.stdout_fd is not None else out_fh)
                         )
                         proc = subprocess.Popen(
@@ -377,7 +384,7 @@ class ProcessManagedToolRunner:
                         os.close(crash_w_fd)
                         crash_w_fd = -1
                         pgid = proc.pid
-                        if use_mirror and proc.stdout is not None and mirror_fh is not None:
+                        if proc.stdout is not None and mirror_fh is not None:
                             pipe_fd = proc.stdout.fileno()
 
                             def _pump_mirror() -> None:
@@ -412,10 +419,6 @@ class ProcessManagedToolRunner:
                     finally:
                         if pump_thread is not None:
                             pump_thread.join(timeout=5.0)
-                        if mirror_fh is not None:
-                            with suppress(OSError):
-                                mirror_fh.flush()
-                            mirror_fh.close()
                 # Drain non-blocking crash pipe after child exit
                 try:
                     crash_pipe_bytes = os.read(crash_r_fd, 4096)

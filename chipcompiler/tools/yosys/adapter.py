@@ -41,6 +41,7 @@ class YosysToolAdapter:
         argv = tuple(str(x) for x in request.get("argv", ()))
         specs: tuple[InvocationSpec, ...] = ()
         if argv:
+            env = request.get("env")
             specs = (
                 InvocationSpec(
                     argv=argv,
@@ -52,9 +53,9 @@ class YosysToolAdapter:
                     tool_version=str(request.get("tool_version", "unknown")),
                     attempt_id=attempt_id,
                     invocation_id=str(request.get("invocation_id", "inv_01")),
-                    env=dict(request.get("env", {}))
-                    if isinstance(request.get("env"), Mapping)
-                    else {},
+                    # Re-inheriting the worker environment would restore keys removed by preflight.
+                    inherit_env=env is None,
+                    env=dict(env) if isinstance(env, Mapping) else {},
                     quarantine_dir=Path(str(request["quarantine_dir"]))
                     if request.get("quarantine_dir")
                     else None,
@@ -88,10 +89,14 @@ class YosysToolAdapter:
         import os
 
         from chipcompiler.data.workspace.logging import log_workspace_step
+        from chipcompiler.replay.log import open_step_log
         from chipcompiler.runtime.protocol.termination import get_active_attempt_id
-        from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner
+        from chipcompiler.runtime.supervisor.managed import (
+            ProcessManagedToolRunner,
+            prepare_mirror_log_path,
+        )
         from chipcompiler.tools.yosys import YosysSubFlow, build_step_config
-        from chipcompiler.tools.yosys.runner import finish_synthesis
+        from chipcompiler.tools.yosys.runner import finish_synthesis, prepare_synthesis
         from chipcompiler.tools.yosys.utility import get_yosys_runtime, yosys_temp_env
 
         build_step_config(workspace, step)
@@ -102,9 +107,8 @@ class YosysToolAdapter:
         attempt_id = str(
             get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step_id}"
         )
-        yosys_cmd, runtime_env = get_yosys_runtime()
-        script_dir = step.script.dir or step.directory
-        if not yosys_cmd or not script_dir:
+
+        def invalid_step() -> StepReport:
             sub_flow.update_step(step_name="run yosys", state=StateEnum.Invalid)
             return StepReport(
                 step_id=step_id,
@@ -112,13 +116,21 @@ class YosysToolAdapter:
                 tool_id=self.manifest.tool_id,
                 status="failed",
             )
+
+        yosys_cmd, runtime_env = get_yosys_runtime()
+        script_dir = step.script.dir or step.directory
+        step_log_path = step.log.file
+        if not yosys_cmd or not script_dir or not step_log_path:
+            return invalid_step()
         # A rerun reuses the workspace. Never seal statistics or run facts from a prior attempt.
         discard_step_analysis_and_checklist(step)
         unlink_owned_file(step.feature.step, expected_parent=step.feature.dir)
         unlink_owned_file(step.feature.stat, expected_parent=step.feature.dir)
-        expected_outputs = reset_netlists(step)
-        step_log_path = step.log.file
-        with yosys_temp_env(runtime_env) as yosys_env:
+        prepare_mirror_log_path(step_log_path)
+        with open_step_log(step_log_path) as log_file, yosys_temp_env(runtime_env) as yosys_env:
+            if not prepare_synthesis(step, yosys_cmd, str(script_dir), yosys_env, log_file):
+                return invalid_step()
+            expected_outputs = reset_netlists(step)
             prepared = self.prepare(
                 {
                     "staging_dir": str(script_dir),
@@ -132,24 +144,18 @@ class YosysToolAdapter:
                 {"upstream_generation_ids": {}},
             )
             if runner is None:
-                managed: ManagedToolRunner = ProcessManagedToolRunner(
-                    merge_stderr=True, mirror_log_path=step_log_path
-                )
-            elif (
+                runner = ProcessManagedToolRunner()
+            if (
                 isinstance(runner, ProcessManagedToolRunner)
-                and runner.mirror_log_path is None
+                and runner.mirror_log_path in (None, step_log_path)
+                and runner.mirror_stream is None
                 and runner.stdout_fd is None
                 and runner.reply is None
-                and step_log_path is not None
             ):
-                managed = ProcessManagedToolRunner(
-                    merge_stderr=True,
-                    mirror_log_path=step_log_path,
-                    stdin_devnull=runner.stdin_devnull,
+                runner = replace(
+                    runner, merge_stderr=True, mirror_log_path=None, mirror_stream=log_file.buffer
                 )
-            else:
-                managed = runner
-            report = self.execute(prepared, managed)
+            report = self.execute(prepared, runner)
         if report.status != "ok":
             sub_flow.update_step(step_name="run yosys", state=StateEnum.Invalid)
             return report

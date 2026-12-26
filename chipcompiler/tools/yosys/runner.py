@@ -4,6 +4,7 @@ import os
 import subprocess
 import zlib
 from pathlib import Path
+from typing import TextIO
 
 from chipcompiler.data.types import StateEnum
 from chipcompiler.data.workspace.layout import YosysStep
@@ -249,6 +250,43 @@ def _run_ecc_synthesis_sta(workspace: Workspace, step: YosysStep, ecc_module=Non
         return False
 
 
+def prepare_synthesis(
+    step: YosysStep,
+    yosys_cmd: list[str],
+    cwd_dir: str,
+    yosys_env: dict[str, str],
+    log_file: TextIO,
+) -> bool:
+    """Validate the configured frontend and anchor Replay after the probes finish."""
+    version_ok, _yosys_version, version_error = check_yosys_version(
+        yosys_cmd=yosys_cmd,
+        yosys_env=yosys_env,
+    )
+    if not version_ok:
+        log_file.write(version_error + "\n")
+        logger.error("%s", version_error)
+        return False
+
+    step_data = getattr(step, "data", None)
+    if getattr(step_data, "requires_slang", True) and not check_slang_support(
+        yosys_cmd=yosys_cmd,
+        cwd_dir=cwd_dir,
+        yosys_env=yosys_env,
+        log_file=log_file,
+    ):
+        return False
+
+    from chipcompiler.replay.capture import anchor_native_capture
+
+    offset = anchor_native_capture()
+    if offset is None:
+        yosys_env.pop("ECC_REPLAY_OFFSET_NS", None)
+    else:
+        yosys_env["ECC_REPLAY_OFFSET_NS"] = offset
+    log_file.flush()
+    return True
+
+
 def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
     """
     Run the synthesis step using yosys.
@@ -299,35 +337,10 @@ def run_step(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
         cmd = yosys_cmd + ["yosys_synthesis.tcl"]
 
         with open_step_log(log_path) as log_file, yosys_temp_env(runtime_env) as yosys_env:
-            version_ok, _yosys_version, version_error = check_yosys_version(
-                yosys_cmd=yosys_cmd,
-                yosys_env=yosys_env,
-            )
-            if not version_ok:
-                log_file.write(version_error + "\n")
-                logger.error("%s", version_error)
+            if not prepare_synthesis(step, yosys_cmd, cwd_dir, yosys_env, log_file):
                 sub_flow.update_step(step_name="run yosys", state=StateEnum.Invalid)
                 return False
-
-            step_data = getattr(step, "data", None)
-            if getattr(step_data, "requires_slang", True) and not check_slang_support(
-                yosys_cmd=yosys_cmd,
-                cwd_dir=cwd_dir,
-                yosys_env=yosys_env,
-                log_file=log_file,
-            ):
-                sub_flow.update_step(step_name="run yosys", state=StateEnum.Invalid)
-                return False
-
-            from chipcompiler.replay.capture import anchor_native_capture
-
-            offset = anchor_native_capture()
-            if offset is None:
-                yosys_env.pop("ECC_REPLAY_OFFSET_NS", None)
-            else:
-                yosys_env["ECC_REPLAY_OFFSET_NS"] = offset
             reset_netlists(step)
-            log_file.flush()
             spec = yosys_invocation(cmd, Path(cwd_dir), yosys_env, "yosys_main")
             runner = ProcessManagedToolRunner(merge_stderr=True, stdout_fd=log_file.fileno())
             returncode = record_invocation(spec, runner.invoke(spec))
