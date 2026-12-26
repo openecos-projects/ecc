@@ -559,3 +559,70 @@ def test_live_klayout_gds_lvs_match_and_mismatch_fail_closed(tmp_path, def_filen
     bad_checklist = post_harden_step_checklist_items(bad_ws, bad_step)
     bad_gate = next(item for item in bad_checklist if item["id"] == "qor.gds_lvs.clean")
     assert bad_gate["state"] == "failed" and bad_gate["blocked"] is True
+
+
+def test_spice_netlist_omits_staggered_and_single_row_bondpad_masters(tmp_path):
+    from chipcompiler.tools.klayout_tool.spice_netlist import generate_spice_netlist
+
+    cdl = tmp_path / "std.cdl"
+    cdl.write_text(".SUBCKT INV A Y VDD VSS\nM1 Y A VDD VDD pmos\n.ENDS INV\n", encoding="utf-8")
+    def_file = tmp_path / "chip.def"
+    def_file.write_text(
+        "VERSION 5.8 ;\nDESIGN chip ;\nUNITS DISTANCE MICRONS 1000 ;\n"
+        "COMPONENTS 4 ;\n"
+        "- u0 INV + PLACED ( 0 0 ) N ;\n"
+        "- IO_BOND_0 PAD_P50_DUP_LINE_B + SOURCE DIST + FIXED ( 0 0 ) N ;\n"
+        "- IO_BOND_1 PAD_P55_DUP_LINE_STAG_B + SOURCE DIST + FIXED ( 30000 0 ) N ;\n"
+        "- IO_BOND_2 PAD_P55_DUP_STAG_T + SOURCE DIST + FIXED ( 60000 0 ) N ;\n"
+        "END COMPONENTS\n"
+        "PINS 2 ;\n- a + NET a ;\n- y + NET y ;\nEND PINS\n"
+        "NETS 2 ;\n- a ( PIN a ) ( u0 A ) ;\n- y ( PIN y ) ( u0 Y ) ;\nEND NETS\n"
+        "END DESIGN\n",
+        encoding="utf-8",
+    )
+    out_spice = tmp_path / "chip.spice"
+    res = generate_spice_netlist(def_file, [cdl], out_spice, top_cell="chip")
+    assert res.emitted_instances == 1
+    assert res.omitted_physical_instances == 3
+
+    # A functional cell named PAD_GPIO missing from CDL MUST fail closed (never omitted).
+    def_pad_gpio = tmp_path / "pad_gpio.def"
+    def_pad_gpio.write_text(
+        "VERSION 5.8 ;\nDESIGN chip ;\nUNITS DISTANCE MICRONS 1000 ;\n"
+        "COMPONENTS 1 ;\n"
+        "- u_gpio PAD_GPIO + PLACED ( 0 0 ) N ;\n"
+        "END COMPONENTS\n"
+        "PINS 1 ;\n- a + NET a ;\nEND PINS\n"
+        "NETS 1 ;\n- a ( PIN a ) ( u_gpio PAD ) ;\nEND NETS\n"
+        "END DESIGN\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="PAD_GPIO"):
+        generate_spice_netlist(def_pad_gpio, [cdl], tmp_path / "fail.spice", top_cell="chip")
+
+    # When PAD_GPIO IS present in CDL, it is emitted as an active instance.
+    cdl_with_gpio = tmp_path / "std_gpio.cdl"
+    cdl_with_gpio.write_text(
+        ".SUBCKT PAD_GPIO PAD VDD VSS\nM1 PAD VDD VSS VSS nmos\n.ENDS PAD_GPIO\n",
+        encoding="utf-8",
+    )
+    res_gpio = generate_spice_netlist(
+        def_pad_gpio, [cdl_with_gpio], tmp_path / "ok_gpio.spice", top_cell="chip"
+    )
+    assert res_gpio.emitted_instances == 1
+    assert "Xu_gpio a VDD VSS PAD_GPIO" in (tmp_path / "ok_gpio.spice").read_text(encoding="utf-8")
+
+    # A known bondpad master with unexpected electrical signal connections in DEF must fail closed.
+    def_conn_bp = tmp_path / "conn_bp.def"
+    def_conn_bp.write_text(
+        "VERSION 5.8 ;\nDESIGN chip ;\nUNITS DISTANCE MICRONS 1000 ;\n"
+        "COMPONENTS 1 ;\n"
+        "- IO_BOND_0 PAD_P50_DUP_LINE_B + SOURCE DIST + FIXED ( 0 0 ) N ;\n"
+        "END COMPONENTS\n"
+        "PINS 1 ;\n- a + NET a ;\nEND PINS\n"
+        "NETS 1 ;\n- a ( PIN a ) ( IO_BOND_0 SIG ) ;\nEND NETS\n"
+        "END DESIGN\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="electrical signal connections"):
+        generate_spice_netlist(def_conn_bp, [cdl], tmp_path / "bad_bp.spice", top_cell="chip")

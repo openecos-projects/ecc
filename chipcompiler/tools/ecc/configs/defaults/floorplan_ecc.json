@@ -38,6 +38,11 @@
             },
             "auto_resize": {
                 "enable": true
+            },
+            "bond_pad": {
+                "enable": false,
+                "spread_for_single_row": true,
+                "exclude_instances": []
             }
         },
     "io_layer_list": []

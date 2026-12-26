@@ -85,6 +85,9 @@ def ics55_v2_signoff_paths(resolved_root: Path) -> SignoffFields:
         "klayout_filler_script": _if_file(Path("pv/klayout/scripts/filler.rb")),
         "klayout_sealring_script": _if_file(Path("pv/klayout/scripts/sealring.py")),
         "cdl": [path for path in cdl_candidates if path.is_file()],
-        "bondpad_lef": _if_file(Path("IP/IO/lef/ics55_bondpad.lef")),
+        "bondpad_lef": (
+            _if_file(Path("IP/IO/lef/IC055L_PAD_1P6M_5IM_T4M2.lef"))
+            or _if_file(Path("IP/IO/lef/ics55_bondpad.lef"))
+        ),
         "bondpad_gds": _if_file(Path("IP/IO/gds/IC055L_PAD_1P6M_5IM_T4M2.gds")),
     }

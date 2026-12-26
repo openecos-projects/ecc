@@ -30,7 +30,7 @@ Scheme = Literal["single_row", "staggered"]
 #: 50 um pitch minus 45 um pads (P50), and 55 um pitch minus 50 um pads (P55).
 PAD_SPACING_UM = 5.0
 
-SCHEME_CELLS: dict[Scheme, dict[PadKind, tuple[str, ...]]] = {
+SCHEME_CELLS: dict[Scheme, dict[str, tuple[str, ...]]] = {
     "single_row": {
         "standard": ("PAD_P50_DUP_LINE_B",),
         "osc": ("PAD_P50_OSC_DUP_LINE",),
@@ -64,7 +64,7 @@ class BondpadPlanError(ValueError):
 @dataclass(frozen=True)
 class BondpadTarget:
     io_cell: str
-    kind: PadKind
+    kind: str
     trans: db.ICplxTrans
 
 
@@ -115,7 +115,7 @@ def _assign(
     chosen: list[tuple[str, BondpadTarget]] = []
     for target in targets:
         clash: BondpadTarget | None = None
-        for variant in SCHEME_CELLS[scheme][target.kind]:
+        for variant in SCHEME_CELLS[scheme].get(target.kind, ()):
             boxes = [target.trans * box for box in pad_footprints(library, variant)]
             clash = next(
                 (
@@ -165,7 +165,7 @@ def _inner_row_conflicts(
     """Report inner-row pads whose conductors touch or crowd core geometry on a layer."""
     conflicts: list[str] = []
     for variant, target in chosen:
-        if variant not in INNER_ROW_CELLS:
+        if variant.removeprefix("Master_") not in INNER_ROW_CELLS:
             continue
         pad_cell = library.cell(variant)
         for lib_layer in library.layer_indexes():

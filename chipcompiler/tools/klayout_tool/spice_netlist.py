@@ -7,12 +7,14 @@ a deterministic SPICE schematic with double-quoted ``.INCLUDE`` paths.
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from chipcompiler.data import StepEnum, Workspace
 from chipcompiler.data.workspace import workspace_config_key_path
+from chipcompiler.data.workspace.floorplan_pdn import resolve_io_cell_definition_path
+from chipcompiler.tools.klayout_tool.bondpads import SCHEME_CELLS
 from chipcompiler.tools.klayout_tool.def_text import (
     extract_def_section,
     read_def_text,
@@ -22,9 +24,12 @@ from chipcompiler.tools.klayout_tool.def_text import (
 from chipcompiler.utility.gzip import read_text_maybe_gzip
 
 _PHYSICAL_ONLY_RE = re.compile(
-    r"^(?:PCORNER|PFILL\w*|FILL[0-9]+\w*|TAP\w*|ENDCAP\w*|PAD_P50_\w*|ics55_sealring)$",
+    r"^(?:PCORNER|PFILL\w*|FILL[0-9]+\w*|TAP\w*|ENDCAP\w*|ics55_sealring)$",
     re.IGNORECASE,
 )
+_KNOWN_BONDPAD_MASTERS: frozenset[str] = frozenset(
+    name for kind_map in SCHEME_CELLS.values() for names in kind_map.values() for name in names
+) | frozenset({"PAD_P50", "PAD_P55"})
 
 _DEFAULT_GLOBAL_CONNECT: dict[str, str] = {
     "VDD": "VDD",
@@ -260,6 +265,22 @@ def _resolve_port_net(
     return f"__unconn_{safe_inst}_{port}", False
 
 
+def load_bondpad_masters(workspace: Workspace) -> set[str]:
+    """Load configured pinless bondpad overlay master names from the workspace IO definition."""
+    def_path = resolve_io_cell_definition_path(workspace)
+    if def_path is None or not def_path.is_file():
+        return set()
+    try:
+        payload = json.loads(def_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"unreadable IO cell definition {def_path}: {exc}") from exc
+    bond_pads = payload.get("bond_pads") if isinstance(payload, dict) else None
+    masters = bond_pads.get("masters") if isinstance(bond_pads, dict) else None
+    if not isinstance(masters, dict):
+        return set()
+    return {str(name) for name in masters if isinstance(name, str) and name}
+
+
 def generate_spice_netlist(
     def_path: Path | str,
     cdl_paths: Sequence[Path | str],
@@ -267,6 +288,7 @@ def generate_spice_netlist(
     *,
     top_cell: str | None = None,
     global_connect: Mapping[str, str] | None = None,
+    extra_physical_masters: Collection[str] | None = None,
 ) -> SpiceNetlistResult:
     """Generate a quoted-``.INCLUDE`` SPICE schematic from DEF and PDK CDL libraries."""
     if not cdl_paths:
@@ -291,11 +313,20 @@ def generate_spice_netlist(
     instance_lines: list[str] = []
     omitted_physical = 0
     library_cells: set[str] = set()
+    allowed_bondpads = _KNOWN_BONDPAD_MASTERS | set(extra_physical_masters or ())
 
     for comp in def_data.components:
         subckt = subckts.get(comp.master)
         if subckt is None:
-            if _PHYSICAL_ONLY_RE.match(comp.master):
+            is_physical = bool(_PHYSICAL_ONLY_RE.match(comp.master)) or (
+                comp.master in allowed_bondpads
+            )
+            if is_physical:
+                if def_data.pin_connections.get(comp.instance):
+                    raise ValueError(
+                        f"Physical-only cell {comp.master!r} (instance {comp.instance!r}) "
+                        "has electrical signal connections in DEF"
+                    )
                 omitted_physical += 1
                 continue
             raise ValueError(
