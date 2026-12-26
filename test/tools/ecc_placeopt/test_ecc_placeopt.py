@@ -53,7 +53,12 @@ def _make_executable(path: Path, body: str) -> Path:
     return path
 
 
-def _make_workspace(tmp_path: Path, *, sizer_cfg: dict[str, Any] | None = None) -> Workspace:
+def _make_workspace(
+    tmp_path: Path,
+    *,
+    sizer_cfg: dict[str, Any] | None = None,
+    geometry_snapshot: bool = False,
+) -> Workspace:
     ws_dir = tmp_path / "ws"
     cfg_dir = ws_dir / "config"
     pdk_dir = tmp_path / "pdk"
@@ -132,7 +137,10 @@ def _make_workspace(tmp_path: Path, *, sizer_cfg: dict[str, Any] | None = None) 
                 StepEnum.STA.value: sta_json,
             },
             flow=SimpleNamespace(read_only=False, data={"steps": []}),
-            parameters=SimpleNamespace(data={}, path=None),
+            parameters=SimpleNamespace(
+                data={} if geometry_snapshot else {"geometry": {"snapshot": False}},
+                path=None,
+            ),
             options={},
         ),
     )
@@ -809,6 +817,104 @@ def test_hold_stage_margin_and_workspace_place_params(tmp_path):
     assert argv[argv.index("--hold-margin") + 1] == "0.12"
     dp_cfg = json.loads(placeopt_dp_config_path(step).read_text(encoding="utf-8"))
     assert dp_cfg["target_density"] == pytest.approx(0.65)
+
+
+def test_run_step_exports_geometry_snapshot_when_requested(tmp_path, monkeypatch):
+    """Default geometry.snapshot=True exports geometry.manifest and satisfies check_step_result."""
+    from chipcompiler.engine.flow.workspace import FlowWorkspace
+
+    ws = _make_workspace(tmp_path, geometry_snapshot=True)
+    ws.logger = SimpleNamespace(info=lambda *a, **k: None, error=lambda *a, **k: None)  # type: ignore[attr-defined]
+    in_def = tmp_path / "in.def"
+    in_def.write_text("VERSION 5.8 ;\nDESIGN demo_top ;\nEND DESIGN\n", encoding="utf-8")
+
+    fake_bin = _make_executable(
+        tmp_path / "snap_bin" / "ecc-placeopt",
+        """#!/usr/bin/env python3
+import json, pathlib, sys
+args = sys.argv[1:]
+def arg(flag):
+    return args[args.index(flag) + 1]
+pathlib.Path(arg("--output-def")).write_text("VERSION 5.8 ;\\nDESIGN demo_top ;\\nEND DESIGN\\n")
+pathlib.Path(arg("--output-verilog")).write_text("module demo_top(); endmodule\\n")
+pathlib.Path(arg("--telemetry-json")).write_text(json.dumps({
+    "design_name": "demo_top", "completed": True, "stopped_after": "",
+    "failure_reason": "", "total_wall_ms": 10.0, "stages": []
+}))
+""",
+    )
+    monkeypatch.setenv(ECC_PLACEOPT_BINARY_ENV, str(fake_bin))
+    monkeypatch.setattr(
+        "chipcompiler.tools.ecc_placeopt.runner.prepare_timing_context", lambda _ws, _step: None
+    )
+
+    events: list[str] = []
+
+    class FakeECCToolsModule:
+        ecc = None
+
+        def init_config(self, **_kwargs):
+            events.append("init_config")
+
+        def init_techlef(self, _tech):
+            events.append("init_techlef")
+
+        def init_lefs(self, _lefs):
+            events.append("init_lefs")
+
+        def read_def(self, path):
+            assert Path(path).is_file()
+            events.append("read_def")
+            return True
+
+        def geometry_snapshot_save(self, *, output_dir, **_kwargs):
+            out = Path(output_dir)
+            out.mkdir(parents=True, exist_ok=True)
+            (out / "geometry.manifest").write_text('{"schema": 1}\n', encoding="utf-8")
+            events.append("geometry_snapshot_save")
+            return True
+
+        def close(self):
+            events.append("close")
+
+    monkeypatch.setattr("chipcompiler.tools.ecc.module.ECCToolsModule", FakeECCToolsModule)
+    monkeypatch.setattr(
+        "chipcompiler.tools.ecc.geometry_reuse.publish_reused_geometry", lambda *_a, **_k: False
+    )
+    monkeypatch.setattr(
+        "chipcompiler.tools.ecc.runner.publish_reused_geometry", lambda *_a, **_k: False
+    )
+    monkeypatch.setattr(
+        "chipcompiler.tools.ecc.runner.deduplicate_step_geometry", lambda *_a, **_k: None
+    )
+
+    step = build_step(ws, StepEnum.PLACEMENT.value, in_def, None)
+    build_step_space(step)
+    build_step_config(ws, step)
+    assert step.output.geometry is not None
+    assert step.output.geometry_manifest is not None
+    assert run_step(ws, step) is True
+    assert events == [
+        "init_config",
+        "init_techlef",
+        "init_lefs",
+        "read_def",
+        "geometry_snapshot_save",
+        "close",
+    ]
+    assert step.output.geometry_manifest.is_file()
+    flow_ws = FlowWorkspace.__new__(FlowWorkspace)
+    assert flow_ws.check_step_result(step) is True
+
+    # Geometry snapshot export failure rolls back published outputs and fails save stage.
+    monkeypatch.setattr(
+        "chipcompiler.tools.ecc_placeopt.runner._export_geometry_snapshot",
+        lambda _ws, _step, _def: False,
+    )
+    assert run_step(ws, step) is False
+    assert step.subflow.steps[1]["state"] == StateEnum.Imcomplete.value
+    assert not step.output.geometry_manifest.exists()
+    assert step.output.def_ is not None and not Path(step.output.def_).exists()
 
 
 def test_real_binary_smoke_if_configured():

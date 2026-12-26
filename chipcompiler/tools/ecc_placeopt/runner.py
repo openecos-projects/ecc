@@ -81,6 +81,8 @@ def _published_paths(step: EccStep) -> list[Path]:
         output.gds,
         output.db,
         output.json,
+        output.geometry,
+        output.image,
         step.report.step,
     ]
     return [Path(value) for value in candidates if value]
@@ -176,6 +178,50 @@ def _macro_placement_skipped(step: EccStep) -> bool:
         return False
     payload = json_read(ppa_path)
     return isinstance(payload, dict) and payload.get("executed") is False
+
+
+def _needs_geometry_snapshot(step: EccStep) -> bool:
+    from chipcompiler.tools.ecc import runner as ecc_runner
+
+    return (
+        step.output.geometry is not None
+        and step.output.geometry_manifest is not None
+        and step.name in ecc_runner._GEOMETRY_SNAPSHOT_STEPS
+    )
+
+
+def _export_geometry_snapshot(workspace: Workspace, step: EccStep, def_path: Path | None) -> bool:
+    """Export the step's GUI/ECOS Studio geometry snapshot via ECCToolsModule."""
+    if not _needs_geometry_snapshot(step):
+        return True
+    if def_path is None or not def_path.is_file():
+        logger.error("Cannot export geometry snapshot for %s: missing DEF %s", step.name, def_path)
+        return False
+
+    from chipcompiler.tools.ecc import runner as ecc_runner
+    from chipcompiler.tools.ecc.geometry_reuse import publish_reused_geometry
+    from chipcompiler.tools.ecc.module import ECCToolsModule
+
+    if publish_reused_geometry(workspace, step):
+        return True
+
+    ecc_module = ECCToolsModule()
+    try:
+        ecc_module.init_config(
+            db_config=workspace.config.get("db") or "",
+            output_dir=step.data.dir or "",
+            feature_dir=step.feature.dir or "",
+        )
+        ecc_module.init_techlef(workspace.pdk.tech or "")
+        ecc_module.init_lefs(list(workspace.pdk.lefs or []))
+        if not ecc_module.read_def(str(def_path)):
+            logger.error("Failed to read DEF %s for geometry snapshot of %s", def_path, step.name)
+            return False
+        return ecc_runner._save_geometry_snapshot(workspace, step, ecc_module)
+    finally:
+        close = getattr(ecc_module, "close", None)
+        if callable(close):
+            close()
 
 
 def run_step(
@@ -322,6 +368,11 @@ def run_step(
         subflow.update_step(step_name=save_stage, state=StateEnum.Ongoing)
 
         try:
+            snapshot_def = prepared_def if skipped_macro else staging_def
+            if not _export_geometry_snapshot(workspace, step, snapshot_def):
+                _delete_published_outputs(step)
+                subflow.update_step(step_name=save_stage, state=StateEnum.Imcomplete)
+                return False
             if not skipped_macro:
                 _publish_artifact(staging_def, output_def)
                 if spec.writes_verilog and output_verilog is not None:
@@ -343,7 +394,7 @@ def run_step(
                 ):
                     _publish_input_copy(Path(step.input.verilog), Path(step.output.verilog))
             build_step_metrics(workspace, step)
-        except OSError:
+        except Exception:
             logger.exception("Failed to publish ecc-placeopt outputs for step %s", step.name)
             _delete_published_outputs(step)
             subflow.update_step(step_name=save_stage, state=StateEnum.Imcomplete)
