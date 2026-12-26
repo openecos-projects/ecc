@@ -557,6 +557,27 @@ def build_step_config(workspace: Workspace, step: YosysStep):
         print(f"Error generating global_var.tcl: {e}")
         raise
 
+    # build subflow json
+    build_sub_flow(workspace=workspace, workspace_step=step)
+
+    build_checklist(workspace=workspace, workspace_step=step)
+
+
+def build_sub_flow(workspace: Workspace, workspace_step: YosysStep):
+    from .subflow import YosysSubFlow
+
+    subflow = YosysSubFlow(workspace=workspace, workspace_step=workspace_step)
+
+    subflow.build_sub_flow()
+
+
+def build_checklist(workspace: Workspace, workspace_step: YosysStep):
+    from .checklist import YosysChecklist
+
+    checklist = YosysChecklist(workspace=workspace, workspace_step=workspace_step)
+
+    checklist.build_checklist()
+
 
 def build_environment(workspace: Workspace, step: YosysStep):
     """
