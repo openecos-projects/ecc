@@ -320,7 +320,10 @@ def capture_step(
                             workspace, step, attempt, "Success" if outcome["ok"] else "Incomplete"
                         )
                 except Exception as error:
-                    logger.warning("Replay unavailable for %s: %s", step.name, error)
+                    if not outcome["ok"] and isinstance(error, ValueError):
+                        logger.debug("Replay unavailable for %s: %s", step.name, error)
+                    else:
+                        logger.warning("Replay unavailable for %s: %s", step.name, error)
                     try:
                         update_pointer(
                             root,
