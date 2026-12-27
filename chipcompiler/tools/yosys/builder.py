@@ -539,14 +539,8 @@ def stage_scripts(step: YosysStep) -> Path:
     return script_dir
 
 
-def build_step_config(workspace: Workspace, step: YosysStep):
-    """
-    Build the configuration files for the synthesis step.
-
-    Creates the following directory structure:
-    - script/ subdirectory with all prepared TCL scripts
-    - data/ subdirectory with generated files
-    """
+def prepare_step_scripts(workspace: Workspace, step: YosysStep) -> Path:
+    """Stage TCL scripts and regenerate global_var.tcl without touching workspace checklists."""
     script_dir = stage_scripts(step)
     try:
         tcl_content = generate_global_var_tcl(workspace, step)
@@ -556,6 +550,18 @@ def build_step_config(workspace: Workspace, step: YosysStep):
     except (ValueError, OSError) as e:
         print(f"Error generating global_var.tcl: {e}")
         raise
+    return script_dir
+
+
+def build_step_config(workspace: Workspace, step: YosysStep):
+    """
+    Build the configuration files for the synthesis step.
+
+    Creates the following directory structure:
+    - script/ subdirectory with all prepared TCL scripts
+    - data/ subdirectory with generated files
+    """
+    prepare_step_scripts(workspace, step)
 
     # build subflow json
     build_sub_flow(workspace=workspace, workspace_step=step)
@@ -574,7 +580,9 @@ def build_sub_flow(workspace: Workspace, workspace_step: YosysStep):
 def build_checklist(workspace: Workspace, workspace_step: YosysStep):
     from .checklist import YosysChecklist
 
-    checklist = YosysChecklist(workspace=workspace, workspace_step=workspace_step)
+    checklist = YosysChecklist(
+        workspace=workspace, workspace_step=workspace_step, init_checklist=False
+    )
 
     checklist.build_checklist()
 

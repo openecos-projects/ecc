@@ -95,11 +95,11 @@ class YosysToolAdapter:
             ProcessManagedToolRunner,
             prepare_mirror_log_path,
         )
-        from chipcompiler.tools.yosys import YosysSubFlow, build_step_config
+        from chipcompiler.tools.yosys import YosysSubFlow, prepare_step_scripts
         from chipcompiler.tools.yosys.runner import finish_synthesis, prepare_synthesis
         from chipcompiler.tools.yosys.utility import get_yosys_runtime, yosys_temp_env
 
-        build_step_config(workspace, step)
+        prepare_step_scripts(workspace, step)
         unlink_owned_file(step.subflow.path, expected_parent=step.directory)
         sub_flow = YosysSubFlow(workspace=workspace, workspace_step=step)
         log_workspace_step(step, workspace.logger)

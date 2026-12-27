@@ -236,3 +236,40 @@ def test_worker_rejects_missing_clock_before_sta(synthesis, monkeypatch, caplog)
     assert step.subflow.steps[0]["state"] == "Invalid"
     assert "clock target 'clock_x'" in caplog.text
     assert "ERROR: clock target 'clock_x'" in step.log.file.read_text()
+
+
+def test_worker_never_writes_workspace_aggregate_checklist(synthesis, probe, monkeypatch):
+    from chipcompiler.data.checklist import workspace_checklist_path
+    from chipcompiler.tools.ecc import signoff_checklist
+
+    workspace, step, run = synthesis
+    workspace.parameters.data["run_analysis"] = False
+    home_checklist = workspace_checklist_path(workspace.directory)
+    home_checklist.parent.mkdir(parents=True, exist_ok=True)
+    sentinel = '{"sentinel": true}\n'
+    home_checklist.write_text(sentinel)
+
+    rebuild = Mock(wraps=signoff_checklist.rebuild_home_checklist)
+    monkeypatch.setattr(signoff_checklist, "rebuild_home_checklist", rebuild)
+
+    # 1) Normal run (Slang disabled) and 2) rerun (Slang enabled): step updates, home does not.
+    for requires_slang in (False, True):
+        step.data.requires_slang = requires_slang
+        assert run().status == "ok"
+        assert step.checklist.path.is_file()
+        assert home_checklist.read_text() == sentinel
+        rebuild.assert_not_called()
+
+    # 3) Failed preflight (obsolete Yosys): still zero writes to home/checklist.json.
+    probe.return_value = subprocess.CompletedProcess(["yosys"], 0, b"Yosys 0.40")
+    assert run(Mock()).status == "failed"
+    assert home_checklist.read_text() == sentinel
+    rebuild.assert_not_called()
+
+    # 4) Initial workspace setup via build_step_config still builds subflow + checklists once.
+    home_checklist.unlink()
+    builder.build_step_config(workspace, step)
+    assert step.subflow.path.is_file()
+    assert step.checklist.path.is_file()
+    assert rebuild.call_count == 1
+    assert home_checklist.is_file()
