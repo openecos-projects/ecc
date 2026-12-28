@@ -1,0 +1,24 @@
+{
+  "aborted": false,
+  "mode": "normal",
+  "records": [
+    {
+      "command": "create_clock",
+      "error": "",
+      "execution_status": "APPLIED",
+      "line": 1,
+      "raw": "create_clock -name clk -period 20 [get_ports clk]",
+      "reason": "",
+      "resolved_count": null
+    },
+    {
+      "command": "set_case_analysis",
+      "error": "",
+      "execution_status": "APPLIED",
+      "line": 2,
+      "raw": "set_case_analysis 1 [get_ports req_val]",
+      "reason": "",
+      "resolved_count": null
+    }
+  ]
+}

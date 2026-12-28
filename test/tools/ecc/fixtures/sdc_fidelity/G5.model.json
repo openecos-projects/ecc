@@ -1,0 +1,95 @@
+{
+  "case_analysis": {},
+  "clock_groups": [],
+  "clock_pin_constraints": {},
+  "clock_uncertainty": [],
+  "clocks": {
+    "clk": {
+      "comment": "",
+      "hold_uncertainty": 0.0,
+      "is_generated": false,
+      "master_clock": "",
+      "period": 20.0,
+      "setup_uncertainty": 0.0,
+      "waveform": [
+        0.0,
+        10.0
+      ]
+    }
+  },
+  "derates": [],
+  "electrical_limits": {
+    "limits": [],
+    "max_fanout": null,
+    "port_max_fanout": {}
+  },
+  "path_exceptions": [],
+  "port_constraints": {
+    "req_msg_0": {
+      "has_input_transition": false,
+      "input_delays": [
+        {
+          "analysis": "min",
+          "clock": "clk",
+          "clock_trans": "rise",
+          "delay": 0.5,
+          "level_sensitive": false,
+          "network_latency_included": false,
+          "reference_pin": "",
+          "source_latency_included": false,
+          "trans": "rise"
+        },
+        {
+          "analysis": "min",
+          "clock": "clk",
+          "clock_trans": "rise",
+          "delay": 0.5,
+          "level_sensitive": false,
+          "network_latency_included": false,
+          "reference_pin": "",
+          "source_latency_included": false,
+          "trans": "fall"
+        }
+      ],
+      "input_transition_max": 0.0,
+      "input_transition_min": 0.0,
+      "loads": [],
+      "output_delays": []
+    },
+    "resp_msg_0": {
+      "has_input_transition": false,
+      "input_delays": [],
+      "input_transition_max": 0.0,
+      "input_transition_min": 0.0,
+      "loads": [],
+      "output_delays": [
+        {
+          "analysis": "min",
+          "clock": "clk",
+          "clock_trans": "rise",
+          "delay": 0.2,
+          "level_sensitive": false,
+          "network_latency_included": false,
+          "reference_pin": "",
+          "source_latency_included": false,
+          "trans": "rise"
+        },
+        {
+          "analysis": "min",
+          "clock": "clk",
+          "clock_trans": "rise",
+          "delay": 0.2,
+          "level_sensitive": false,
+          "network_latency_included": false,
+          "reference_pin": "",
+          "source_latency_included": false,
+          "trans": "fall"
+        }
+      ]
+    }
+  },
+  "units": {
+    "cap_in_pf": 1.0,
+    "time_in_ns": 1.0
+  }
+}

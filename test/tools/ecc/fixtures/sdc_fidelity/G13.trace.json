@@ -1,0 +1,33 @@
+{
+  "aborted": true,
+  "mode": "normal",
+  "records": [
+    {
+      "command": "create_clock",
+      "error": "",
+      "execution_status": "APPLIED",
+      "line": 1,
+      "raw": "create_clock -name clk -period 20 [get_ports clk]",
+      "reason": "",
+      "resolved_count": null
+    },
+    {
+      "command": "set_load",
+      "error": "",
+      "execution_status": "APPLIED",
+      "line": 2,
+      "raw": "set_load 0.4 [get_ports req_msg_0]",
+      "reason": "",
+      "resolved_count": null
+    },
+    {
+      "command": "unknown_sdc_command",
+      "error": "invalid command name \"unknown_sdc_command\"",
+      "execution_status": "REJECTED",
+      "line": 3,
+      "raw": "unknown_sdc_command",
+      "reason": "NO_HANDLER",
+      "resolved_count": null
+    }
+  ]
+}

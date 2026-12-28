@@ -1,0 +1,24 @@
+{
+  "aborted": false,
+  "mode": "normal",
+  "records": [
+    {
+      "command": "create_clock",
+      "error": "",
+      "execution_status": "APPLIED",
+      "line": 1,
+      "raw": "create_clock -name clk -period 20 [get_ports clk]",
+      "reason": "",
+      "resolved_count": null
+    },
+    {
+      "command": "create_generated_clock",
+      "error": "",
+      "execution_status": "APPLIED",
+      "line": 2,
+      "raw": "create_generated_clock -name div2 -source [get_ports clk] -master_clock clk -divide_by 2 [get_pins {ctrl.curr_state__0_0__reg_p/CK}]",
+      "reason": "",
+      "resolved_count": null
+    }
+  ]
+}

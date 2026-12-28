@@ -1,0 +1,33 @@
+{
+  "aborted": false,
+  "mode": "normal",
+  "records": [
+    {
+      "command": "create_clock",
+      "error": "",
+      "execution_status": "APPLIED",
+      "line": 1,
+      "raw": "create_clock -name clk -period 20 [get_ports clk]",
+      "reason": "",
+      "resolved_count": null
+    },
+    {
+      "command": "set_input_delay",
+      "error": "",
+      "execution_status": "APPLIED",
+      "line": 2,
+      "raw": "set_input_delay -max 2.5 -clock clk [get_ports req_msg_0]",
+      "reason": "",
+      "resolved_count": null
+    },
+    {
+      "command": "set_output_delay",
+      "error": "",
+      "execution_status": "APPLIED",
+      "line": 3,
+      "raw": "set_output_delay -max 3.0 -clock clk [get_ports resp_msg_0]",
+      "reason": "",
+      "resolved_count": null
+    }
+  ]
+}

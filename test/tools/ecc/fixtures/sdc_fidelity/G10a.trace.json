@@ -1,0 +1,33 @@
+{
+  "aborted": false,
+  "mode": "normal",
+  "records": [
+    {
+      "command": "create_clock",
+      "error": "",
+      "execution_status": "APPLIED",
+      "line": 1,
+      "raw": "create_clock -name clk -period 20 [get_ports clk]",
+      "reason": "",
+      "resolved_count": null
+    },
+    {
+      "command": "set_timing_derate",
+      "error": "",
+      "execution_status": "APPLIED",
+      "line": 2,
+      "raw": "set_timing_derate -late 0.95",
+      "reason": "",
+      "resolved_count": null
+    },
+    {
+      "command": "set_timing_derate",
+      "error": "",
+      "execution_status": "APPLIED",
+      "line": 3,
+      "raw": "set_timing_derate -early 0.90",
+      "reason": "",
+      "resolved_count": null
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "aborted": false,
+  "mode": "normal",
+  "records": [
+    {
+      "command": "create_clock",
+      "error": "",
+      "execution_status": "APPLIED",
+      "line": 1,
+      "raw": "create_clock -name clk -period 20 [get_ports clk]",
+      "reason": "",
+      "resolved_count": null
+    },
+    {
+      "command": "set_clock_uncertainty",
+      "error": "",
+      "execution_status": "APPLIED",
+      "line": 2,
+      "raw": "set_clock_uncertainty -setup 0.2 [get_clocks clk]",
+      "reason": "",
+      "resolved_count": null
+    },
+    {
+      "command": "set_clock_uncertainty",
+      "error": "",
+      "execution_status": "APPLIED",
+      "line": 3,
+      "raw": "set_clock_uncertainty -hold 0.1 [get_clocks clk]",
+      "reason": "",
+      "resolved_count": null
+    },
+    {
+      "command": "set_clock_uncertainty",
+      "error": "",
+      "execution_status": "APPLIED",
+      "line": 4,
+      "raw": "set_clock_uncertainty -setup 0.3 -from [get_clocks clk] -to [get_clocks clk]",
+      "reason": "",
+      "resolved_count": null
+    }
+  ]
+}
