@@ -11,7 +11,7 @@ def test_preserve_relative_debug_names_and_legacy_read(tmp_path):
         path.parent.mkdir(parents=True)
         path.write_text(f'{{"name":"{name}"}}')
         assert read_debug(tmp_path, f"{name}/snapshot.json") == {"name": name}
-    publish_step_artifacts(SimpleNamespace(directory=tmp_path, name="diff_sizing"))
+    publish_step_artifacts(SimpleNamespace(directory=tmp_path, name="placement"))
     for name in ("a", "b"):
         assert not (tmp_path / "data" / name / "snapshot.json").exists()
         assert read_debug(tmp_path, f"{name}/snapshot.json") == {"name": name}

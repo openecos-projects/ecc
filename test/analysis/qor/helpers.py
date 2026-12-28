@@ -5,25 +5,11 @@ import os
 from types import SimpleNamespace
 
 from chipcompiler.analysis.qor.loader import CornerSlack, MetricRecord, QorInputs
+from chipcompiler.data.artifacts.lec import netlist_fields
+from chipcompiler.data.step import STEP_DIRECTORIES, STEP_TOOLS
 from test.flow_fixture import step_fields
 
 SUCCESS = "Success"
-
-STEP_TOOLS = {"synthesis": "yosys", "placement": "dreamplace"}
-
-STEP_DIRECTORIES = {
-    "synthesis": "synthesis_yosys",
-    "post_floorplan": "post_floorplan_ecc",
-    "placement": "placement_dreamplace",
-    "cts": "cts_ecc",
-    "routing": "routing_ecc",
-    "drc": "drc_ecc",
-    "lvs": "lvs_ecc",
-    "rcx": "rcx_ecc",
-    "sta": "sta_ecc",
-    "power_analysis": "power_analysis_ecc",
-    "harden": "harden_ecc",
-}
 
 FULL_FLOW = {
     "synthesis": SUCCESS,
@@ -62,7 +48,7 @@ def make_metric(metric_id, value, step="sta", role="final", unit="", corner=None
         step=step,
         project_role=role,
         corner=corner,
-        source={"kind": "analysis", "path": f"{step}_ecc/analysis/qor_metrics.json"},
+        source={"kind": "analysis", "path": f"{STEP_DIRECTORIES[step]}/analysis/qor_metrics.json"},
         scope="project",
     )
 
@@ -160,6 +146,20 @@ def gcd_corners():
     ]
 
 
+def write_lec_proof(root):
+    directory = root / step_fields("post_route_lec", "kepler_formal")["directory"]
+    proof = {"status": "proven"}
+    for role in ("golden", "gate"):
+        netlist = root / f"{role}.v"
+        netlist.write_text("module gcd; endmodule")
+        identity = netlist_fields(netlist)
+        proof[f"{role}_verilog"] = netlist.name
+        proof[f"{role}_sha256"] = identity["sha256"]
+        proof[f"{role}_size_bytes"] = identity["size_bytes"]
+    write_json(directory / "result.json", proof)
+    return directory
+
+
 def write_json(path, payload):
     if str(path).endswith("qor_metrics.json"):
         touch_qor_evidence(path, payload)
@@ -215,9 +215,9 @@ def make_loader_workspace(tmp_path, steps):
             "steps": [
                 {
                     "name": name,
-                    "tool": STEP_TOOLS.get(name, "ecc"),
+                    "tool": STEP_TOOLS[name],
                     "state": state,
-                    **step_fields(name, STEP_TOOLS.get(name, "ecc")),
+                    **step_fields(name, STEP_TOOLS[name]),
                 }
                 for name, state in steps.items()
             ],

@@ -65,12 +65,12 @@ def test_create_workspace_without_insertions_chains_pre_floorplan_after_synthesi
 @pytest.mark.parametrize(
     ("policy", "expected"),
     [
-        ({}, ["placement", "diff_sizing", "cts"]),
-        ({"skip_steps": ["diff_opt"]}, ["placement", "diff_sizing", "cts"]),
-        ({"skip_steps": []}, ["placement", "diff_opt", "diff_sizing", "cts"]),
+        ({}, ["placement", "cts", "routing"]),
+        ({"skip_steps": ["cts"]}, ["placement", "routing"]),
+        ({"skip_steps": []}, ["placement", "cts", "routing"]),
     ],
 )
-def test_create_workspace_diff_opt_policy_preserves_diff_sizing(
+def test_create_workspace_cts_policy_preserves_routing(
     tmp_path, minimal_ics55_pdk_factory, default_ics55_parameters, policy, expected
 ):
     pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
@@ -85,42 +85,15 @@ def test_create_workspace_diff_opt_policy_preserves_diff_sizing(
         pdk="ics55",
         parameters=deepcopy(default_ics55_parameters),
         pdk_root=pdk_root,
-        flow_config={"start_step": "placement", "end_step": "cts", **policy},
+        flow_config={"start_step": "placement", "end_step": "routing", **policy},
     )
 
     flow_data = json_read(workspace_dir / "home" / "flow.json")
     assert [step["name"] for step in flow_data["steps"]] == expected
+    assert [step["tool"] for step in flow_data["steps"]] == ["placeopt"] * len(expected)
+    assert flow_data["topology"]["steps"]["routing"]["design_source"] == expected[-2]
     reloaded = load_workspace(str(workspace_dir))
     assert reloaded.flow.steps() == flow_data["steps"]
-
-
-def test_create_workspace_skip_timing_opt_chains_route_after_legalization(
-    tmp_path, minimal_ics55_pdk_factory, default_ics55_parameters
-):
-    pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
-    netlist_path = tmp_path / "gcd.v"
-    netlist_path.write_text("module gcd(input clk, output y); assign y = clk; endmodule\n")
-
-    workspace_dir = tmp_path / "workspace"
-    create_workspace(
-        directory=workspace_dir,
-        origin_def="",
-        origin_verilog=netlist_path,
-        pdk="ics55",
-        parameters=deepcopy(default_ics55_parameters),
-        pdk_root=pdk_root,
-        flow_config={
-            "start_step": "legalization",
-            "end_step": "routing",
-            "skip_steps": ["timing_optimization"],
-        },
-    )
-
-    flow_data = json_read(workspace_dir / "home" / "flow.json")
-    assert [(step["name"], step["tool"]) for step in flow_data["steps"]] == [
-        ("legalization", "dreamplace"),
-        ("routing", "ecc"),
-    ]
 
 
 def test_create_workspace_skip_post_route_lec_chains_drc_after_lvs(

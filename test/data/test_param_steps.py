@@ -13,8 +13,8 @@ def test_registry_names_only_canonical_flow_steps() -> None:
 
 
 def test_steps_parse_a_step_list_and_leave_workspace_and_pdk_scopes_empty() -> None:
-    assert [_schema(applies).steps for applies in ("placement, diff_opt", "all", "pdk")] == [
-        ("placement", "diff_opt"),
+    assert [_schema(applies).steps for applies in ("placement, cts", "all", "pdk")] == [
+        ("placement", "cts"),
         (),
         (),
     ]

@@ -48,17 +48,9 @@ _ALLOWLIST = {
         "prepare_timing_context",
     ): "timing IO-cell context inside a tool's run_step",
     (
-        "chipcompiler.tools.ecc_dreamplace.runner",
-        "_run_placement_mode",
-    ): "DreamPlace execution inside worker",
-    (
-        "chipcompiler.tools.ecc_dreamplace.runner",
-        "_prepare_inner_db_engine",
-    ): "Sizer inner DreamPlace DB rebuild inside worker",
-    (
-        "chipcompiler.tools.ecc_dreamplace.runner",
-        "legalize_layout",
-    ): "Sizer legalization inside worker",
+        "chipcompiler.tools.ecc_placeopt.artifacts",
+        "reload_step_database",
+    ): "PlaceOpt DB reload and artifact publication inside worker",
     (
         "chipcompiler.engine.workspace.edit.worker",
         "execute",

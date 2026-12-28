@@ -8,6 +8,11 @@ import pytest
 from chipcompiler.cli import main as cli_main
 
 INVALID = [
+    (
+        '["diff_opt"]',
+        "skip_steps names retired flow steps: retired flow step 'diff_opt' was folded "
+        "into 'placement' in the 17-step PlaceOpt flow",
+    ),
     ('["nosuch"]', "skip_steps names unknown flow steps: nosuch"),
     # A step name is matched exactly: the former spelling is not a flow step.
     ('["drc", "Synthesis"]', "skip_steps names unknown flow steps: Synthesis"),
@@ -21,7 +26,7 @@ def project(create_cli_project, create_flow_json, manifest_stubs):
     """A project whose workspace entry stores a skip list, as after a first run."""
     project_dir = Path(create_cli_project())
     entry = manifest_stubs.entry(project_dir, "w1")
-    entry["skip_steps"] = ["lec", "diff_opt"]
+    entry["skip_steps"] = ["lec", "cts"]
     manifest_stubs.write(project_dir, [entry])
     create_flow_json(str(project_dir / "w1"))
 

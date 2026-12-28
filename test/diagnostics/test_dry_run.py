@@ -6,7 +6,26 @@ def test_create_plan_and_step_scoping(inspect_project):
     assert report["plan"] == {"steps": ["synthesis"], "kept_steps": [], "rerun_steps": []}
     rc, report = inspect_project("workspace", "create", "has space", "--dry-run")
     assert rc == 1
-    assert any(d["code"] == "workspace_path_whitespace" for d in report["diagnostics"])
+    assert report["plan"]["steps"] == [
+        "synthesis",
+        "pre_floorplan",
+        "macro_placement",
+        "post_floorplan",
+        "placement",
+        "cts",
+        "routing",
+        "filler",
+        "lvs",
+        "drc",
+        "antenna_check",
+        "post_route_lec",
+        "rcx",
+        "sta",
+        "power_analysis",
+        "emir",
+        "harden",
+    ]
+    assert {d["code"] for d in report["diagnostics"]} == {"pdk-layermap"}
 
 
 def test_create_conflict_and_pdk(project, inspect_project):
@@ -43,7 +62,7 @@ def test_fork_range_and_conflict(set_flow, inspect_project):
 
 def test_policy_additions_survive_range_and_preset(inspect_project):
     args = ["workspace", "create", "candidate", "--dry-run", "--insert", "lec@synthesis"]
-    _, preset = inspect_project(*args, "--preset", "syn_sta", "--skip", "timing_optimization")
+    _, preset = inspect_project(*args, "--preset", "syn_sta", "--skip", "post_route_lec")
     _, bounded = inspect_project(*args, "--from", "synthesis", "--to", "synthesis")
     assert preset["plan"]["steps"][:2] == bounded["plan"]["steps"] == ["synthesis", "lec@synthesis"]
 

@@ -111,7 +111,7 @@ FLOW_JSON_DEFAULTS = {
     "inspect": [
         {"name": "synthesis", "tool": "yosys", "state": "Success", "runtime": "0:00:05"},
         {"name": "floorplan", "tool": "ecc", "state": "Success", "runtime": "0:00:03"},
-        {"name": "cts", "tool": "ecc", "state": "Success", "runtime": "0:00:04"},
+        {"name": "cts", "tool": "placeopt", "state": "Success", "runtime": "0:00:04"},
     ],
     "pretty": [
         {"name": "synthesis", "tool": "yosys", "state": "Success", "runtime": "0:00:05"},
@@ -159,10 +159,6 @@ def create_cts_workspace_config(run_dir):
             "cts_ecc.json": "{}",
         },
     )
-
-
-def create_dreamplace_workspace_config(run_dir):
-    create_workspace_config(run_dir, {"dreamplace_ecc.json": "{}"})
 
 
 def create_ecc_workspace_config(run_dir, step_config):
@@ -262,11 +258,6 @@ def create_workspace_config_fixture():
 @pytest.fixture(name="create_cts_workspace_config")
 def create_cts_workspace_config_fixture():
     return create_cts_workspace_config
-
-
-@pytest.fixture(name="create_dreamplace_workspace_config")
-def create_dreamplace_workspace_config_fixture():
-    return create_dreamplace_workspace_config
 
 
 @pytest.fixture(name="create_ecc_workspace_config")

@@ -53,7 +53,7 @@ def test_placement_metadata_loads_inputs_without_native_sta(tmp_path):
     assert summary == {
         "status": "ok",
         "mode": "placement_metadata_only",
-        "timing_evaluator": "dreamplace_timing_propagation",
+        "timing_evaluator": "placeopt_timing_propagation",
         "ecc_sta_run": False,
         "placement_metadata_supported": True,
         "parasitics_initialization": "python_placement_rc_pending",

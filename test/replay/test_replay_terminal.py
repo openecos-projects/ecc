@@ -13,7 +13,7 @@ def test_terminal_capture_reloads_committed_geometry_without_routing(monkeypatch
     capture.mkdir(parents=True)
     monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(capture))
     monkeypatch.setenv("ECC_REPLAY_START_NS", "0")
-    step = EccStep(name="placement", tool="dreamplace")
+    step = EccStep(name="placement", tool="placeopt")
     step.output.def_ = tmp_path / "placed.def"
     step.output.verilog = tmp_path / "placed.v"
     step.feature.db = feature = tmp_path / "place.db.json"

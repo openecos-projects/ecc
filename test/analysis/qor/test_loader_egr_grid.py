@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 
 from chipcompiler.analysis.qor.loader import load_workspace_qor_inputs
+from chipcompiler.data.step import STEP_DIRECTORIES
 from test.analysis.qor.helpers import (
     SUCCESS,
     loader_metric,
@@ -56,7 +57,7 @@ class TestEgrOverflowGrid:
         if placement_state == SUCCESS:
             write_step_payload(
                 workspace.directory,
-                "placement_dreamplace",
+                STEP_DIRECTORIES["placement"],
                 [loader_metric("probe_metric", 1.0)],
                 details=details,
             )
@@ -89,7 +90,7 @@ class TestEgrOverflowGrid:
         step = build_step(
             workspace=real_ws,
             step_name=StepEnum.PLACEMENT.value,
-            step_directory=ws_root / "placement_dreamplace",
+            step_directory=ws_root / STEP_DIRECTORIES["placement"],
             input_def=ws_root / "input.def",
             input_verilog=ws_root / "input.v",
         )
@@ -149,7 +150,7 @@ class TestEgrOverflowGrid:
         workspace = self._workspace(tmp_path, placement_state="Unstart")
         write_step_payload(
             workspace.directory,
-            "placement_dreamplace",
+            STEP_DIRECTORIES["placement"],
             [loader_metric("probe_metric", 1.0)],
             details=self._detail(),
         )

@@ -11,7 +11,6 @@ from chipcompiler.data import (
     CheckOwner,
     CheckPolicy,
     CheckState,
-    SkippableStepEnum,
     StepEnum,
     create_workspace,
     load_workspace,
@@ -38,9 +37,9 @@ EXPECTED_WORKSPACE_CONFIG_FILENAMES = {
     StepEnum.FILLER.value: "filler_ecc.json",
     StepEnum.RCX.value: "rcx_ecc.json",
     StepEnum.STA.value: "sta_ecc.json",
-    "sizer": "sizer_ecc.json",
+    "optimization": "optimization.json",
     StepEnum.EMIR.value: "emir_ecc.json",
-    "dreamplace": "dreamplace_ecc.json",
+    "placeopt": "placement.json",
 }
 
 
@@ -78,8 +77,12 @@ def test_workspace_config_path_handles_known_and_unknown_keys(tmp_path):
         workspace_dir / "config" / "filler_ecc.json"
     )
     assert data_api.workspace_config_key_path(workspace_dir, StepEnum.PLACEMENT.value) is None
-    assert data_api.workspace_config_key_path(workspace_dir, StepEnum.LEGALIZATION.value) is None
+    assert data_api.workspace_config_key_path(workspace_dir, "legalization") is None
     assert data_api.workspace_config_key_path(workspace_dir, "unknown") is None
+    for legacy_key in ("dreamplace", "sizer"):
+        assert data_api.workspace_config_key_path(workspace_dir, legacy_key) == (
+            workspace_dir / "config" / f"{legacy_key}_ecc.json"
+        )
 
 
 def test_step_config_keys_return_workspace_config_keys():
@@ -106,8 +109,26 @@ def test_step_config_keys_return_workspace_config_keys():
     )
     assert data_api.step_config_keys("placement", "ecc") == ("db",)
     assert data_api.step_config_keys(StepEnum.PLACEMENT, "ecc") == ("db",)
-    assert data_api.step_config_keys(StepEnum.DIFF_SIZING, "dreamplace") == ("dreamplace", "sta")
-    assert data_api.step_config_keys("legalization", "ecc") == ("db",)
+    assert data_api.step_config_keys("diff_sizing", "dreamplace") == ("dreamplace", "sta")
+    assert data_api.step_config_keys("macro_placement", "placeopt") == (
+        "db",
+        "placeopt",
+        "macro_location",
+    )
+    assert data_api.step_config_keys("placement", "placeopt") == (
+        "db",
+        "placeopt",
+        "optimization",
+        "sta",
+        "routing",
+    )
+    assert data_api.step_config_keys("cts", "placeopt") == ("db", "cts", "optimization", "sta")
+    assert data_api.step_config_keys("routing", "placeopt") == (
+        "db",
+        "routing",
+        "optimization",
+        "sta",
+    )
     assert data_api.step_config_keys("filler", "ecc") == (
         "db",
         StepEnum.FILLER.value,
@@ -119,7 +140,7 @@ def test_step_config_keys_return_workspace_config_keys():
     )
     assert data_api.step_config_keys("placement", "dreamplace") == ("dreamplace", "sta")
     assert data_api.step_config_keys("legalization", "dreamplace") == ("dreamplace",)
-    assert data_api.step_config_keys(SkippableStepEnum.TIMING_OPT, "sizer") == (
+    assert data_api.step_config_keys("timing_optimization", "sizer") == (
         "db",
         "sizer",
         "sta",
@@ -171,19 +192,22 @@ def test_step_config_paths_return_expected_and_existing_paths(tmp_path):
     assert data_api.step_config_paths(workspace_dir, "cts", "ecc", existing_only=True) == (
         config_dir / "cts_ecc.json",
     )
-    assert data_api.step_config_paths(str(workspace_dir), "placement", "dreamplace") == (
-        config_dir / "dreamplace_ecc.json",
-        config_dir / "sta_ecc.json",
-    )
-    assert data_api.step_config_paths(workspace_dir, "legalization", "dreamplace") == (
-        config_dir / "dreamplace_ecc.json",
-    )
-    assert data_api.step_config_paths(workspace_dir, SkippableStepEnum.TIMING_OPT, "sizer") == (
+    assert data_api.step_config_paths(str(workspace_dir), "placement", "placeopt") == (
         config_dir / "db_ecc.json",
-        config_dir / "sizer_ecc.json",
+        config_dir / "placement.json",
+        config_dir / "optimization.json",
         config_dir / "sta_ecc.json",
         config_dir / "routing_ecc.json",
-        config_dir / "dreamplace_ecc.json",
+    )
+    for step in ("cts", "routing"):
+        assert data_api.step_config_paths(workspace_dir, step, "placeopt") == (
+            config_dir / "db_ecc.json",
+            config_dir / f"{step}_ecc.json",
+            config_dir / "optimization.json",
+            config_dir / "sta_ecc.json",
+        )
+    assert data_api.step_config_paths(workspace_dir, "cts", "placeopt", existing_only=True) == (
+        config_dir / "cts_ecc.json",
     )
     assert data_api.step_config_paths(workspace_dir, "placement", "ECC") == ()
 

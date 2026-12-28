@@ -1,4 +1,4 @@
-"""Workspace-scope commands on per-step (DreamPlace) parameter values."""
+"""Workspace-scope commands on per-step (PlaceOpt) parameter values."""
 
 from pathlib import Path
 
@@ -10,14 +10,12 @@ from test.cli.params.test_workspace_commands import _Flow, _workspace, _write_ma
 
 @pytest.fixture
 def managed_workspace(create_cli_project, monkeypatch):
-    """``(project_dir, workspace)``: synthesis, placement, diff_opt, routing, all run."""
+    """``(project_dir, workspace)``: synthesis, placement, cts, routing, all run."""
     project_dir = create_cli_project()
     _write_manifest(project_dir)
     workspace = _workspace(Path(project_dir) / "baseline")
     steps = workspace.flow.data["steps"]
-    steps.insert(
-        2, {**steps[1], "name": "diff_opt", "directory": "diff_opt_dreamplace", "state": "Success"}
-    )
+    steps.insert(2, {**steps[1], "name": "cts", "directory": "cts_placeopt"})
     monkeypatch.setattr(
         "chipcompiler.storage.workspace.load_workspace", lambda _path, **_kwargs: workspace
     )
@@ -39,37 +37,41 @@ def _error(capsys, plain_records) -> str:
     return plain_records(captured.out + captured.err)[0]["error"]
 
 
-def test_a_diff_opt_value_invalidates_from_diff_opt_and_keeps_placement(
+def test_workspace_legalization_invalidates_from_first_optimization_reader(
     managed_workspace, capsys, plain_records
 ) -> None:
     project_dir, workspace = managed_workspace
+    optimization = workspace.directory / "optimization.json"
+    optimization.write_text("{}")
+    workspace.config["optimization"] = optimization
 
-    assert _run(project_dir, "set", "diff_opt:place.timing_sizing_action", "up") == 0
+    assert _run(project_dir, "set", "legalization.cell_padding_sites", "3") == 0
 
     record = plain_records(capsys.readouterr().out)[0]
+    # Placement reads optimization.json before the CTS legalization pass.
     assert (record["from_step"], record["invalidated_steps"]) == (
-        "diff_opt",
-        '["diff_opt", "routing"]',
+        "placement",
+        '["placement", "cts", "routing"]',
     )
     assert {step["name"]: step["state"] for step in workspace.flow.data["steps"]} == {
         "synthesis": "Success",
-        "placement": "Success",
-        "diff_opt": "Unstart",
+        "placement": "Unstart",
+        "cts": "Unstart",
         "routing": "Unstart",
     }
-    assert workspace.parameters.data["step_params"] == {
-        "diff_opt": {"place.timing_sizing_action": "up"}
+    assert workspace.parameters.data["config_overrides"] == {
+        "optimization": {"cts_legalization": {"cell_padding_sites": 3}}
     }
 
 
 @pytest.mark.parametrize(
     ("key", "error"),
     [
-        ("legalization:place.target_density", "parameter_not_applicable"),
+        ("cts:place.target_density", "parameter_not_applicable"),
         ("place.target_density", "parameter_step_required"),
     ],
 )
-def test_a_dreamplace_value_needs_one_of_its_steps(
+def test_a_placeopt_value_needs_one_of_its_steps(
     managed_workspace, capsys, plain_records, key, error
 ) -> None:
     project_dir, workspace = managed_workspace
@@ -85,16 +87,16 @@ def test_a_step_value_for_a_step_outside_the_flow_is_rejected(
 ) -> None:
     project_dir, workspace = managed_workspace
     workspace.flow.data["steps"] = [
-        step for step in workspace.flow.data["steps"] if step["name"] != "diff_opt"
+        step for step in workspace.flow.data["steps"] if step["name"] != "placement"
     ]
 
-    assert _run(project_dir, "set", "diff_opt:place.timing_sizing_action", "up") == 1
+    assert _run(project_dir, "set", "placement:place.timing_sizing_action", "up") == 1
 
     assert _error(capsys, plain_records) == "unknown_flow_step"
     assert "step_params" not in workspace.parameters.data
 
 
-def test_show_needs_the_step_of_a_dreamplace_parameter(
+def test_show_needs_the_step_of_a_placeopt_parameter(
     managed_workspace, capsys, plain_records
 ) -> None:
     project_dir, _ = managed_workspace
@@ -110,7 +112,7 @@ def test_list_without_a_step_shows_edited_and_with_all_every_stored_step_value(
     project_dir, workspace = managed_workspace
     assert _run(project_dir, "set", "placement:place.target_density", "0.65") == 0
     # A value stored at creation (``ecc.toml`` / ``--set``) has no journal record.
-    workspace.parameters.data["step_params"]["diff_opt"] = {"place.target_density": 0.5}
+    workspace.parameters.data["step_params"]["placement"]["place.random_seed"] = 42
     capsys.readouterr()
 
     def step_rows(*args: str) -> list[tuple[str, str, str, str]]:
@@ -124,5 +126,5 @@ def test_list_without_a_step_shows_edited_and_with_all_every_stored_step_value(
     assert step_rows() == [("place.target_density", "placement", "0.65", "workspace")]
     assert step_rows("--all") == [
         ("place.target_density", "placement", "0.65", "workspace"),
-        ("place.target_density", "diff_opt", "0.5", "base"),
+        ("place.random_seed", "placement", "42", "base"),
     ]

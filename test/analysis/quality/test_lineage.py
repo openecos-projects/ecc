@@ -72,7 +72,7 @@ def fork(parameter_workspace, tmp_path):
         child = tmp_path / "child"
         child.mkdir()
         (child / "home").mkdir()
-        start = "timing_optimization"
+        start = "cts"
         source = {"workspace_id": "parent", "workspace_path": str(parent)}
         derived = {
             "workspace_id": "child",
@@ -96,7 +96,7 @@ def fork(parameter_workspace, tmp_path):
         flow = snapshot["flow"]
         flow.update(
             ecc_version="local-build",
-            tools={"sizer": "native-a", "ecc": "native-b"},
+            tools={"placeopt": "native-a", "ecc": "native-b"},
             topology={"steps": {start: {"design_source": "placement"}}},
         )
         steps = flow["steps"]
@@ -168,7 +168,7 @@ def fork(parameter_workspace, tmp_path):
 def test_parent_supplies_observations_only_for_the_pending_suffix(fork, mode):
     child, parent = fork(mode)
     before = compatibility(child.sample, parent.sample)
-    assert parent_steps(child, parent) == {"timing_optimization", "routing", "rcx", "sta"}
+    assert parent_steps(child, parent) == {"cts", "routing", "rcx", "sta"}
     assert parent_observation(child, parent, "sta")
     assert not parent_observation(child, parent, "placement")
     assert not parent_observation(parent, child, "sta")
@@ -185,7 +185,7 @@ def test_environment_change_is_not_forgiven_by_the_fork(fork, key):
     assert not parent_steps(child, parent)
 
 
-@pytest.mark.parametrize("kind", ["ecc", "build", "tool.sizer"])
+@pytest.mark.parametrize("kind", ["ecc", "build", "tool.placeopt"])
 def test_recorded_different_build_is_excluded(fork, kind):
     child, parent = fork()
     child.sample["fingerprint"]["parts"]["tools"] = {kind: "new"}
@@ -195,7 +195,7 @@ def test_recorded_different_build_is_excluded(fork, kind):
 def test_an_edit_only_blocks_the_affected_suffix(fork):
     child, parent = fork()
     child.ws.snapshot["workspaceSpec"]["parameters"]["sta.max_paths"] = 23
-    assert parent_steps(child, parent) == {"timing_optimization", "routing", "rcx"}
+    assert parent_steps(child, parent) == {"cts", "routing", "rcx"}
     child.ws.snapshot["workspaceSpec"]["parameters"]["timing_opt.hold_margin"] = 0.22
     assert not parent_steps(child, parent)
 
@@ -285,7 +285,9 @@ def test_a_later_mismatch_keeps_only_the_verified_prefix(fork, change):
             row["drift"] = ["modified_config"]
     else:
         parent.settings.by_step.pop("routing")
-    assert parent_steps(child, parent) == {"timing_optimization"}
+    # The first ECC consumer after the two PlaceOpt steps is RCX.
+    expected = {"cts", "routing"} if change == "version" else {"cts"}
+    assert parent_steps(child, parent) == expected
 
 
 @pytest.mark.parametrize(
@@ -310,7 +312,7 @@ def test_unverified_configuration_is_not_a_source(fork, change):
     elif change == "scope":
         child.ws.steps.pop()
     else:
-        child.ws.step("timing_optimization")["state"] = "Ongoing"
+        child.ws.step("cts")["state"] = "Ongoing"
     assert not parent_steps(child, parent)
 
 
@@ -320,12 +322,12 @@ def test_fork_handoff_only_enables_observational_step_costs(fork):
     selection = project.select("child", None, 1)
     for step in parent.ws.steps:
         step["runtime"] = "0:00:09"
-    child.parameters["preview"]["affected"] = ["timing_optimization", "routing", "rcx", "sta"]
+    child.parameters["preview"]["affected"] = ["cts", "routing", "rcx", "sta"]
     child.ws.snapshot["workspaceSpec"]["parameters"]["sta.max_paths"] = 23
     report, cost = history(project, selection, child, [parent])
     assert report["workspaces"][1]["match"] == "incompatible"
     assert {r["step"] for r in report["steps"] if r["reference"] == "observational"} == {
-        "timing_optimization",
+        "cts",
         "routing",
         "rcx",
     }

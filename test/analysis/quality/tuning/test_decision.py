@@ -23,7 +23,7 @@ _HOLD = "sta_hold_wns"
 def _record(key, value):
     return {
         "key": key,
-        "firstAffected": "timing_optimization",
+        "firstAffected": "placement",
         "outputOnly": False,
         "status": "resolved",
         "current": value,
@@ -119,7 +119,7 @@ def test_priority_and_disagreement_never_make_a_second_patch(example):
     assert review(base, peer) == (comparison, result)
     text = _tuning_rows({"tuning": result, "parameters": base.parameters})
     assert text[0].startswith("Next  verify_project")
-    assert "first affected=timing_optimization" in text[1]
+    assert "first affected=placement" in text[1]
     assert "sta.setup" in " ".join(text)
     prior.clear()
     new, changed = review(base, peer)

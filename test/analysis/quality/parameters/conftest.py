@@ -99,7 +99,7 @@ def parameter_workspace(tmp_path):
         }
         _write(root / "home/cli-param-overrides.json", {"floorplan.core_util": 0.63})
         (root / "home/params.toml").write_bytes(render_workspace_config(root, payload))
-        _write(workspace_config_paths(root)["dreamplace"], {"target_density": 0.31})
+        _write(workspace_config_paths(root)["placeopt"], {"target_density": 0.31})
         projected = {}
         flow = {
             "schema_version": 3,
@@ -108,9 +108,9 @@ def parameter_workspace(tmp_path):
                 for step, tool in {
                     "synthesis": "yosys",
                     "pre_floorplan": "ecc",
-                    "placement": "dreamplace",
-                    "timing_optimization": "sizer",
-                    "routing": "ecc",
+                    "placement": "placeopt",
+                    "cts": "placeopt",
+                    "routing": "placeopt",
                     "sta": "ecc",
                     **(extra_steps or {}),
                 }.items()

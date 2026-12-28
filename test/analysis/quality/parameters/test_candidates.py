@@ -10,7 +10,7 @@ from chipcompiler.data.workspace.paths import workspace_config_paths
 
 
 def test_checker_uses_the_existing_read_and_stays_out_of_reports(parameter_workspace, monkeypatch):
-    ws = parameter_workspace(extra_steps={"cts": "ecc"})
+    ws = parameter_workspace()
     snapshot, detail = inspect_parameters(ws)
     check = snapshot.checker
     assert check is not None
@@ -120,21 +120,22 @@ def test_explicit_preview_and_duplicate_candidates_share_profile_work(parameter_
 def test_unconfirmed_or_drifted_settings_are_not_candidates(parameter_workspace, cause):
     ws = parameter_workspace()
     key = "timing_opt.hold_margin"
-    evidence = ws.path / "custom_timing_optimization/params.json"
-    if cause == "adjusted":
-        record = json.loads(evidence.read_text())
-        record["config"]["sizer"]["hold_stage.hold_margin"] = 0.05
-        evidence.write_text(json.dumps(record))
-    if cause == "not_run":
-        ws.steps[3]["state"] = "Unstart"
-    if cause == "missing":
-        evidence.unlink()
+    for name in ("cts", "routing"):
+        evidence = ws.path / f"custom_{name}/params.json"
+        if cause == "adjusted":
+            record = json.loads(evidence.read_text())
+            record["config"]["optimization"]["hold_stage.hold_margin"] = 0.05
+            evidence.write_text(json.dumps(record))
+        elif cause == "not_run":
+            ws.step(name)["state"] = "Unstart"
+        elif cause == "missing":
+            evidence.unlink()
     if cause == "drift":
         path = ws.path / "home/params.toml"
         path.write_text(path.read_text().replace("utilitization = 0.48", "utilitization = 0.45"))
         key = "floorplan.core_util"
     if cause == "conflict":
-        path = workspace_config_paths(ws.path)["sizer"]
+        path = workspace_config_paths(ws.path)["optimization"]
         path.write_text(json.dumps({"hold_stage": {"hold_margin": 0.09}}))
         manifest = {"files": {path.name: {"sha256": "outdated"}}}
         (ws.path / "home/config-derived-manifest.json").write_text(json.dumps(manifest))

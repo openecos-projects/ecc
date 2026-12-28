@@ -52,7 +52,7 @@ class TestGateSeverity:
 
 
 class TestRepairOwnership:
-    """Setup/hold repair is owned by the timing optimization step (gate_catalog)."""
+    """PlaceOpt owns setup and hold repair during routing."""
 
     def test_timing_slack_failures_name_the_repair_owner(self):
         metrics = gcd_metrics()
@@ -65,10 +65,10 @@ class TestRepairOwnership:
             if diagnosis.diagnosis_id
             in ("diag.signoff.gate_setup_slack", "diag.signoff.gate_hold_slack")
         ]
-        assert timing
+        assert len(timing) == 2
         for diagnosis in timing:
-            assert "timing_optimization" in diagnosis.interventions[0].hypothesis
-            assert "timing_optimization" in diagnosis.validation_required
+            assert "routing" in diagnosis.interventions[0].hypothesis
+            assert "routing" in diagnosis.validation_required
 
     def test_violation_count_failures_name_the_repair_owner(self):
         metrics = gcd_metrics()
@@ -79,12 +79,12 @@ class TestRepairOwnership:
             for diagnosis in diagnoses
             if diagnosis.diagnosis_id == "diag.signoff.gate_setup_nvp"
         )
-        assert "timing_optimization" in diagnosis.interventions[0].hypothesis
+        assert "routing" in diagnosis.interventions[0].hypothesis
 
     def test_checker_only_gates_have_no_repair_owner(self):
         assert gate_repair_owner("GATE_DRC") is None
-        assert gate_repair_owner("GATE_SETUP_SLACK") == "timing_optimization"
-        assert gate_repair_owner("GATE_HOLD_NVP") == "timing_optimization"
+        for gate in ("GATE_SETUP_SLACK", "GATE_HOLD_SLACK", "GATE_SETUP_NVP", "GATE_HOLD_NVP"):
+            assert gate_repair_owner(gate) == "routing"
 
 
 class TestQualityAndOpportunityDiagnoses:

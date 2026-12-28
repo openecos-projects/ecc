@@ -70,25 +70,35 @@ def test_default_flow_data_marks_checker_steps():
     }
 
 
-def test_build_rtl2gds_flow_skip_removes_exactly_the_skipped_steps():
-    flow = builder_module.build_rtl2gds_flow(skip=("diff_opt", SkippableStepEnum.TIMING_OPT.value))
-
-    step_names = [step.value for step, _tool, _state in flow]
-    unfiltered = [step.value for step, _tool, _state in builder_module.build_rtl2gds_flow()]
-    assert step_names == [
-        name for name in unfiltered if name not in {"diff_opt", "timing_optimization"}
+def test_klayout_signoff_extends_the_standard_chain_after_harden():
+    standard = builder_module.build_rtl2gds_flow()
+    extended = builder_module.build_rtl2gds_flow(klayout_signoff=True)
+    assert extended[:17] == standard
+    assert [(str(step), tool) for step, tool, _ in extended[17:]] == [
+        ("chip_finish", "klayout"),
+        ("dummy_fill", "klayout"),
+        ("gds_drc", "klayout"),
+        ("density_check", "klayout"),
+        ("gds_antenna", "klayout"),
+        ("gds_lvs", "klayout"),
     ]
 
 
+def test_build_rtl2gds_flow_skip_removes_exactly_the_skipped_steps():
+    flow = builder_module.build_rtl2gds_flow(skip=("cts", SkippableStepEnum.POST_ROUTE_LEC.value))
+
+    step_names = [step.value for step, _tool, _state in flow]
+    unfiltered = [step.value for step, _tool, _state in builder_module.build_rtl2gds_flow()]
+    assert step_names == [name for name in unfiltered if name not in {"cts", "post_route_lec"}]
+
+
 def test_build_flow_range_slices_the_canonical_chain():
-    flow = builder_module.build_flow_range("diff_sizing", "routing")
+    flow = builder_module.build_flow_range("placement", "routing")
 
     assert [(step, tool) for step, tool, _state in flow] == [
-        (StepEnum.DIFF_SIZING, "dreamplace"),
-        (StepEnum.CTS, "ecc"),
-        (StepEnum.LEGALIZATION, "dreamplace"),
-        (SkippableStepEnum.TIMING_OPT, "sizer"),
-        (StepEnum.ROUTING, "ecc"),
+        (StepEnum.PLACEMENT, "placeopt"),
+        (StepEnum.CTS, "placeopt"),
+        (StepEnum.ROUTING, "placeopt"),
     ]
 
 
@@ -111,8 +121,6 @@ def test_build_flow_range_spans_inclusive_bounds_and_rejects_reverse_ranges():
         step for step, _tool, _state in builder_module.build_flow_range("placement", "cts")
     ] == [
         StepEnum.PLACEMENT,
-        SkippableStepEnum.DIFF_OPT,
-        StepEnum.DIFF_SIZING,
         StepEnum.CTS,
     ]
     assert [
@@ -158,7 +166,29 @@ def test_build_flow_range_skip_excludes_steps_from_the_slice():
 
 def test_build_flow_range_rejects_skipped_step_as_boundary():
     with pytest.raises(ValueError, match="unknown flow step"):
-        builder_module.build_flow_range("synthesis", "diff_opt", skip=("diff_opt",))
+        builder_module.build_flow_range("synthesis", "cts", skip=("cts",))
+
+
+@pytest.mark.parametrize(
+    ("retired", "replacement"),
+    [
+        ("preplace", "placement"),
+        ("diff_opt", "placement"),
+        ("diff_sizing", "placement"),
+        ("legalization", "cts"),
+        ("timing_optimization", "routing"),
+    ],
+)
+def test_retired_selections_name_the_replacement(retired, replacement):
+    hint = f"retired flow step '{retired}' was folded into '{replacement}'"
+    with pytest.raises(ValueError, match=hint):
+        builder_module.resolve_skip_steps({"skip_steps": [retired]})
+    with pytest.raises(ValueError, match=hint):
+        builder_module.build_flow_range(retired, "routing")
+    with pytest.raises(ValueError, match=hint):
+        builder_module.build_flow_range("synthesis", retired)
+    with pytest.raises(ValueError, match=f"retired anchor '{retired}'.*'lec@{replacement}'"):
+        builder_module.resolve_insert_steps({"insert_steps": [f"lec@{retired}"]})
 
 
 def test_resolve_lec_engine_absent_key_yields_the_code_default():
@@ -193,7 +223,7 @@ def test_resolve_skip_steps_absent_key_yields_the_code_default():
     assert builder_module.resolve_skip_steps(None) == DEFAULT_SKIP_STEPS
     assert builder_module.resolve_skip_steps({}) == DEFAULT_SKIP_STEPS
     assert builder_module.resolve_skip_steps({"start_step": "synthesis"}) == DEFAULT_SKIP_STEPS
-    assert (SkippableStepEnum.DIFF_OPT.value,) == DEFAULT_SKIP_STEPS
+    assert DEFAULT_SKIP_STEPS == ()
 
 
 def test_resolve_skip_steps_explicit_empty_list_runs_everything():
@@ -203,11 +233,11 @@ def test_resolve_skip_steps_explicit_empty_list_runs_everything():
 @pytest.mark.parametrize(
     "raw,expected",
     [
-        (["diff_opt"], ("diff_opt",)),
-        (["diff_opt", "diff_opt"], ("diff_opt",)),
-        (["post_route_lec", "timing_optimization"], ("timing_optimization", "post_route_lec")),
+        (["cts"], ("cts",)),
+        (["cts", "cts"], ("cts",)),
+        (["post_route_lec", "cts"], ("cts", "post_route_lec")),
         # lec is no chain step: existing files still list it, and it is dropped.
-        (["lec", "diff_opt"], ("diff_opt",)),
+        (["lec", "cts"], ("cts",)),
         # Any chain step may be named; plan_flow decides whether the rest runs.
         (["routing", "synthesis", "cts"], ("synthesis", "cts", "routing")),
     ],
@@ -221,7 +251,7 @@ def test_resolve_skip_steps_dedupes_in_canonical_order(raw, expected):
 @pytest.mark.parametrize(
     "raw",
     [
-        "diff_opt",
+        "cts",
         None,
         [1],
         ["bogus"],
@@ -267,13 +297,14 @@ def test_all_creation_paths_build_the_same_ledger_for_one_policy(declared_policy
     ]
 
     assert sidecar == ranged == preset
-    assert ("diff_opt" in sidecar, "cts" in sidecar) == (bool(declared_policy), not declared_policy)
+    assert len(sidecar) == (16 if declared_policy else 17)
+    assert ("cts" in sidecar, "routing" in sidecar) == (not declared_policy, True)
 
 
 def test_policy_only_flow_config_never_yields_a_ledger():
     from chipcompiler.data.workspace import build_dynamic_flow_data
 
-    assert build_dynamic_flow_data({"skip_steps": ["diff_opt"]}) == {}
+    assert build_dynamic_flow_data({"skip_steps": ["cts"]}) == {}
     assert build_dynamic_flow_data({"skip_steps": []}) == {}
 
 
@@ -326,10 +357,8 @@ def test_preset_ledger_may_start_after_a_skipped_first_step():
 def test_ledger_is_never_built_for_a_selection_missing_required_design_data():
     from chipcompiler.data.workspace import build_dynamic_flow_data
 
-    with pytest.raises(ValueError, match="routing requires legal; enable timing_optimization"):
-        build_dynamic_flow_data(
-            {"preset": "rtl2gds", "skip_steps": ["legalization", "timing_optimization"]}
-        )
+    with pytest.raises(ValueError, match="routing requires legal; enable cts or placement"):
+        build_dynamic_flow_data({"preset": "rtl2gds", "skip_steps": ["placement", "cts"]})
 
 
 def test_resolve_insert_steps_absent_key_inserts_nothing():
@@ -337,11 +366,11 @@ def test_resolve_insert_steps_absent_key_inserts_nothing():
 
 
 def test_resolve_insert_steps_orders_and_dedupes():
-    insert = ["lec@routing", "lec@timing_optimization", "lec@cts", "lec@cts"]
+    insert = ["lec@routing", "lec@placement", "lec@cts", "lec@cts"]
 
     assert builder_module.resolve_insert_steps({"insert_steps": insert}) == (
+        "lec@placement",
         "lec@cts",
-        "lec@timing_optimization",
         "lec@routing",
     )
 
@@ -356,8 +385,7 @@ def test_resolve_insert_steps_orders_and_dedupes():
         (
             ["lec@filler"],
             "insert_steps entry 'lec@filler': lec can be inserted after synthesis, "
-            "pre_floorplan, macro_placement, post_floorplan, preplace, placement, diff_opt, "
-            "diff_sizing, cts, legalization, timing_optimization, routing",
+            "pre_floorplan, macro_placement, post_floorplan, placement, cts, routing",
         ),
     ],
 )
@@ -374,7 +402,7 @@ def test_an_inserted_lec_follows_its_step_with_the_lec_engine():
     names = [str(getattr(step, "value", step)) for step, _tool, _state in flow]
     place = names.index("placement")
     assert (names[place : place + 3], flow[place + 1][1:], "lec@cts" in names) == (
-        ["placement", "lec@placement", "diff_opt"],
+        ["placement", "lec@placement", "routing"],
         ("kepler_formal", StateEnum.Unstart),
         False,
     )
@@ -388,8 +416,6 @@ def test_a_range_keeps_the_inserted_steps_of_its_steps_only():
     assert [str(getattr(step, "value", step)) for step, _tool, _state in flow] == [
         "cts",
         "lec@cts",
-        "legalization",
-        "timing_optimization",
         "routing",
         "lec@routing",
     ]

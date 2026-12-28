@@ -37,8 +37,8 @@ def test_run_dispatches_builder_for_preset(
     assert flow_mocks.flow.instances[0].added_steps == markers[builder_attr]
 
 
-@pytest.mark.parametrize("skip_steps", [None, [], ["diff_opt"]])
-def test_run_diff_opt_is_optional_and_keeps_diff_sizing(
+@pytest.mark.parametrize("skip_steps", [None, [], ["cts"]])
+def test_run_keeps_routing_with_or_without_cts(
     monkeypatch, create_cli_project, flow_mocks, skip_steps
 ):
     from chipcompiler.rtl2gds import build_rtl2gds_flow
@@ -53,13 +53,9 @@ def test_run_diff_opt_is_optional_and_keeps_diff_sizing(
 
     names = [str(step) for step, _tool, _state in flow_mocks.flow.instances[0].added_steps]
     place_index = names.index("placement")
-    cts_index = names.index("cts")
-    expected = (
-        ["placement", "diff_opt", "diff_sizing", "cts"]
-        if skip_steps == []
-        else ["placement", "diff_sizing", "cts"]
-    )
-    assert names[place_index : cts_index + 1] == expected
+    expected = ["placement", "routing"] if skip_steps else ["placement", "cts", "routing"]
+    assert names[place_index : names.index("routing") + 1] == expected
+    assert len(names) == (16 if skip_steps else 17)
 
 
 def test_run_skipping_synthesis_enters_with_the_declared_netlist(

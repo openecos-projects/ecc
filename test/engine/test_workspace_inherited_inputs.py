@@ -34,7 +34,7 @@ source_workspace = fixtures.source_workspace
 def _publish(workspace, *, origin=None, power=False):
     """Commit genuine generation metadata and leave a different mutable mirror."""
     flow = build_flow_for_workspace(workspace)
-    step = "power_analysis" if power else "timing_optimization"
+    step = "power_analysis" if power else "cts"
     record = workspace.flow.get_step(step)
     directory = workspace.directory / record["directory"]
     store = GenerationStore(directory, step)
@@ -73,8 +73,8 @@ def _request(child: Path, link: UpstreamResponse, *, power=False):
     return StepRequest(
         workspace_directory=child,
         step="emir" if power else "routing",
-        tool="ecc",
-        step_directory="check_ecc",
+        tool="ecc" if power else "placeopt",
+        step_directory="emir_ecc" if power else "routing_placeopt",
         attempt_id="next",
         inputs=StepInputs(
             design=DesignFiles(def_=child / link.step_directory / "output/placed.def.gz")
@@ -160,7 +160,7 @@ def test_fork_reads_only_the_pinned_copy_after_two_hops(source_workspace, tmp_pa
 
 @pytest.mark.parametrize("fault", ["sibling", "other-step", "traversal"])
 def test_matching_filename_cannot_authorize_another_origin(source_workspace, tmp_path, fault):
-    step = source_workspace.flow.get_step("timing_optimization")["directory"]
+    step = source_workspace.flow.get_step("cts")["directory"]
     source = source_workspace.directory
     origin = {
         "sibling": tmp_path / "elsewhere" / step,
@@ -199,7 +199,7 @@ def test_invalid_fork_cannot_recover_from_a_mutable_mirror(source_workspace, tmp
     derive_workspace(source_workspace.directory, target, reset_from_step="routing")
     proof = target / "home/upstream_provenance.json"
     saved = json.loads(proof.read_text())
-    record = saved["inherited_steps"]["timing_optimization"]
+    record = saved["inherited_steps"]["cts"]
     artifact = _sealed(target, link) / "output/placed.def.gz"
     if fault == "head":
         link = replace(link, attempt_id="different")
@@ -278,7 +278,7 @@ def test_invalid_proof_cannot_be_reissued_by_refork(source_workspace, tmp_path):
 
     for field in ("state", "branch_step", "entry_step", "mode", "source_workspace_path"):
         doc = json.loads(original)
-        record = doc["inherited_steps"]["timing_optimization"] if field == "state" else doc
+        record = doc["inherited_steps"]["cts"] if field == "state" else doc
         record[field] = "changed"
         proof.write_text(json.dumps(doc))
         assert_refused()
@@ -336,7 +336,7 @@ def test_each_generation_only_crosses_hops_that_retained_its_step(source_workspa
     assert not _sealed(earlier, power).exists()
     proof = earlier / "home/upstream_provenance.json"
     doc = json.loads(proof.read_text())
-    doc["lineage_chain"][1]["branch_step"] = "timing_optimization"
+    doc["lineage_chain"][1]["branch_step"] = "cts"
     proof.write_text(json.dumps(doc))
     with pytest.raises(WorkspaceError):
         _bound(_request(earlier, timing))
@@ -344,5 +344,5 @@ def test_each_generation_only_crosses_hops_that_retained_its_step(source_workspa
         derive_workspace(earlier, tmp_path / "invalid", reset_from_step="routing")
     # A replacement run beginning at that step does not reuse the damaged proof.
     fresh = tmp_path / "replace"
-    derive_workspace(earlier, fresh, reset_from_step="timing_optimization")
+    derive_workspace(earlier, fresh, reset_from_step="cts")
     assert not _sealed(fresh, timing).exists()

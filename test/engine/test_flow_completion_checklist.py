@@ -198,10 +198,10 @@ def test_a_blocked_checklist_gates_the_next_step_past_an_inserted_lec(tmp_path):
         "steps": [
             {
                 "name": "cts",
-                "tool": "ecc",
+                "tool": "placeopt",
                 "category": "PNR",
                 "checklist_status": {"status": "blocked", "blocked": True},
-                **step_directory("cts", "ecc"),
+                **step_directory("cts", "placeopt"),
             },
             {
                 "name": "lec@cts",
@@ -210,15 +210,15 @@ def test_a_blocked_checklist_gates_the_next_step_past_an_inserted_lec(tmp_path):
                 **step_directory("lec@cts", "kepler_formal"),
             },
             {
-                "name": "legalization",
-                "tool": "dreamplace",
+                "name": "routing",
+                "tool": "placeopt",
                 "category": "PNR",
-                **step_directory("legalization", "dreamplace"),
+                **step_directory("routing", "placeopt"),
             },
         ],
     }
 
     assert [
         flow._blocked_checklist_prerequisite(EccStep(name=name, tool=tool))
-        for name, tool in (("lec@cts", "kepler_formal"), ("legalization", "dreamplace"))
+        for name, tool in (("lec@cts", "kepler_formal"), ("routing", "placeopt"))
     ] == ["cts", "cts"]

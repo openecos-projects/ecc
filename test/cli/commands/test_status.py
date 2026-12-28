@@ -36,12 +36,8 @@ class TestStatus:
             "pre_floorplan",
             "macro_placement",
             "post_floorplan",
-            "preplace",
             "placement",
-            "diff_sizing",
             "cts",
-            "legalization",
-            "timing_optimization",
             "routing",
             "filler",
             "lvs",
@@ -161,7 +157,7 @@ class TestStatus:
         project_dir = create_cli_project()
         create_flow_json(
             os.path.join(project_dir, "default"),
-            [{"name": "placement", "tool": "dreamplace", "state": "Success", "notices": [notice]}],
+            [{"name": "placement", "tool": "placeopt", "state": "Success", "notices": [notice]}],
         )
 
         assert cli_main.run(["status", "--plain", "--project", project_dir]) == 0
@@ -190,7 +186,7 @@ class TestStatus:
                 {"name": "synthesis", "tool": "yosys", "state": "Success", "runtime": "0:00:18"},
                 {
                     "name": "placement",
-                    "tool": "dreamplace",
+                    "tool": "placeopt",
                     "state": "Success",
                     "runtime": "0:01:12",
                 },
@@ -344,7 +340,7 @@ def test_status_reconcile_command_converges(
         [
             {
                 "name": "routing",
-                "tool": "ecc",
+                "tool": "placeopt",
                 "state": "Ongoing",
                 "info": {"execution": {"schema_version": 1, "run_id": run_id}},
             }
@@ -496,19 +492,19 @@ def test_status_reports_steps_built_on_a_rerun_upstream_step(
     create_flow_json(
         run_dir,
         [
-            {"name": name, "tool": "ecc", "state": "Success", "directory": directory}
-            for name, directory in (
-                ("cts", "01_cts_ecc"),
-                ("routing", "02_routing_ecc"),
-                ("filler", "03_filler_ecc"),
+            {"name": name, "tool": tool, "state": "Success", "directory": directory}
+            for name, tool, directory in (
+                ("cts", "placeopt", "01_cts_placeopt"),
+                ("routing", "placeopt", "02_routing_placeopt"),
+                ("filler", "ecc", "03_filler_ecc"),
             )
         ],
     )
     root = Path(run_dir)
-    answer(root, "01_cts_ecc", "cts-1")
-    answer(root, "02_routing_ecc", "route-1", ("01_cts_ecc", "cts-1"))
-    answer(root, "03_filler_ecc", "filler-1", ("02_routing_ecc", "route-1"))
-    answer(root, "01_cts_ecc", "cts-2")  # CTS reran on its own
+    answer(root, "01_cts_placeopt", "cts-1")
+    answer(root, "02_routing_placeopt", "route-1", ("01_cts_placeopt", "cts-1"))
+    answer(root, "03_filler_ecc", "filler-1", ("02_routing_placeopt", "route-1"))
+    answer(root, "01_cts_placeopt", "cts-2")  # CTS reran on its own
 
     assert cli_main.run(["status", "--json", "--project", project_dir]) == 0
     records = json.loads(capsys.readouterr().out)
@@ -516,7 +512,7 @@ def test_status_reports_steps_built_on_a_rerun_upstream_step(
     assert records[0]["rerun_cmd"].startswith("ecc run --from routing")
     assert [
         (record["step"], record.get("stale_from")) for record in records if "step" in record
-    ] == [("cts", None), ("routing", ["01_cts_ecc"]), ("filler", ["02_routing_ecc"])]
+    ] == [("cts", None), ("routing", ["01_cts_placeopt"]), ("filler", ["02_routing_placeopt"])]
 
     assert cli_main.run(["status", "--project", project_dir]) == 0
-    assert "stale from: 01_cts_ecc" in capsys.readouterr().out
+    assert "stale from: 01_cts_placeopt" in capsys.readouterr().out

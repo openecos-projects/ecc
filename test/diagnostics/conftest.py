@@ -9,6 +9,7 @@ from chipcompiler.cli.inspection.env_probe import PASS, ProbeResult
 from chipcompiler.engine import create_workspace_from_spec
 from chipcompiler.project import mutate_project_manifest
 from test.cli.conftest import create_cli_project
+from test.flow_fixture import step_fields
 
 
 @pytest.fixture
@@ -66,10 +67,18 @@ def set_flow(project):
     path = project / "source/home/flow.json"
     original = json.loads(path.read_text())
 
+    steps = {step["name"]: step for step in original["steps"]}
+    # Historical diagnosis bundles can still contain the former Sizer stages.
+    for name in ("preplace", "timing_optimization"):
+        steps[name] = {
+            "name": name,
+            "tool": "sizer",
+            "state": "Unstart",
+            **step_fields(name, "sizer"),
+        }
+
     def update(names, **overrides):
-        records = [
-            {**s, **overrides.get(s["name"], {})} for s in original["steps"] if s["name"] in names
-        ]
+        records = [{**steps[name], **overrides.get(name, {})} for name in names]
         path.write_text(json.dumps({**original, "steps": records}))
 
     return update

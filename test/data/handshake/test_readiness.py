@@ -16,7 +16,7 @@ from chipcompiler.data.handshake import (
     write_response,
 )
 from chipcompiler.data.types import AnalysisData, DesignState
-from test.data.handshake.helpers import _LEGALIZED, _publish, _request, _route_request
+from test.data.handshake.helpers import _LEGALIZED, _request, _route_request
 
 
 def _answer(
@@ -55,10 +55,15 @@ def test_an_upstream_step_that_has_not_answered_carries_nothing(tmp_path):
     assert missing == frozenset({DesignState.LEGAL})
 
 
-def test_routing_after_cts_without_legalization_is_missing_a_legal_placement(tmp_path):
+def test_a_clock_tree_alone_does_not_prove_placement_legality(tmp_path):
     clock_tree = (_LEGALIZED - {DesignState.LEGAL}) | {DesignState.CLOCK_TREE}
-    _publish(tmp_path, "legalization_dreamplace", clock_tree)
-    request = _route_request(tmp_path, "attempt-legal")
+    cts = _answer(tmp_path, "cts_placeopt", states=clock_tree)
+    request = _request(
+        tmp_path,
+        StepEnum.ROUTING.value,
+        {DesignState.LEGAL: cts, DesignState.CLOCK_TREE: cts},
+        design_source=cts,
+    )
 
     missing = missing_design_data(request, EccStep(name="routing"), declared_spef=None)
 

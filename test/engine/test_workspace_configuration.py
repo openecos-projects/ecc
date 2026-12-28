@@ -72,7 +72,7 @@ def test_workspace_configuration_update_is_revision_aware_and_idempotent(
 
 
 def _target_density(workspace: Any) -> object:
-    """The placement step's target density, as its DreamPlace config build will see it."""
+    """The placement step's target density, as its PlaceOpt config build will see it."""
     return workspace_param_value(workspace, lookup_schema("place.target_density"), step="placement")
 
 
@@ -545,7 +545,7 @@ def test_step_configuration_includes_parameters_spanning_several_steps(
         item["param"] for item in read_step_configuration(workspace, "placement")["parameters"]
     }
 
-    assert "place.timing_sizing_action" in params
+    assert "place.random_seed" in params
 
 
 def test_parameter_records_report_the_workspace_pdk_default_and_choices(tmp_path):

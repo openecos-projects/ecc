@@ -82,8 +82,7 @@ def test_discovery_finds_flow_step_tools():
     discovered = _discovered_tool_packages()
     assert {
         "ecc",
-        "ecc_dreamplace",
-        "ecc_sizer",
+        "ecc_placeopt",
         "yosys",
         "kepler_formal",
         "klayout_tool",

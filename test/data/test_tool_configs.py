@@ -103,7 +103,7 @@ def _reference_merge(default, override):
 @pytest.mark.parametrize("variant", ["ics55-v2"])
 @pytest.mark.parametrize(
     "tool_dir",
-    ["tools/ecc/configs", "tools/ecc_dreamplace/configs", "tools/ecc_sizer/configs"],
+    ["tools/ecc/configs", "tools/ecc_placeopt/configs"],
 )
 def test_tool_config_merges_the_real_shipped_defaults_and_overrides(tool_dir, variant):
     """Every shipped override must layer onto its defaults exactly as merged."""
@@ -111,7 +111,9 @@ def test_tool_config_merges_the_real_shipped_defaults_and_overrides(tool_dir, va
     name, version = variant.split("-")
     pdk = PDK(name=name, version=version)
 
-    for default_path in sorted((configs_dir / "defaults").glob("*.json")):
+    defaults = sorted((configs_dir / "defaults").glob("*.json"))
+    assert defaults
+    for default_path in defaults:
         override_path = configs_dir / "pdk" / variant / default_path.name
         default = json.loads(default_path.read_text(encoding="utf-8"))
         expected = (

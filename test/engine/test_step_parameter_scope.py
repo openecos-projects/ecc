@@ -1,6 +1,5 @@
 """Engine parameter edits: step scope, flow membership and invalidation start."""
 
-import json
 from copy import deepcopy
 from pathlib import Path
 
@@ -19,33 +18,16 @@ from chipcompiler.engine.snapshot.store import (
     read_engineering_snapshot,
 )
 from chipcompiler.params import lookup_schema, workspace_param_value
-from test.flow_fixture import step_fields
+from test.engine.workspace_fixture import workspace_spec_fixture
 
 
-def _spec() -> tuple[dict, dict]:
-    root = Path(__file__).parents[1] / "fixtures" / "workspace_spec"
-    payload = json.loads((root / "valid.json").read_text(encoding="utf-8"))
-    bindings = deepcopy(payload["workspaceBindings"])
-    bindings["inputs"] = {key: str(root / value) for key, value in bindings["inputs"].items()}
-    return payload["workspaceSpec"], bindings
-
-
-def _workspace(tmp_path, pdk_factory, *, diff_opt: bool = False):
-    """A committed rtl2gds Workspace whose steps all ran successfully.
-
-    *diff_opt* enables the (by default skipped) diff_opt step after placement.
-    """
-    spec, bindings = _spec()
+def _workspace(tmp_path, pdk_factory):
+    """A committed rtl2gds workspace whose steps all ran successfully."""
+    spec, bindings = workspace_spec_fixture()
     bindings["pdk"]["root"] = str(pdk_factory(tmp_path / "pdk"))
     workspace = create_workspace_from_spec(tmp_path / "workspace", spec, bindings, "create-1")
     flow = EngineFlow(workspace)
-    steps = flow.workspace.flow.data.get("steps", [])
-    if diff_opt:
-        index = next(i for i, step in enumerate(steps) if step["name"] == "placement")
-        steps.insert(
-            index + 1,
-            {**steps[index], "name": "diff_opt", **step_fields("diff_opt", "dreamplace")},
-        )
+    steps = flow.workspace.flow.steps()
     for step in steps:
         step["state"] = "Success"
     assert flow.save()
@@ -85,73 +67,53 @@ def test_a_routing_layer_edited_at_routing_invalidates_from_macro_placement(
     assert {step["name"]: step["state"] for step in snapshot_steps} == expected
 
 
-def test_a_diff_opt_value_invalidates_from_diff_opt_and_keeps_placement(
+def test_placement_seed_invalidates_placement_and_keeps_macro_seed(
     tmp_path, minimal_ics55_pdk_factory
 ) -> None:
-    workspace, _ = _workspace(tmp_path, minimal_ics55_pdk_factory, diff_opt=True)
-    schema = lookup_schema("place.timing_sizing_action")
+    workspace, _ = _workspace(tmp_path, minimal_ics55_pdk_factory)
+    schema = lookup_schema("place.random_seed")
     assert schema is not None
-    baseline = workspace_param_value(workspace, schema, step="placement")
-    other = next(choice for choice in schema.choices or () if choice != baseline)
+    baseline = workspace_param_value(workspace, schema, step="macro_placement")
 
     updated = apply_workspace_parameters(
-        workspace.directory, 1, {"diff_opt:place.timing_sizing_action": other}, ()
+        workspace.directory, 1, {"placement:place.random_seed": 42}, ()
     )
 
-    assert _states(updated) == _states_from(workspace, "diff_opt")
+    assert _states(updated) == _states_from(workspace, "placement")
     assert {
         step: workspace_param_value(updated, schema, step=step)
-        for step in ("placement", "diff_opt")
-    } == {"placement": baseline, "diff_opt": other}
+        for step in ("macro_placement", "placement")
+    } == {"macro_placement": baseline, "placement": 42}
 
 
-def test_a_sizer_hold_value_keeps_preplace_through_legalization_successful(
-    tmp_path, minimal_ics55_pdk_factory, monkeypatch
+def test_hold_margin_edited_at_routing_invalidates_from_placement(
+    tmp_path, minimal_ics55_pdk_factory
 ) -> None:
-    from chipcompiler.tools import eda
-
-    load_tool = eda.load_tool
-    monkeypatch.setattr(
-        eda,
-        "load_tool",
-        lambda name, *, check_dependency=True: load_tool(name, check_dependency=False),
-    )
     workspace, _ = _workspace(tmp_path, minimal_ics55_pdk_factory)
-
     updated = apply_workspace_parameters(
-        workspace.directory,
-        1,
-        {"timing_opt.hold_margin": 0.2},
-        (),
-        step_id="timing_optimization",
+        workspace.directory, 1, {"timing_opt.hold_margin": 0.2}, (), step_id="routing"
     )
 
-    assert _states(updated) == _states_from(workspace, "timing_optimization")
-    states = _states(updated)
-    assert [
-        states[step] for step in ("preplace", "placement", "diff_sizing", "cts", "legalization")
-    ] == ["Success"] * 5
-    assert states["timing_optimization"] == "Unstart"
+    # Placement is the first reader of optimization.json.
+    assert _states(updated) == _states_from(workspace, "placement")
 
 
 @pytest.mark.parametrize(
     "edit",
     [
         lambda directory: apply_workspace_parameters(
-            directory, 1, {"legalization:place.target_density": 0.6}, ()
+            directory, 1, {"cts:place.target_density": 0.6}, ()
         ),
         lambda directory: apply_workspace_parameters(
-            directory, 1, {"place.target_density": 0.6}, (), step_id="legalization"
+            directory, 1, {"place.target_density": 0.6}, (), step_id="cts"
         ),
         lambda directory: update_workspace_step_configuration(
-            directory, 1, "legalization", {"place.target_density": 0.6}
+            directory, 1, "cts", {"place.target_density": 0.6}
         ),
     ],
     ids=["qualified", "step_id", "step_configuration"],
 )
-def test_no_dreamplace_parameter_is_settable_at_legalization(
-    tmp_path, minimal_ics55_pdk_factory, edit
-) -> None:
+def test_target_density_is_not_editable_at_cts(tmp_path, minimal_ics55_pdk_factory, edit) -> None:
     workspace, _ = _workspace(tmp_path, minimal_ics55_pdk_factory)
     before = (Path(workspace.directory) / "home" / "params.toml").read_bytes()
 
@@ -165,15 +127,17 @@ def test_no_dreamplace_parameter_is_settable_at_legalization(
 def test_every_step_value_of_a_batch_must_name_a_step_of_the_flow(
     tmp_path, minimal_ics55_pdk_factory
 ) -> None:
-    # The default rtl2gds flow skips diff_opt.
-    workspace, _ = _workspace(tmp_path, minimal_ics55_pdk_factory)
+    spec, bindings = workspace_spec_fixture()
+    spec["flow"] = {"flowId": "syn_sta"}
+    bindings["pdk"]["root"] = str(minimal_ics55_pdk_factory(tmp_path / "pdk"))
+    workspace = create_workspace_from_spec(tmp_path / "workspace", spec, bindings, "create-1")
     before = (Path(workspace.directory) / "home" / "params.toml").read_bytes()
 
     with pytest.raises(WorkspaceLifecycleError) as error:
         apply_workspace_parameters(
             workspace.directory,
             1,
-            {"placement:place.target_density": 0.6, "diff_opt:place.timing_sizing_action": "up"},
+            {"design.frequency_mhz": 200, "placement:place.target_density": 0.6},
             (),
         )
 
@@ -186,7 +150,7 @@ def test_a_rebuild_carries_step_values_into_a_flow_that_keeps_their_step(
 ) -> None:
     workspace, bindings = _workspace(tmp_path, minimal_ics55_pdk_factory)
     apply_workspace_parameters(workspace.directory, 1, {"placement:place.target_density": 0.6}, ())
-    spec, _ = _spec()
+    spec, _ = workspace_spec_fixture()
     spec = deepcopy(spec)
     spec["design"]["clockPort"] = "clock"
 
@@ -202,7 +166,7 @@ def test_a_rebuild_rejects_step_values_whose_step_leaves_the_flow(
 ) -> None:
     workspace, bindings = _workspace(tmp_path, minimal_ics55_pdk_factory)
     apply_workspace_parameters(workspace.directory, 1, {"placement:place.target_density": 0.6}, ())
-    spec, _ = _spec()
+    spec, _ = workspace_spec_fixture()
     spec = deepcopy(spec)
     spec["flow"] = {"flowId": "syn_sta"}
 
@@ -240,7 +204,7 @@ def test_the_configuration_projection_carries_each_step_value(
         ({"macro_placement:macro.placements": []}, (), None, "parameter_not_applicable"),
         # A qualified key outside the selected step.
         (
-            {"diff_opt:place.diff_optimization_mode": "sizing"},
+            {"macro_placement:place.random_seed": 42},
             (),
             "placement",
             "parameter_not_applicable",
@@ -257,7 +221,7 @@ def test_the_configuration_projection_carries_each_step_value(
 def test_a_batch_rejects_edits_its_scope_does_not_allow(
     tmp_path, minimal_ics55_pdk_factory, sets, unsets, step_id, code
 ) -> None:
-    workspace, _bindings = _workspace(tmp_path, minimal_ics55_pdk_factory, diff_opt=True)
+    workspace, _bindings = _workspace(tmp_path, minimal_ics55_pdk_factory)
     before = read_engineering_snapshot(workspace)
 
     with pytest.raises(WorkspaceLifecycleError) as error:

@@ -44,7 +44,7 @@ def test_log_notices_reads_a_step_log(tmp_path):
         {
             "code": "place.target_density_ignored",
             "message": "place.target_density 0.4 is below the design utilization 0.500, so "
-            "DreamPlace placed at 0.500 instead; set place.target_density to at least 0.500 "
+            "the placer used 0.500. Set place.target_density to at least 0.500 "
             "to choose the density.",
             "level": "warning",
             "param": "place.target_density",
@@ -69,7 +69,7 @@ def test_an_ignored_default_is_information_and_asks_for_nothing(tmp_path):
     assert (notice.get("level"), notice["message"]) == (
         "info",
         "place.target_density 0.4 (the default) is below the design utilization 0.557, so "
-        "DreamPlace placed at 0.557 instead.",
+        "the placer used 0.557.",
     )
     (chosen,) = log_notices(log, is_default=lambda _param, _value: False)
     assert chosen.get("level") == "warning"

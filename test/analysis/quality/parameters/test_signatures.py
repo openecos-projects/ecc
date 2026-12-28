@@ -5,7 +5,6 @@ import json
 import pytest
 
 from chipcompiler.analysis.quality.parameters import inspect_parameters, parameter_snapshot
-from chipcompiler.data.config_params.scope import STEP_SCOPED_CONFIG
 from chipcompiler.data.types import StateEnum
 
 
@@ -45,7 +44,7 @@ def test_first_pending_step_cannot_borrow_later_observations(parameter_workspace
 
 def test_invalid_or_missing_inputs_cannot_generate_strong_evidence(parameter_workspace):
     ws = parameter_workspace()
-    (ws.path / "custom_timing_optimization/params.json").unlink()
+    (ws.path / "custom_cts/params.json").unlink()
     snapshot, report = inspect_parameters(ws, ["floorplan.core_util=2"])
     assert not snapshot.complete and not report["preview"]["valid"]
     assert list(snapshot.by_step) == [s["name"] for s in ws.steps[:3]]
@@ -64,10 +63,8 @@ def test_profile_can_resolve_multiple_generated_changes(parameter_workspace):
     sibling = parameter_workspace("sibling", explicit={key: 0.6, "placement:place.num_threads": 7})
     generated = json.loads((sibling.path / "custom_placement/params.json").read_text())["config"]
     # The pure profile returns booleans for some switches stored as integers.
-    generated[STEP_SCOPED_CONFIG]["auto_adjust_bins"] = bool(
-        generated[STEP_SCOPED_CONFIG]["auto_adjust_bins"]
-    )
-    ws = parameter_workspace(placement_resolver=lambda *_: generated[STEP_SCOPED_CONFIG])
+    generated["placeopt"]["auto_adjust_bins"] = bool(generated["placeopt"]["auto_adjust_bins"])
+    ws = parameter_workspace(placement_resolver=lambda *_: generated["placeopt"])
     snapshot, report = inspect_parameters(ws, [f"{key}=0.6"])
     assert report["preview"]["valid"]
     assert snapshot.preview_by_step == parameter_snapshot(sibling).by_step

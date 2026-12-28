@@ -218,7 +218,7 @@ def test_workspace_creation_reconcile_extension_and_derivation_keep_topology_in_
     # Extending the range via reconcile updates flow.json topology without a separate save_ledger.
     reconcile_result = reconcile_workspace(
         derived_dir,
-        {"start": "synthesis", "end": "macro_placement", "skip_steps": ["diff_opt"]},
+        {"start": "synthesis", "end": "macro_placement", "skip_steps": []},
     )
     assert reconcile_result.outcome == "extended"
     extended_ledger = json.loads((derived_dir / "home" / "flow.json").read_text(encoding="utf-8"))

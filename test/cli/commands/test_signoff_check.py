@@ -89,7 +89,7 @@ def test_flow_gate_requires_all_steps_success(tmp_path):
             "fail",
         ),
         (
-            [{"name": "synthesis", "state": "Success"}, {"name": "diff_opt", "state": "Skipped"}],
+            [{"name": "synthesis", "state": "Success"}, {"name": "cts", "state": "Skipped"}],
             "pass",
         ),
         (

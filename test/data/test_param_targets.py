@@ -49,7 +49,7 @@ _FLAG = ParamSchema(
     default=1,
     applies="placement",
     description="boolean flag stored as an int",
-    config_target=ConfigTarget("dreamplace", ("flag",), _on_to_int, _on_to_int),
+    config_target=ConfigTarget("placeopt", ("flag",), _on_to_int, _on_to_int),
 )
 _MARGIN = ParamSchema(
     param="floorplan.margin",
@@ -88,7 +88,7 @@ def test_override_patch_fans_out_to_every_target_with_transforms_and_elements() 
     assert patch == {
         "routing": {"RT": {"-layer": "MET1"}},
         "db": {"LayerSettings": {"layer": "MET1"}},
-        "dreamplace": {"flag": 1},
+        "placeopt": {"flag": 1},
         "floorplan": {"margin": {"left": 3, "right": 3, "top": 5, "bottom": 5}},
     }
 
@@ -101,7 +101,7 @@ def test_element_target_rejects_a_value_without_that_element() -> None:
 def test_workspace_value_reads_the_primary_target_through_the_inverse_transform(
     tmp_path: Path,
 ) -> None:
-    workspace = _workspace(tmp_path, {"dreamplace": {"flag": "yes"}})
+    workspace = _workspace(tmp_path, {"placeopt": {"flag": "yes"}})
 
     assert workspace_param_value(workspace, _FLAG) == 1
 

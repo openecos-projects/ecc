@@ -101,8 +101,6 @@ def test_flow_edit_write_holds_the_project_lock(create_cli_project, monkeypatch)
             str(project),
             "--disable",
             "cts",
-            "--enable",
-            "diff_opt",
             "--yes",
         ]
     )

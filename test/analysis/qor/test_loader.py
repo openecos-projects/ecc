@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from chipcompiler.analysis.qor.loader import load_workspace_qor_inputs
+from chipcompiler.data.step import STEP_DIRECTORIES
 from test.analysis.qor.helpers import (
     FULL_FLOW as _FULL_FLOW,
 )
@@ -32,12 +33,12 @@ class TestMetricSelection:
         workspace = _make_workspace(tmp_path, _FULL_FLOW)
         _write_step_payload(
             workspace.directory,
-            "place_ecc".replace("place_ecc", "placement_dreamplace"),
+            STEP_DIRECTORIES["placement"],
             [_metric("place_hpwl", 100.0, project_role="trend")],
         )
         _write_step_payload(
             workspace.directory,
-            "routing_ecc",
+            STEP_DIRECTORIES["routing"],
             [_metric("place_hpwl", 200.0, project_role="final")],
         )
         inputs: Any = load_workspace_qor_inputs(workspace)
@@ -47,12 +48,12 @@ class TestMetricSelection:
         workspace = _make_workspace(tmp_path, _FULL_FLOW)
         _write_step_payload(
             workspace.directory,
-            "placement_dreamplace",
+            STEP_DIRECTORIES["placement"],
             [_metric("place_hpwl", 100.0, project_role="trend")],
         )
         _write_step_payload(
             workspace.directory,
-            "routing_ecc",
+            STEP_DIRECTORIES["routing"],
             [_metric("place_hpwl", 111.0, project_role="trend")],
         )
         inputs: Any = load_workspace_qor_inputs(workspace)
@@ -87,7 +88,7 @@ class TestMetricSelection:
         workspace = _make_workspace(tmp_path, _FULL_FLOW)
         _write_step_payload(
             workspace.directory,
-            "placement_dreamplace",
+            STEP_DIRECTORIES["placement"],
             [
                 _metric("place_hpwl", 1.0, project_role="trend"),
                 _metric("place_hpwl", 2.0, project_role="trend"),
@@ -95,7 +96,7 @@ class TestMetricSelection:
         )
         _write_step_payload(
             workspace.directory,
-            "routing_ecc",
+            STEP_DIRECTORIES["routing"],
             [_metric("place_hpwl", 200.0, project_role="final")],
         )
         inputs: Any = load_workspace_qor_inputs(workspace)
@@ -157,7 +158,7 @@ class TestMetricSelection:
         steps["routing"] = "Unstart"
         workspace = _make_workspace(tmp_path, steps)
         _write_step_payload(
-            workspace.directory, "routing_ecc", [_metric("route_wirelength", 9999.0)]
+            workspace.directory, STEP_DIRECTORIES["routing"], [_metric("route_wirelength", 9999.0)]
         )
         inputs: Any = load_workspace_qor_inputs(workspace)
         assert inputs.value("route_wirelength") is None
@@ -167,7 +168,9 @@ class TestMetricSelection:
     def test_step_skipped_from_the_ledger_contributes_nothing(self, tmp_path):
         steps = {name: state for name, state in _FULL_FLOW.items() if name != "cts"}
         workspace = _make_workspace(tmp_path, steps)
-        _write_step_payload(workspace.directory, "cts_ecc", [_metric("cts_skew", 9999.0)])
+        _write_step_payload(
+            workspace.directory, STEP_DIRECTORIES["cts"], [_metric("cts_skew", 9999.0)]
+        )
         inputs: Any = load_workspace_qor_inputs(workspace)
         assert inputs.value("cts_skew") is None
         assert "cts" not in inputs.analyzed_steps
@@ -522,12 +525,10 @@ class TestDesignResolution:
 
 def _index_step_directories(root: Path) -> None:
     """Move each step directory to its indexed name and record it in the ledger."""
-    from chipcompiler.data.step import STEP_DIRECTORIES
-
     flow_path = root / "home" / "flow.json"
     flow = json.loads(flow_path.read_text(encoding="utf-8"))
     for index, record in enumerate(flow["steps"], start=1):
-        legacy = STEP_DIRECTORIES[record["name"]]
+        legacy = record["directory"]
         record["directory"] = f"{index:02d}_{legacy}"
         if (root / legacy).is_dir():
             (root / legacy).rename(root / record["directory"])

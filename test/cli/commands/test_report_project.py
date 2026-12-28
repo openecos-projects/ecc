@@ -20,7 +20,7 @@ def matrix_project(tmp_path, manifest_stubs, write_workspace_qor):
         (root / "home").mkdir(parents=True)
         if steps is None:
             steps = [
-                {"name": "placement", "tool": "dreamplace", "state": "Success"},
+                {"name": "placement", "tool": "placeopt", "state": "Success"},
                 {"name": "drc", "tool": "ecc", "state": "Success"},
             ]
         flow = current_flow_document(steps)
@@ -601,7 +601,7 @@ def test_project_status_agrees_with_list_and_status(
 
 def test_running_workspace_marks_score_as_provisional(matrix_project, capsys):
     project, add = matrix_project
-    add("trial", 80, steps=[{"name": "placement", "tool": "dreamplace", "state": "Ongoing"}])
+    add("trial", 80, steps=[{"name": "placement", "tool": "placeopt", "state": "Ongoing"}])
 
     row = _run(project, capsys)["workspaces"][0]
 

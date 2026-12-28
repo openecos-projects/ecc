@@ -33,14 +33,14 @@ def test_settings_follow_workspace_edits_including_explicit_zero(workspace_with_
     ws = workspace_with_initial_settings
     assert _settings(ws) == (0.73, 0.11, 19)
     paths = workspace_config_paths(ws.directory)
-    write_json(paths["sizer"], {"hold_stage": {"hold_margin": 0.04}})
+    write_json(paths["optimization"], {"hold_stage": {"hold_margin": 0.04}})
     write_json(paths["cts"], {"max_fanout": "23"})
     assert _settings(ws) == (0.73, 0.04, 23)
 
     parameters = load_workspace_config(ws.directory)
     parameters["core"] = {"utilitization": 0.42}
     parameters["config_overrides"] = {
-        "sizer": {"hold_stage": {"hold_margin": 0.0}},
+        "optimization": {"hold_stage": {"hold_margin": 0.0}},
         "cts": {"max_fanout": 14},
     }
     assert save_workspace_config(ws.directory, parameters)

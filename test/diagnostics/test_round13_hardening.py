@@ -51,7 +51,6 @@ from chipcompiler.engine.step.process import (
 from chipcompiler.engine.storage.generations import GenerationCommitError, GenerationStore
 from chipcompiler.tools.ecc import emir
 from chipcompiler.tools.ecc.artifact_resolvers import resolve_power_ploc
-from chipcompiler.tools.ecc_sizer.subflow import SizerSubFlow
 from chipcompiler.tools.protocol import StepReport
 
 
@@ -538,29 +537,23 @@ def test_r12_04_retry_restores_unfinished_terminal_state_on_save_failure(
     assert restored.get("resource_observation") == {"peak_rss_mb": 42}
 
 
-def test_r12_04_sizer_exception_rollback_and_failed_compensating_persistence(
+def test_r12_04_ledger_exception_rollback_and_failed_compensating_persistence(
     tmp_path: Path, monkeypatch
 ):
     import chipcompiler.data.flow.ledger as ledger_mod
 
-    # 1. SizerSubFlow restores previous stages when save_ledger raises WorkspaceError
-    ws_dir = tmp_path / "ws_sizer"
-    ws, step_rec = _single_step_ws(ws_dir)
-    sdir = ws_dir / "01_synthesis"
-    sdir.mkdir(parents=True, exist_ok=True)
-    ws_step = EccStep(name=str(step_rec["name"]), tool=str(step_rec["tool"]), directory=sdir)
-    ws_step.subflow.path = sdir / "subflow.json"
-    ws_step.subflow.path.write_text(json.dumps({"steps": [{"name": "old"}]}), encoding="utf-8")
-    sf = SizerSubFlow(workspace=ws, workspace_step=ws_step)
-    ws_step.subflow.steps = [{"name": "old"}]
+    ws_dir = tmp_path / "ws_conflict"
+    ws, step_rec = _single_step_ws(ws_dir, state=StateEnum.Success.value)
+    original = json.loads((ws_dir / "home/flow.json").read_text())
 
     def _raise_conflict(_f):
         raise WorkspaceError("workspace.revision_conflict", "boom", category="concurrency")
 
     monkeypatch.setattr(ledger_mod, "save_ledger", _raise_conflict)
     with pytest.raises(WorkspaceError):
-        sf.build_sub_flow()
-    assert ws_step.subflow.steps == [{"name": "old"}]
+        invalidate_step_and_suffix(ws.flow, str(step_rec["name"]), str(step_rec["tool"]))
+    assert ws.flow.data == original
+    assert json.loads((ws_dir / "home/flow.json").read_text()) == original
     monkeypatch.undo()
     ws_dir2 = tmp_path / "ws_comp"
     ws2, rec2 = _single_step_ws(ws_dir2, state=StateEnum.Success.value)

@@ -24,16 +24,16 @@ def test_a_run_reports_a_decision_several_steps_made_once():
     flow = _flow(
         [
             ("placement", [_notice(0.3, 0.557)]),
-            ("legalization", [_notice(0.3, 0.557)]),
+            ("cts", [_notice(0.3, 0.557)]),
             ("routing", [_notice(0.3, 0.9)]),
         ]
     )
 
-    assert run_notice_records(flow, ("placement", "legalization", None)) == [
+    assert run_notice_records(flow, ("placement", "cts", None)) == [
         {
             "kind": "warning",
             "warning": "place.target_density_ignored",
-            "steps": ["placement", "legalization"],
+            "steps": ["placement", "cts"],
             "reason": "density 0.3 at 0.557",
         }
     ]

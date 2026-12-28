@@ -3,6 +3,7 @@ import pytest
 from chipcompiler.analysis.qor.evidence import evaluate_evidence
 from chipcompiler.analysis.qor.features import compute_features
 from chipcompiler.analysis.qor.loader import CornerSlack, load_workspace_qor_inputs
+from chipcompiler.data.step import STEP_DIRECTORIES
 from test.analysis.qor.helpers import (
     gcd_metrics,
     loader_metric,
@@ -100,11 +101,13 @@ class TestEvidenceIndex:
         workspace = make_loader_workspace(tmp_path, {"placement": "Success", "routing": "Success"})
         write_step_payload(
             workspace.directory,
-            "placement_dreamplace",
+            STEP_DIRECTORIES["placement"],
             [loader_metric(metric_id, value) for value in values],
         )
         write_step_payload(
-            workspace.directory, "routing_ecc", [loader_metric("route_wirelength", 100.0)]
+            workspace.directory,
+            STEP_DIRECTORIES["routing"],
+            [loader_metric("route_wirelength", 100.0)],
         )
         inputs = load_workspace_qor_inputs(workspace)
         evidence = _evidence(inputs)

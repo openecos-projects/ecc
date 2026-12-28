@@ -19,7 +19,7 @@ def test_list_and_show_report_the_placement_default_that_can_be_set(
         if record["param"] == "place.sizing_parameterization"
     )
     assert (listed["value"], listed["default"]) == (shown["value"], shown["default"])
-    assert listed["value"] == listed["default"] == "real_size"
+    assert listed["value"] == listed["default"] == "logits"
     assert cli_main.run(["param", "set", SIZING, listed["default"], *target]) == 0
 
 
@@ -38,11 +38,11 @@ def test_project_list_displays_effective_placement_override(ready_project, capsy
 @pytest.mark.parametrize(
     ("key", "value"),
     [
-        (SIZING, "logits"),
+        (SIZING, "unknown"),
         ("placement:place.timing_opt_max_windows", "6"),
         ("placement:place.timing_opt_sizing_rounds", "11"),
         ("placement:place.timing_placement_carrier", "unknown"),
-        ("placement:place.buffering_candidate_drive_type_mode", "four_strength_table"),
+        ("placement:place.buffering_candidate_drive_type_mode", "unknown"),
     ],
 )
 def test_incompatible_placement_values_leave_project_unchanged(
@@ -65,8 +65,11 @@ def test_bulk_edit_and_run_use_the_same_placement_profile(ready_project, capsys,
     before = config.read_bytes()
     for command in (["param", "apply"], ["run", "--workspace", "trial"]):
         capsys.readouterr()
-        assert cli_main.run([*command, "--set", f"{SIZING}=logits", *target]) == 1
+        assert cli_main.run([*command, "--set", "placement:place.start_iter=3", *target]) == 1
         errors = plain_records(capsys.readouterr().out)
-        assert any("requires sizing_parameterization='real_size'" in r["reason"] for r in errors)
+        assert any(
+            "unsupported parameter 'place.start_iter' for ecc-placeopt" in r["reason"]
+            for r in errors
+        )
         assert config.read_bytes() == before
         assert not (ready_project / "trial").exists()

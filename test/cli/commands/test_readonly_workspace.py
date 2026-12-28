@@ -87,7 +87,7 @@ class TestWorkspaceViews:
 
         ws = _make_workspace(tmp_path)
         create_flow_json(ws, profile="inspect")
-        create_step_dir(ws, "cts", "ecc")
+        create_step_dir(ws, "cts", "placeopt")
 
         rc = cli_main.run(["status", "--project", str(tmp_path), "--workspace", "ws", "--plain"])
 
@@ -188,7 +188,7 @@ def test_queries_share_one_merged_ledger_per_workspace(
 
     manifest_stubs.write(tmp_path, [manifest_stubs.entry(tmp_path, "trial")])
     root = tmp_path / "trial"
-    create_flow_json(root, [{"name": "cts", "tool": "ecc", "state": "Success"}])
+    create_flow_json(root, [{"name": "cts", "tool": "placeopt", "state": "Success"}])
     path = root / "home/flow.json"
     flow = json.loads(path.read_text())
     flow[STEP_RESULTS_DIGEST_FIELD] = results_digest(flow["steps"])

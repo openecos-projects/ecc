@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from chipcompiler.data import StepEnum
+from chipcompiler.data.flow.plan import preset_chain
 from chipcompiler.data.handshake import (
     DesignFiles,
     ResponseStatus,
@@ -30,11 +31,12 @@ _LEGALIZED = frozenset(
 def _request(
     workspace: Path, step: str, upstream, design_source: UpstreamResponse | None = None
 ) -> StepRequest:
+    tool = dict(preset_chain("rtl2gds"))[step]
     return StepRequest(
         workspace_directory=workspace,
         step=step,
-        tool="ecc",
-        step_directory=f"{step}_ecc",
+        tool=tool,
+        step_directory=f"{step}_{tool}",
         attempt_id=f"attempt-{step}",
         inputs=StepInputs(),
         design_source=design_source,
@@ -44,16 +46,16 @@ def _request(
     )
 
 
-def _publish(workspace: Path, directory: str, states: frozenset[DesignState]) -> None:
+def _publish_placement(workspace: Path) -> None:
     write_response(
-        workspace / directory,
+        workspace / "placement_placeopt",
         StepResponse(
-            step="legalization",
-            tool="dreamplace",
-            attempt_id="attempt-legal",
+            step="placement",
+            tool="placeopt",
+            attempt_id="attempt-placement",
             status=ResponseStatus.SUCCESS,
             design=DesignFiles(),
-            design_states=states,
+            design_states=_LEGALIZED,
             outputs={},
             design_source=None,
             upstream={},
@@ -64,12 +66,12 @@ def _publish(workspace: Path, directory: str, states: frozenset[DesignState]) ->
 
 def _route_request(workspace: Path, attempt_id: str | None) -> StepRequest:
     """Routing that reads the legalized design; no CTS step ran before it."""
-    legalization = UpstreamResponse("legalization_dreamplace", attempt_id)
+    placement = UpstreamResponse("placement_placeopt", attempt_id)
     return _request(
         workspace,
         StepEnum.ROUTING.value,
-        {DesignState.LEGAL: legalization},
-        design_source=legalization,
+        {DesignState.LEGAL: placement},
+        design_source=placement,
     )
 
 

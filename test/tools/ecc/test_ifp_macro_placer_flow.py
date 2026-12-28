@@ -1,12 +1,10 @@
 """Floorplan protection follows an unchanged automatic iFP placement."""
 
-import sys
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
-from chipcompiler import tools
 from chipcompiler.data import EccStep, Workspace
 from chipcompiler.data.parameter import get_parameters
 from chipcompiler.data.workspace import init_workspace_config, refresh_workspace_config
@@ -37,19 +35,8 @@ def _workspace(directory):
 
 
 def test_default_ifp_floorplan_flow(tmp_path, monkeypatch, native):
-    # Clear cached DreamPlace modules to test the import guard.
-    packages = ("chipcompiler.tools.ecc_dreamplace", "dreamplace")
-    monkeypatch.delattr(tools, "ecc_dreamplace", raising=False)
-    for name in tuple(sys.modules):
-        if any(name == package or name.startswith(package + ".") for package in packages):
-            monkeypatch.delitem(sys.modules, name)
-
-    class BlockDreamPlace:
-        def find_spec(self, fullname, path, target=None):
-            if fullname in packages:
-                pytest.fail(f"Unexpected DreamPlace import: {fullname}")
-
-    monkeypatch.setattr(sys, "meta_path", [BlockDreamPlace(), *sys.meta_path])
+    placeopt = Mock(side_effect=AssertionError("default iFP invoked PlaceOpt"))
+    monkeypatch.setattr("chipcompiler.tools.ecc_placeopt.runner.run_macro_placement", placeopt)
     workspace = _workspace(tmp_path)
     shared = workspace.config["floorplan"]
     static = json_read(shared)["macro_placer"]
@@ -81,6 +68,25 @@ def test_default_ifp_floorplan_flow(tmp_path, monkeypatch, native):
         assert all(placer[key] is True for key in PROTECTION)
         assert placer["macro_routing_halo"] == 0.0
         assert placer["file_path"] == location
+
+
+@pytest.mark.parametrize("success", [True, False])
+def test_placeopt_macro_placement_owns_design_publication(tmp_path, monkeypatch, native, success):
+    workspace = _workspace(tmp_path)
+    workspace.parameters.data["macro"] = {"engine": "placeopt"}
+    step = eda.create_step(workspace, "macro_placement", "ecc", None, None, initialize_config=True)
+    assert isinstance(step, EccStep)
+    save = Mock()
+    monkeypatch.setattr(runner, "save_data", save)
+    placeopt = Mock(return_value=success)
+    monkeypatch.setattr("chipcompiler.tools.ecc_placeopt.runner.run_macro_placement", placeopt)
+
+    assert ecc.run_step(workspace, step, native) is success
+
+    placeopt.assert_called_once_with(workspace, step, native)
+    native.run_macro_placement.assert_not_called()
+    native.tcl_save.assert_not_called()
+    save.assert_not_called()
 
 
 def test_manual_macro_placement_preserves_static_floorplan(tmp_path, native):

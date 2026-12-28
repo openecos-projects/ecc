@@ -11,7 +11,13 @@ from chipcompiler.analysis.quality.parameters.consumption import (
     build_receipt,
     observed_parameters,
 )
+from chipcompiler.data.workspace.layout import EccStep
 from chipcompiler.data.workspace.paths import workspace_config_paths
+from chipcompiler.engine.step.worker.hold_evidence import stage_placeopt_evidence
+from chipcompiler.tools.ecc_placeopt.config import (
+    write_effective_config,
+    write_parameter_consumption,
+)
 
 _KEY = "route.RT.-thread_number"
 _OPTION = "route.RT.-output_inter_result"
@@ -28,7 +34,7 @@ def _output(*fields: tuple[str, str]) -> bytes:
     )
 
 
-def _commit(ws, issue=""):
+def _commit_irt(ws, issue=""):
     """Prepare a synthetic fixture with independently verifiable generation metadata."""
     folder = ws.path / "custom_routing"
     old = json.loads((folder / "req.json").read_bytes())
@@ -62,11 +68,22 @@ def _commit(ws, issue=""):
     }
     if issue == "checksum":
         entry["sha256"] = "0" * 64
+    files = [] if issue == "unlisted" else [entry] * (2 if issue == "repeated" else 1)
+    _publish(ws, folder, attempt, files)
+    if issue == "request":
+        (folder / "req.json").write_text(json.dumps({**old, "attempt_id": "different"}))
+    if issue == "params":
+        params.write_bytes(params.read_bytes() + b" ")
+
+
+def _publish(ws, folder, attempt, files):
+    parent = folder / ".generations" / attempt
+    step = json.loads((folder / "req.json").read_bytes())["step"]
     manifest = {
         "schema_version": 1,
-        "step_id": "routing",
+        "step_id": step,
         "attempt_id": attempt,
-        "files": [] if issue == "unlisted" else [entry] * (2 if issue == "repeated" else 1),
+        "files": files,
     }
     raw = json.dumps(manifest).encode()
     (parent / "artifact-manifest.v1.json").write_bytes(raw)
@@ -77,19 +94,79 @@ def _commit(ws, issue=""):
         path.write_text(json.dumps(record))
     plan = ws.path / "home/flow.json"
     flow = json.loads(plan.read_bytes())
-    route = next(row for row in flow["steps"] if row["name"] == "routing")
-    route["manifest_sha256"] = digest
+    record = next(row for row in flow["steps"] if row["name"] == step)
+    record["manifest_sha256"] = digest
     plan.write_text(json.dumps(flow))
     snapshot = ws.path / "home/engineering-snapshot.json"
     snapshot.write_text(json.dumps({**json.loads(snapshot.read_bytes()), "flow": flow}))
-    if issue == "request":
-        (folder / "req.json").write_text(json.dumps({**old, "attempt_id": "different"}))
-    if issue == "params":
-        params.write_bytes(params.read_bytes() + b" ")
+
+
+@pytest.mark.parametrize(
+    ("name", "param", "flag", "field", "value"),
+    [
+        ("placement", "place.target_density", "--set", "target_density", 0.52),
+        ("cts", "timing_opt.hold_margin", "--hold-margin", "hold_margin_effective_ns", 0.09),
+        ("routing", "timing_opt.hold_margin", "--hold-margin", "hold_margin_effective_ns", 0.09),
+        ("routing", "route.bottom_layer", "--min-route-layer", "gpugr_bottom_routing_layer", "M2"),
+        ("routing", "route.top_layer", "--max-route-layer", "gpugr_top_routing_layer", "M7"),
+    ],
+)
+@pytest.mark.parametrize("issue", [None, "stale", "mismatch", "unsealed"])
+def test_placeopt_requires_matching_sealed_native_evidence(
+    parameter_workspace, name, param, flag, field, value, issue
+):
+    key = "placement:place.target_density" if param == "place.target_density" else param
+    ws = parameter_workspace(explicit={key: value})
+    folder = ws.path / f"custom_{name}"
+    step = EccStep(name=name, tool="placeopt", directory=folder)
+    attempt = json.loads((folder / "req.json").read_bytes())["attempt_id"]
+    parent = folder / ".generations" / attempt
+    effective = write_effective_config(
+        step,
+        {
+            "schema_version": 1,
+            "attempt_id": attempt,
+            "effective_params": {field: None if issue == "mismatch" else value},
+            "hold_margin_requested_ns": 0.09,
+            "hold_margin_effective_ns": 0.09,
+        },
+    )
+    receipt = write_parameter_consumption(
+        step,
+        attempt_id="old" if issue == "stale" else attempt,
+        params_sha256=hashlib.sha256((folder / "params.json").read_bytes()).hexdigest(),
+        records=[{"param": param, "cli_flag": flag, "value": value}],
+        source_version="1.2.3",
+    )
+    stage_placeopt_evidence(folder, parent, name, attempt)
+    files = []
+    for path in (effective, receipt):
+        relative = path.relative_to(folder)
+        if issue == "stale":
+            assert not (parent / relative).exists()
+            continue
+        data = (parent / relative).read_bytes()
+        if issue == "unsealed" and path == effective:
+            continue
+        files.append(
+            {
+                "relative_path": str(relative),
+                "size_bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+            }
+        )
+    _publish(ws, folder, attempt, files)
+    assert observed_parameters(ws) == ({} if issue else {key: value})
+    row = next(row for row in analyze_parameters(ws)["records"] if row["key"] == key)
+    # Density has a receipt but no audited native support in the public catalogue.
+    expected = "unknown" if issue or param == "place.target_density" else "observed"
+    assert row["support"]["consumption"] == expected
+    assert row["support"]["improved"] is None
+    assert ws.unchanged()
 
 
 def test_receipt_has_no_plain_values_or_paths_and_only_contains_matched_inputs(parameter_workspace):
-    ws = parameter_workspace(explicit={_KEY: "6"})
+    ws = parameter_workspace(extra_steps={"routing": "ecc"}, explicit={_KEY: "6"})
     params = (ws.path / "custom_routing/params.json").read_bytes()
     output = _output(
         ("thread_number", "6"),
@@ -112,8 +189,10 @@ def test_receipt_has_no_plain_values_or_paths_and_only_contains_matched_inputs(p
 
 
 def test_measurement_is_per_parameter_and_does_not_claim_better_ppa(parameter_workspace):
-    ws = parameter_workspace(explicit={_KEY: "6", "route.RT.-enable_timing": "1"})
-    _commit(ws)
+    ws = parameter_workspace(
+        extra_steps={"routing": "ecc"}, explicit={_KEY: "6", "route.RT.-enable_timing": "1"}
+    )
+    _commit_irt(ws)
     assert observed_parameters(ws) == {_KEY: "6", _OPTION: "0"}
     rows = {row["key"]: row for row in analyze_parameters(ws)["records"]}
     for key in (_KEY, _OPTION):
@@ -125,8 +204,8 @@ def test_measurement_is_per_parameter_and_does_not_claim_better_ppa(parameter_wo
 
 
 def test_new_workspace_value_cannot_inherit_a_previous_observation(parameter_workspace):
-    ws = parameter_workspace(explicit={_KEY: "6"})
-    _commit(ws)
+    ws = parameter_workspace(extra_steps={"routing": "ecc"}, explicit={_KEY: "6"})
+    _commit_irt(ws)
     path = workspace_config_paths(ws.path)["routing"]
     path.write_text(json.dumps({"RT": {"-thread_number": "9"}}))
     rows = {row["key"]: row for row in analyze_parameters(ws)["records"]}
@@ -152,8 +231,8 @@ def test_new_workspace_value_cannot_inherit_a_previous_observation(parameter_wor
     ],
 )
 def test_unverified_or_ambiguous_receipts_stay_unknown(parameter_workspace, issue):
-    ws = parameter_workspace(explicit={_KEY: "6"})
-    _commit(ws, issue)
+    ws = parameter_workspace(extra_steps={"routing": "ecc"}, explicit={_KEY: "6"})
+    _commit_irt(ws, issue)
     assert not observed_parameters(ws)
     row = next(row for row in analyze_parameters(ws)["records"] if row["key"] == _KEY)
     assert row["support"]["consumption"] == "unknown"

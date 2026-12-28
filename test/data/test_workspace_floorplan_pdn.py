@@ -507,14 +507,14 @@ def test_bondpad_lef_and_gds_sync_is_reversible_and_preserves_explicit_overrides
     bp_schema = lookup_schema("floorplan.io_placer.io_cell.bond_pad.enable")
     assert mode_schema is not None and bp_schema is not None
 
-    # 1. Enable io_cell + bond_pad -> pad LEF added to DB & DreamPlace; pad GDS merged.
+    # 1. Enable io_cell + bond_pad -> pad LEF added to DB & PlaceOpt; pad GDS merged.
     update_workspace_param_value(workspace, mode_schema, "io_cell")
     update_workspace_param_value(workspace, bp_schema, value=True)
     assert save_parameter(workspace.parameters)
     refresh_workspace_config(workspace)
 
     assert str(pad_lef) in json_read(workspace.config["db"])["INPUT"]["lef_paths"]
-    assert str(pad_lef) in json_read(workspace.config["dreamplace"])["lef_input"]
+    assert str(pad_lef) in json_read(workspace.config["placeopt"])["lef_input"]
     assert pad_gds in workspace_gds_libraries(workspace)
 
     # 2. Reload workspace, then disable bond_pad -> auto-injected pad LEF cleanly removed.
@@ -528,28 +528,28 @@ def test_bondpad_lef_and_gds_sync_is_reversible_and_preserves_explicit_overrides
     refresh_workspace_config(reloaded)
 
     assert str(pad_lef) not in json_read(reloaded.config["db"])["INPUT"]["lef_paths"]
-    assert str(pad_lef) not in json_read(reloaded.config["dreamplace"])["lef_input"]
+    assert str(pad_lef) not in json_read(reloaded.config["placeopt"])["lef_input"]
     assert pad_gds not in workspace_gds_libraries(reloaded)
 
     # 3. Explicit config_overrides LEF lists are preserved across refresh AND update_step_config.
     user_db_lef = str(tmp_path / "userdb.lef")
-    user_dp_lef = str(tmp_path / "userdp.lef")
+    user_placeopt_lef = str(tmp_path / "userdp.lef")
     reloaded.parameters.data.setdefault("config_overrides", {}).update(
         {
             "db": {"INPUT": {"lef_paths": [user_db_lef]}},
-            "dreamplace": {"lef_input": [user_dp_lef]},
+            "placeopt": {"lef_input": [user_placeopt_lef]},
         }
     )
     update_workspace_param_value(reloaded, bp_schema, value=True)
     assert save_parameter(reloaded.parameters)
     refresh_workspace_config(reloaded)
     assert json_read(reloaded.config["db"])["INPUT"]["lef_paths"] == [user_db_lef, str(pad_lef)]
-    assert json_read(reloaded.config["dreamplace"])["lef_input"] == [user_dp_lef, str(pad_lef)]
+    assert json_read(reloaded.config["placeopt"])["lef_input"] == [user_placeopt_lef, str(pad_lef)]
 
     step = EccStep(name=StepEnum.PRE_FLOORPLAN.value)
     update_step_config(reloaded, step)
     assert json_read(reloaded.config["db"])["INPUT"]["lef_paths"] == [user_db_lef, str(pad_lef)]
-    assert json_read(reloaded.config["dreamplace"])["lef_input"] == [user_dp_lef, str(pad_lef)]
+    assert json_read(reloaded.config["placeopt"])["lef_input"] == [user_placeopt_lef, str(pad_lef)]
 
     # 4. Shipped ics55-v2 inline definition includes PVDDANA1 and PVSS3 in bond_pads.hosts.
     shipped_def = json_read(_CONFIGS_DIR / "pdk" / "ics55-v2" / "io_cell" / "floorplan_ecc.json")[

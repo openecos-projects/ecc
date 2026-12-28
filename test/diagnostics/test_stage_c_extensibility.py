@@ -101,7 +101,7 @@ def _run_router(tmp_path: Path) -> tuple[dict[str, Any], dict[str, Any], Resolve
     manifest_errors = _validate_draft202012(TOOL_MANIFEST_SCHEMA_PATH, raw_manifest)
     assert manifest_errors == [], f"Plugin tool.toml violated frozen schema: {manifest_errors}"
 
-    # 2. Compile real tool-index.v1.json including the 6 built-in manifests + new demo_router plugin
+    # 2. Compile real tool-index.v1.json including the 5 built-in manifests + new demo_router plugin
     compiled_tools_dir = tmp_path / "compiled_tools"
     compiled_tools_dir.mkdir()
     builtin_tools_dir = ECC_ROOT / "chipcompiler" / "tools"
@@ -112,7 +112,7 @@ def _run_router(tmp_path: Path) -> tuple[dict[str, Any], dict[str, Any], Resolve
     shutil.copytree(pkg_dir, compiled_tools_dir / "demo_router")
 
     compiled_index = build_tool_index(compiled_tools_dir)
-    assert len(compiled_index["tools"]) == 7
+    assert len(compiled_index["tools"]) == 6
     assert "demo_router" in compiled_index["manifest_digests"]
     demo_entry = next(t for t in compiled_index["tools"] if t["tool_id"] == "demo_router")
     plugin_manifest = ToolManifest.from_dict(demo_entry)

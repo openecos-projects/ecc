@@ -174,13 +174,14 @@ def test_resume_to_step_still_blocks_stale_inserted_check(tmp_path, minimal_ics5
     )
     ledger_path.write_text(json.dumps(data))
 
-    cts_link = publish_response(root, "cts_ecc")
+    cts_directory = data["steps"][cts_idx]["directory"]
+    cts_link = publish_response(root, cts_directory)
     (root / "lec@cts_kepler_formal").mkdir(parents=True, exist_ok=True)
     publish_response(root, "lec@cts_kepler_formal")
     lec_rsp = load_response(root / "lec@cts_kepler_formal")
     assert lec_rsp is not None
     write_response(root / "lec@cts_kepler_formal", replace(lec_rsp, design_source=cts_link))
-    (root / "cts_ecc/rsp.json").unlink()
+    (root / cts_directory / "rsp.json").unlink()
 
     result = _run(root, "workspace", resume=True, to_step="cts")
     assert result.exit_code == 1

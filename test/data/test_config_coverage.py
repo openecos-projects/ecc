@@ -16,13 +16,13 @@ TEMPLATES = {
     "db": _PACKAGE_ROOT / "tools/ecc/configs/defaults/db_ecc.json",
     "cts": _PACKAGE_ROOT / "tools/ecc/configs/defaults/cts_ecc.json",
     "floorplan": _PACKAGE_ROOT / "tools/ecc/configs/defaults/floorplan_ecc.json",
-    "dreamplace": _PACKAGE_ROOT / "tools/ecc_dreamplace/configs/defaults/dreamplace_ecc.json",
+    "placeopt": _PACKAGE_ROOT / "tools/ecc_placeopt/configs/defaults/placement.json",
     "routing": _PACKAGE_ROOT / "tools/ecc/configs/defaults/routing_ecc.json",
     "filler": _PACKAGE_ROOT / "tools/ecc/configs/defaults/filler_ecc.json",
     "rcx": _PACKAGE_ROOT / "tools/ecc/configs/defaults/rcx_ecc.json",
     "sta": _PACKAGE_ROOT / "tools/ecc/configs/defaults/sta_ecc.json",
     "emir": _PACKAGE_ROOT / "tools/ecc/configs/defaults/emir_ecc.json",
-    "sizer": _PACKAGE_ROOT / "tools/ecc_sizer/configs/defaults/sizer_ecc.json",
+    "optimization": _PACKAGE_ROOT / "tools/ecc_placeopt/configs/defaults/optimization.json",
 }
 # drc_ecc.json is empty today; add it here once it grows static fields so the
 # coverage test starts pinning them.
@@ -42,7 +42,7 @@ PROTECTED_FIELDS = {
         ("macro_placer", "file_path"),
         ("io_placer", "file_path"),
     },
-    "dreamplace": {
+    "placeopt": {
         ("aux_input",),
         ("base_design_name",),
         ("def_input",),

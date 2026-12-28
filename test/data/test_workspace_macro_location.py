@@ -13,6 +13,7 @@ from chipcompiler.data.parameter import Parameters, load_parameter, save_paramet
 from chipcompiler.data.workspace.macro_location import (
     MACRO_LOCATION_MARKER,
     MACRO_ORIENTATIONS,
+    macro_engine,
     manual_macro_location_ready,
     manual_placement_required,
     parse_macro_location_tcl,
@@ -42,6 +43,16 @@ def _create_workspace(tmp_path, minimal_ics55_pdk_factory, default_ics55_paramet
         pdk_root=pdk_root,
     )
     return workspace_dir
+
+
+def test_macro_engine_defaults_to_ifp_and_names_the_replacement_for_dreamplace(tmp_path):
+    workspace = Workspace(directory=tmp_path)
+    assert macro_engine(workspace) == "ifp"
+    workspace.parameters.data["macro"] = {"engine": "placeopt"}
+    assert macro_engine(workspace) == "placeopt"
+    workspace.parameters.data["macro"] = {"engine": "dreamplace"}
+    with pytest.raises(ValueError, match="dreamplace.*retired.*ifp.*placeopt"):
+        macro_engine(workspace)
 
 
 def test_render_macro_location_tcl():

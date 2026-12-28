@@ -256,7 +256,7 @@ def fresh_project(tmp_path, monkeypatch, minimal_ics55_pdk_factory):
         lambda *, skip=(), lec_engine=None, **_: [
             ("synthesis", "yosys", "Unstart"),
             ("pre_floorplan", "ecc", "Unstart"),
-            ("placement", "dreamplace", "Unstart"),
+            ("placement", "placeopt", "Unstart"),
         ],
     )
     monkeypatch.setattr(

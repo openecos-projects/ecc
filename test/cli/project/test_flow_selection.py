@@ -48,9 +48,9 @@ def test_code_default_policy_is_not_rechecked(tmp_path):
 
 
 def test_selection_missing_required_data_is_a_config_error(tmp_path):
-    cfg = _config(tmp_path, 'skip_steps = ["legalization", "timing_optimization"]\n')
+    cfg = _config(tmp_path, 'skip_steps = ["placement"]\n')
 
-    expected = "flow.skip_steps: routing requires legal; enable timing_optimization or legalization"
+    expected = "flow.skip_steps: cts requires placed; enable placement"
     assert selection_errors(cfg, None) == [expected]
     assert expected in validate_project_config(cfg)
 
@@ -101,7 +101,7 @@ def test_written_selection_keeps_the_rest_of_ecc_toml(tmp_path):
         "# preset: rtl2gds | syn_sta | synthesis_lec\n"
         'preset = "rtl2gds"\n'
         "# skipped steps\n"
-        'skip_steps = ["diff_opt"]\n'
+        'skip_steps = ["macro_placement"]\n'
         "\n[params.cts]\n"
         "# fanout\n"
         "max_fanout = 32\n"
@@ -111,7 +111,7 @@ def test_written_selection_keeps_the_rest_of_ecc_toml(tmp_path):
         str(config_path),
         preset="rtl2gds",
         lec_engine="kepler_formal",
-        skip_steps=["diff_opt", "cts"],
+        skip_steps=["macro_placement", "cts"],
         insert_steps=[],
         max_parallel_steps=2,
     )
@@ -127,7 +127,7 @@ def test_written_selection_keeps_the_rest_of_ecc_toml(tmp_path):
         "# preset: rtl2gds | syn_sta | synthesis_lec\n"
         'preset = "rtl2gds"\n'
         "# skipped steps\n"
-        'skip_steps = ["diff_opt", "cts"]\n'
+        'skip_steps = ["macro_placement", "cts"]\n'
         "\n[params.cts]\n"
         "# fanout\n"
         "max_fanout = 32\n"
