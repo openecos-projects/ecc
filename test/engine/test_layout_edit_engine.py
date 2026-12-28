@@ -17,6 +17,14 @@ from chipcompiler.tools.ecc.module import ECCToolsModule
 
 WIRE = {"op": "add_wire", "domain": "pdn", "net": "VDD", "layer": "M2", "points": [[0, 0], [0, 2]]}
 PATCH = {"schema_version": 1, "units": "um", "ops": [WIRE]}
+REMOVE_VIA = {"op": "remove_via", "domain": "pdn", "target": {"shape_id": 0}}
+UNKNOWN_MANIFESTS = [
+    None,
+    b"\xff",
+    b"step=routing\n",
+    b"schema_version=4\n",
+    b"schema_version=1\nschema_version=2\n",
+]
 
 
 def files(root):
@@ -39,6 +47,100 @@ def test_native_wrappers():
     assert not module.sync_special_net_geometry("VDD")
     module.ecc.sync_net_geometry.assert_called_once_with("clk")
     module.ecc.sync_special_net_geometry.assert_called_once_with("VDD")
+
+
+@pytest.fixture
+def source_manifest(edit_workspace, content):
+    output = next(edit_workspace.glob("*/output/gcd_routing.def.gz")).parent
+    manifest = output / "geometry/geometry.manifest"
+    if content is None:
+        manifest.unlink()
+    else:
+        manifest.write_bytes(content)
+    return manifest
+
+
+@pytest.mark.parametrize("content", UNKNOWN_MANIFESTS)
+def test_unknown_schema_rejects_any_shape_id_before_edit(
+    edit_workspace, monkeypatch, source_manifest
+):
+    before = files(edit_workspace)
+    native = Mock()
+    monkeypatch.setattr(worker, "ECCToolsModule", native)
+    patch = {**PATCH, "ops": [WIRE, REMOVE_VIA]}
+    for call, action in [(query, "verify"), (mutate, "apply")]:
+        with pytest.raises(WorkspaceLifecycleError, match="shape_id") as error:
+            call(edit_workspace, "routing", action=action, patch=patch)
+        assert error.value.code == "geometry_schema_unknown"
+    native.assert_not_called()
+    assert files(edit_workspace) == before
+
+
+@pytest.mark.parametrize(
+    "content,op,expected",
+    [
+        (b"schema_version=1\n", REMOVE_VIA, 1),
+        (b"schema_version=2\n", REMOVE_VIA, 2),
+        *((content, WIRE, 2) for content in UNKNOWN_MANIFESTS),
+    ],
+)
+def test_edit_uses_source_schema_for_shape_ids_and_export(
+    edit_workspace, monkeypatch, source_manifest, op, expected
+):
+    patch = {**PATCH, "ops": [op]}
+
+    module = object.__new__(ECCToolsModule)
+    native = module.ecc = Mock()
+    native.layout_edit_inspect.return_value = '{"dbu_per_micron":2000}'
+    native.layout_edit_apply.return_value = '{"ok":true}'
+    native.def_save.side_effect = lambda def_name: def_name.write_bytes(gzip.compress(b"edited"))
+    native.thumbnail_save.side_effect = lambda path: path.write_bytes(b"preview")
+
+    def save(output_dir, *, schema_version, **kwargs):
+        output_dir.mkdir()
+        (output_dir / "geometry.manifest").write_text(f"schema_version={schema_version}\n")
+        return True
+
+    native.geometry_snapshot_save.side_effect = save
+    monkeypatch.setattr(worker, "ECCToolsModule", lambda: module)
+    assert query(edit_workspace, "routing", action="verify", patch=patch)["ok"]
+    native.geometry_snapshot_save.assert_not_called()
+    mutate(edit_workspace, "routing", action="apply", patch=patch)
+    assert source_manifest.read_text() == f"schema_version={expected}\n"
+    mutate(edit_workspace, "routing", action="reset")
+    assert source_manifest.read_text() == f"schema_version={expected}\n"
+    assert [
+        (json.loads(call.args[0])["schema_version"], call.kwargs)
+        for call in native.layout_edit_apply.call_args_list
+    ] == [
+        (1, {"dry_run": dry_run, "snap_to_grid": True, "geometry_schema_version": expected})
+        for dry_run in (True, False)
+    ]
+
+
+@pytest.mark.parametrize("op", [WIRE, REMOVE_VIA])
+def test_legacy_binding_rejects_instanced_edits(op):
+    module = object.__new__(ECCToolsModule)
+    module.ecc = Mock()
+    module.ecc.layout_edit_apply = lambda patch, dry_run, snap_to_grid: '{"ok":true}'
+    patch = {**PATCH, "ops": [op]}
+    assert module.layout_edit_apply(patch, geometry_schema_version=1) == {"ok": True}
+    with pytest.raises(ValueError, match="ecc_py.*geometry_schema_version=2"):
+        module.layout_edit_apply(patch, geometry_schema_version=2)
+
+
+def test_v2_edit_rejects_downgraded_export_before_publication(edit_workspace, monkeypatch):
+    def save(self, directory, *, schema_version, thumbnail_path, clock_tree_stage):
+        directory.mkdir()
+        (directory / "geometry.manifest").write_text("schema_version=1\n")
+        thumbnail_path.write_bytes(b"preview")
+        return True
+
+    monkeypatch.setattr(worker.ECCToolsModule, "geometry_snapshot_save", save)
+    before = files(edit_workspace)
+    with pytest.raises(OSError, match="schema_version=2"):
+        mutate(edit_workspace, "routing", action="apply", patch=PATCH)
+    assert files(edit_workspace) == before
 
 
 def test_atomic_edit_reset(edit_workspace):
@@ -80,7 +182,7 @@ def test_atomic_edit_reset(edit_workspace):
     assert backup.read_bytes() == original
     assert gzip.decompress(output.read_bytes()) == b"original edit"
     manifest = Path(first["geometry_manifest_path"])
-    assert manifest.read_bytes() == b"original edit"
+    assert manifest.read_bytes() == b"schema_version=2\ndesign=original edit"
     states = {
         s["name"]: s["state"] for s in json.loads((root / "home/flow.json").read_bytes())["steps"]
     }
@@ -96,7 +198,10 @@ def test_atomic_edit_reset(edit_workspace):
     result = reset_once()
     assert result == reset_once()
     assert result["workspace_revision"] == 4
-    assert output.read_bytes() == original and manifest.read_bytes() == b"original"
+    assert (
+        output.read_bytes() == original
+        and manifest.read_bytes() == b"schema_version=2\ndesign=original"
+    )
     assert all(
         not path.exists()
         for path in (backup, Path(first["edit_json_path"]), Path(first["edit_tcl_path"]))
@@ -181,6 +286,8 @@ END SPECIALNETS
 END DESIGN
 """)
     output.write_bytes(original)
+    # Exercise the v1 round trip even on installations predating versioned bindings.
+    (output.parent / "geometry/geometry.manifest").write_text("schema_version=1\n")
     try:
         design = query(edit_workspace, "routing")
     except RuntimeError as exc:

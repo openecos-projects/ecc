@@ -21,6 +21,7 @@ from chipcompiler.tools.ecc.power_artifacts import (
 )
 from chipcompiler.tools.ecc.sta_artifacts import read_sta_published_corners
 from chipcompiler.tools.ecc.sta_qor import STA_REPORT_FILENAMES
+from chipcompiler.tools.geometry import is_geometry_artifact_ready
 from chipcompiler.utility import JsonReadError, json_read_strict
 
 _ANALYSIS_FILES = (
@@ -136,15 +137,20 @@ def collect_workspace_projections(workspace: Any, workspace_id: str) -> dict[str
                             root=root,
                         )
                     )
-        artifacts.append(
-            _artifact_ref(
-                step_dir / "output" / "geometry" / "geometry.manifest",
-                workspace_id=workspace_id,
-                step_id=step_id,
-                kind="layout_geometry",
-                root=root,
-            )
+        geometry = step_dir / "output/geometry/geometry.manifest"
+        materializable = (
+            succeeded and not geometry.is_file() and is_geometry_artifact_ready(geometry)
         )
+        layout = _artifact_ref(
+            geometry.with_name("headless.json") if materializable else geometry,
+            workspace_id=workspace_id,
+            step_id=step_id,
+            kind="layout_geometry",
+            root=root,
+        )
+        if materializable and layout["availability"] == "available":
+            layout["materializable"] = True
+        artifacts.append(layout)
         artifacts.append(
             _artifact_ref(
                 step_dir / "subflow.json",

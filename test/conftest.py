@@ -101,17 +101,19 @@ def edit_workspace(tmp_path, monkeypatch):
             output = root / row["directory"] / "output"
             output.mkdir(parents=True, exist_ok=True)
             (output / f"gcd_{row['name']}.def.gz").write_bytes(gzip.compress(b"original"))
+            (output / "geometry").mkdir()
+            (output / "geometry/geometry.manifest").write_text("schema_version=2\n")
     assert flow.save()
 
     class Native:
         def init_config(self, *_args):
-            pass
+            return True
 
         def init_techlef(self, tech):
-            assert Path(tech).is_file()
+            return Path(tech).is_file()
 
         def init_lefs(self, lefs):
-            assert lefs and all(Path(path).is_file() for path in lefs)
+            return bool(lefs) and all(Path(path).is_file() for path in lefs)
 
         def read_def(self, source):
             self.design = gzip.decompress(Path(source).read_bytes())
@@ -120,7 +122,7 @@ def edit_workspace(tmp_path, monkeypatch):
         def layout_edit_inspect(self):
             return {"dbu_per_micron": 2000}
 
-        def layout_edit_apply(self, patch, *, dry_run):
+        def layout_edit_apply(self, patch, *, dry_run, geometry_schema_version):
             rejected = any(op.get("net") == "missing" for op in patch["ops"])
             if not dry_run and not rejected:
                 self.design += b" edit"
@@ -142,9 +144,13 @@ def edit_workspace(tmp_path, monkeypatch):
             path.write_bytes(gzip.compress(self.design))
             return True
 
-        def geometry_snapshot_save(self, directory, *, thumbnail_path, clock_tree_stage):
+        def geometry_snapshot_save(
+            self, directory, *, schema_version, thumbnail_path, clock_tree_stage
+        ):
             directory.mkdir()
-            (directory / "geometry.manifest").write_bytes(self.design)
+            (directory / "geometry.manifest").write_bytes(
+                f"schema_version={schema_version}\ndesign=".encode() + self.design
+            )
             if thumbnail_path:
                 thumbnail_path.write_bytes(self.design)
             return True

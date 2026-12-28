@@ -7,6 +7,7 @@ from typing import Any
 from chipcompiler.data import EccOutput, EccStep, SkippableStepEnum, StateEnum, StepEnum, Workspace
 from chipcompiler.data.flow.document import FlowDocument
 from test.flow_fixture import step_fields
+from test.geometry_fixture import write_manifest
 
 from ._sizer_helpers import _sizer_runtime, _subflow_states, _workspace
 
@@ -54,7 +55,7 @@ def test_timing_opt_step_result_requires_declared_geometry_manifest(tmp_path):
 
     assert EngineFlow(Workspace(directory=tmp_path)).check_step_result(step) is False
     geometry.mkdir()
-    (geometry / "geometry.manifest").write_text("schema=ecc.geometry.v1\n")
+    write_manifest(geometry)
     assert EngineFlow(Workspace(directory=tmp_path)).check_step_result(step) is True
 
 

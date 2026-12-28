@@ -395,6 +395,38 @@ def test_worker_publishes_its_response(monkeypatch, tmp_path, tool_ok, status):
     assert (response.attempt_id, response.status) == ("test-attempt", status)
 
 
+def test_worker_accepts_current_headless_attempt(monkeypatch, tmp_path):
+    from chipcompiler.data import Workspace
+    from chipcompiler.data.handshake import load_response
+    from chipcompiler.engine.flow.runner import EngineFlow
+    from chipcompiler.tools.ecc.builder import build_step, build_step_space
+    from chipcompiler.tools.ecc.headless import save_headless
+
+    workspace = Workspace(directory=tmp_path)
+    step = build_step(workspace, "placement", None, None)
+    build_step_space(step)
+    flow = EngineFlow(workspace)
+    flow.engine_db = _FakeFlow.engine_db
+    monkeypatch.setattr(flow, "init_db_engine_for_step", lambda step: True)
+
+    def run_tool(**kwargs):
+        assert step.output.def_ is not None
+        assert step.output.verilog is not None
+        step.output.def_.write_text("design")
+        step.output.verilog.write_text("netlist")
+        step.output.image = None
+        return save_headless(step, None, None, None)
+
+    code, result = _run_main(monkeypatch, tmp_path, step, flow, run_tool, layout_image=False)
+    assert code == 0 and result["ok"]
+    assert step.directory is not None
+    assert step.output.geometry_manifest is not None
+    response = load_response(step.directory)
+    assert response is not None
+    assert (response.status, response.attempt_id) == ("success", "test-attempt")
+    assert not step.output.geometry_manifest.exists()
+
+
 def test_worker_refuses_a_step_whose_required_design_data_is_missing(monkeypatch, tmp_path):
     step = _workspace_step(tmp_path, name="emir")
     ran = []

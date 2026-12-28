@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from chipcompiler.replay.capture import atomic_json, capture_step, publish, read_settings
+from test.geometry_fixture import write_manifest
 
 
 def sample(directory, sequence, objects, *, scope=None, final=False):
@@ -405,7 +406,7 @@ def test_read_only_geometry_capture(execution, snapshot):
     with capture_step(workspace, step) as outcome:
         capture_native(native)
         if manifest:
-            manifest.write_text("schema=ecc.geometry.v1\n")
+            write_manifest(geometry)
         outcome["ok"] = True
     root = geometry / "replay"
     pointer = json.loads((root / "manifest.json").read_text())
