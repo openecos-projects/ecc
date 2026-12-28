@@ -1,6 +1,6 @@
 """Regenerate native option contracts from ECC's pinned revisions.
 
-Run without arguments for iRT or pass ``--sizer-repo <path>`` for the Sizer hold pass.
+Run without arguments for iRT or pass ``--placeopt-repo <path>`` for PlaceOpt.
 Only the generator needs a repository. A wheel need not contain C++ sources.
 """
 
@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = Path("chipcompiler/thirdparty/ecc-tools")
 OUTPUT = ROOT / "chipcompiler/data/config_params/irt.py"
-SIZER_OUTPUT = OUTPUT.with_name("sizer_native.py")
+PLACEOPT_OUTPUT = OUTPUT.with_name("placeopt_native.py")
 REVISIONS = ROOT / ".github/revision.toml"
 
 
@@ -86,27 +86,32 @@ def render() -> str:
     )
 
 
-def sizer_revision() -> str:
+def placeopt_revision() -> str:
     with REVISIONS.open("rb") as stream:
-        commit = tomllib.load(stream)["sizer"]["git_commit"]
-    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", commit):
-        raise ValueError("Sizer requires a full commit ID in revision.toml")
+        commit = tomllib.load(stream)["placeopt"]["git_commit"]
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("PlaceOpt requires a full commit ID in revision.toml")
     return commit
 
 
-def _unconditional(source: str) -> str:
-    """A pin alone cannot attest code gated by build flags or #if 0."""
+def _cpu_ista_code(source: str) -> str:
+    """The CPU profile enables iECO. Skip CUDA and other conditional code."""
     lines: list[str] = []
-    depth = 0
+    enabled: list[bool] = []
     for line in source.splitlines():
-        directive = re.match(r"\s*#\s*(if|ifdef|ifndef|endif)\b", line)
-        if directive:
-            depth += -1 if directive[1] == "endif" else 1
-            if depth < 0:
-                raise ValueError("Unbalanced native conditional")
-        elif not depth:
-            lines.append(line)
-    if depth:
+        directive = re.match(r"\s*#\s*(if|ifdef|ifndef|else|elif|endif)\b(.*)", line)
+        if not directive:
+            if all(enabled):
+                lines.append(line)
+        elif directive[1] in {"if", "ifdef", "ifndef"}:
+            enabled.append(directive[1] == "if" and directive[2].strip() == "ECC_PLACEOPT_HAS_IECO")
+        elif not enabled:
+            raise ValueError("Unbalanced native conditional")
+        elif directive[1] == "endif":
+            enabled.pop()
+        else:
+            enabled[-1] = False
+    if enabled:
         raise ValueError("Unbalanced native conditional")
     return "\n".join(lines)
 
@@ -116,78 +121,52 @@ def _compact(source: str) -> str:
     return re.sub(r'"(?:\\.|[^"\\])*"|\s+', lambda m: m[0] if m[0].startswith('"') else "", source)
 
 
-def sizer_options(source: str) -> list[str]:
-    """Require both the option parser and a consumer in the dispatched hold-only path."""
-    code = _unconditional(_code(source))
-    command = _compact(_body(code, "Sizer::readCmdFile"))
-    main = _compact(_body(code, "int main"))
-    hold = _compact(_body(code, "Sizer::runHoldOnly"))
-    before, dispatch, _ = main.partition("if(_sizer.holdOnlyMode){_sizer.runHoldOnly();")
-    if (
-        command.count('opt.key=="-hold_only"') != 1
-        or 'if(opt.key=="-hold_only")holdOnlyMode=true;' not in command
-        or not dispatch
-        or "_sizer.readCmdFile(" not in before
-    ):
-        raise ValueError("Review the changed Sizer hold-only entry point")
-
-    # Match the actual parsed variable through validation and assignment.
-    # ReportOptions and command-line help by themselves do not qualify.
-    margin = re.search(
-        r'if\(opt\.key=="-hold_margin"&&opt\.has_value\)\{'
-        r"constdouble(\w+)=ecc::parseOptionDouble\(opt\);"
-        r"if\(\1<0(?:\.0)?\)\{[^{}]*exit\(1\);\}hold_margin=\1;\}",
-        command,
+def placeopt_options(source: str) -> list[str]:
+    """Collect flags read by runCli/main, including repeated arguments and switch helpers."""
+    code = _code(source)
+    entry = "int runCli" if "int runCli(" in code else "int main"
+    main = _compact(_cpu_ista_code(_body(code, entry)))
+    # Require the actual nanoseconds-to-seconds conversion before reporting hold-margin support.
+    margin = (
+        'if(args.count("hold-margin")){ucfg.hold_margin_s=static_cast<float>('
+        'parseStrictFiniteDouble(args["hold-margin"],"--hold-margin")*1e-9);}'
     )
     if (
-        command.count('opt.key=="-hold_margin"') != 1
-        or not margin
-        or '->evalTclString("repair_timing -hold -hold_margin "+to_string(hold_margin)' not in hold
+        "args[argv[i]+2]=argv[i+1];" not in main
+        or "parsed!=raw.size()||!std::isfinite(v)" not in main
+        or margin not in main
+        or "flows::runFullUnifiedFlow(session," not in main
     ):
-        raise ValueError("Review the changed Sizer hold margin contract")
-    result = ["hold_margin"]
+        raise ValueError("Review the changed PlaceOpt hold margin contract")
 
-    mode = re.search(
-        r'if\(opt\.key=="-use_gr_rc"&&opt\.has_value\)\{'
-        r"constint(\w+)=ecc::parseOptionInt\(opt\);"
-        r"if\(\1!=0&&\1!=1\)\{[^{}]*exit\(1\);\}use_gr_rc=\1==1;\}",
-        command,
+    known_match = re.search(r"known_options=\{([^}]*)\}", main)
+    known = set(re.findall(r'"([a-z0-9-]+)"', known_match[1])) if known_match else set()
+    keys = re.findall(
+        r'(?:args\[|args\.at\(|parseBoolArg\(|parseConeOptSwitch\(|apply\()"([a-z0-9-]+)"',
+        main,
     )
-    if (
-        mode
-        and command.count('opt.key=="-use_gr_rc"') == 1
-        and "refreshOpenStaParasitics(true);" in hold
-    ):
-        refresh = _compact(_body(code, "Sizer::refreshOpenStaParasitics"))
-        # -use_gr_rc selects global routing only when no SPEF was supplied.
-        placement = re.search(
-            r"if\(!use_gr_rc\|\|\(!noSPEF&&!spefFile\.empty\(\)\)\)\{"
-            r'design->evalTclString\("estimate_parasitics -placement"\);[^{}]*return;\}',
-            refresh,
-        )
-        global_rc = 'design->evalTclString("estimate_parasitics -global_routing");'
-        if placement and global_rc in refresh[placement.end() :]:
-            result.append("rc_mode")
-    return result
+    direct = re.findall(r'std::strcmp\(argv\[(?:i|1)\],"--([a-z0-9-]+)"\)', main)
+    return sorted(f"--{key}" for key in known.union(keys, direct))
 
 
-def render_sizer(repo: Path) -> str:
-    pin = sizer_revision()
-    source = _git("--no-replace-objects", "-C", str(repo.resolve()), "show", f"{pin}:src/sizer.cpp")
-    entries = "".join(f'    "{name}",\n' for name in sizer_options(source))
+def render_placeopt(repo: Path) -> str:
+    pin = placeopt_revision()
+    source = _git("--no-replace-objects", "-C", str(repo.resolve()), "show", f"{pin}:app/main.cpp")
+    entries = "".join(f'    "{name}",\n' for name in placeopt_options(source))
     return (
-        '"""Generated by scripts/parameter_capabilities.py from the pinned Sizer hold pass."""\n\n'
+        '"""Generated by scripts/parameter_capabilities.py from the pinned PlaceOpt CLI."""\n\n'
         f'SOURCE_VERSION: str = "{pin}"\n'
-        f"HOLD_OPTIONS: tuple[str, ...] = (\n{entries})\n"
+        'HOLD_OPTIONS: tuple[str, ...] = ("hold_margin",)\n'
+        f"CLI_OPTIONS: tuple[str, ...] = (\n{entries})\n"
     )
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--sizer-repo", type=Path, help="local ecc-sizer Git history")
+    parser.add_argument("--placeopt-repo", type=Path, help="local ecc-placeopt Git history")
     args = parser.parse_args()
-    if args.sizer_repo is not None:
-        SIZER_OUTPUT.write_text(render_sizer(args.sizer_repo), encoding="utf-8")
+    if args.placeopt_repo is not None:
+        PLACEOPT_OUTPUT.write_text(render_placeopt(args.placeopt_repo), encoding="utf-8")
     else:
         OUTPUT.write_text(render(), encoding="utf-8")
 

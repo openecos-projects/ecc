@@ -35,10 +35,6 @@ Steps = Sequence[PlannedStep | WorkspaceStep]
 
 
 class ResourceChecks(Protocol):
-    def whitespace_path_problem(
-        self, cfg: None, flow_config: None, path: str, *, selected_steps: Steps
-    ) -> str | None: ...
-
     def tool_issues(self, selected_steps: Steps, *, static: bool) -> list[dict]: ...
 
     def config_issues(self, workspace: Workspace, selected_steps: Steps) -> list[dict]: ...

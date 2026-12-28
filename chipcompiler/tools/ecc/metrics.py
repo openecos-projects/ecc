@@ -12,7 +12,7 @@ from chipcompiler.data.artifacts.spef import (
 from chipcompiler.data.artifacts.spef import spef_entry_value as spef_entry_value
 from chipcompiler.data.artifacts.spef import spef_unit_scale as spef_unit_scale
 from chipcompiler.data.step import StepMetrics
-from chipcompiler.data.types import SkippableStepEnum, StateEnum, StepEnum
+from chipcompiler.data.types import StateEnum, StepEnum
 from chipcompiler.data.workspace.layout import EccStep
 from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.tools.ecc.execution.antenna import antenna_check_metrics
@@ -164,18 +164,10 @@ def build_step_metrics(
             metrics = build_metrics_placement(workspace, step)
         case StepEnum.CTS.value:
             metrics = build_metrics_cts(workspace, step)
-        case StepEnum.DIFF_SIZING.value | SkippableStepEnum.DIFF_OPT.value:
-            metrics = build_metrics_legalization(workspace, step)
         case StepEnum.POWER_ANALYSIS.value:
             metrics = build_metrics_power(workspace, step)
         case StepEnum.EMIR.value:
             metrics = build_metrics_emir(workspace, step)
-        case (
-            StepEnum.PREPLACE.value
-            | SkippableStepEnum.TIMING_OPT.value
-            | StepEnum.LEGALIZATION.value
-        ):
-            metrics = build_metrics_legalization(workspace, step)
         case StepEnum.ROUTING.value:
             metrics = build_metrics_routing(workspace, step)
         case StepEnum.DRC.value:
@@ -584,8 +576,6 @@ def build_metrics_placement(workspace: Workspace, step: EccStep) -> StepMetrics 
     metrics.update(build_metrics_db(workspace, step))
 
     # Placement congestion and wirelength are emitted through placement.map.json.
-    # The old placement.step.json overflow/bin fields are not part of the current
-    # DreamPlace feature contract.
     map_data = feature_data(step, getattr(step.feature, "map", None) or "")
     if isinstance(map_data, dict):
         metrics["place_map_metrics"] = _place_map_metrics(

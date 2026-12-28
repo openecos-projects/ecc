@@ -1,6 +1,6 @@
 """Presentation of project parameter values, including per-step values.
 
-A step-scoped (DreamPlace) parameter holds one project value per step,
+A step-scoped parameter holds one project value per step,
 ``[params.step.<step>]`` in ``ecc.toml``, keyed ``<step>:<param>``;
 ``resolve_parameters`` returns each set step value as its own record.
 """
@@ -66,7 +66,7 @@ def placement_record_resolver(
             config is None
             or step != StepEnum.PLACEMENT.value
             or target is None
-            or target.config_key != "dreamplace"
+            or target.config_key != "placeopt"
             or len(target.json_path) != 1
         ):
             return rp

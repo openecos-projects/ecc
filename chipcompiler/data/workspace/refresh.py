@@ -211,7 +211,7 @@ def refresh_workspace_config(workspace: Workspace) -> None:
     from chipcompiler.data.parameter_targets import derive_parameter_configs
     from chipcompiler.utility import json_read, json_write
 
-    from .parameters import refresh_dreamplace_config
+    from .parameters import refresh_placeopt_config
 
     _reload_workspace_parameters(workspace)
 
@@ -264,7 +264,7 @@ def refresh_workspace_config(workspace: Workspace) -> None:
     _refresh_floorplan_config(workspace)
     derive_parameter_configs(workspace.config, workspace.parameters.data)
 
-    refresh_dreamplace_config(workspace)
+    refresh_placeopt_config(workspace)
 
     from .config_manifest import record_derived_config
     from .config_overrides import apply_config_overrides

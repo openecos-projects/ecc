@@ -8,7 +8,7 @@ from chipcompiler.data.artifacts.names import (
 )
 from chipcompiler.data.flow.controls import geometry_snapshot_requested
 from chipcompiler.data.step import new_step_directory
-from chipcompiler.data.types import SkippableStepEnum, StepEnum
+from chipcompiler.data.types import StepEnum, ToolName
 from chipcompiler.data.workspace.layout import (
     ChecklistState,
     EccAnalysis,
@@ -47,7 +47,7 @@ def build_step(
     *,
     step_directory: Path | None = None,
     input_gds: Path | None = None,
-    tool: str = "ecc",
+    tool: str = ToolName.ECC.value,
 ) -> EccStep:
     """
     Build the given step in the specified workspace.
@@ -106,14 +106,9 @@ def build_step(
                 StepEnum.PRE_FLOORPLAN.value: data_dir / "fp",
                 StepEnum.MACRO_PLACEMENT.value: data_dir / "macro",
                 StepEnum.POST_FLOORPLAN.value: data_dir / "fp",
-                StepEnum.PREPLACE.value: data_dir / "preplace",
                 StepEnum.PLACEMENT.value: data_dir / "pl",
-                SkippableStepEnum.DIFF_OPT.value: data_dir / "diff_opt",
-                StepEnum.DIFF_SIZING.value: data_dir / "diff_sizing",
-                StepEnum.LEGALIZATION.value: data_dir / "pl",
                 StepEnum.FILLER.value: data_dir / "mj",
                 StepEnum.CTS.value: data_dir / "cts",
-                SkippableStepEnum.TIMING_OPT.value: data_dir / "to",
                 StepEnum.ROUTING.value: data_dir / "rt",
                 StepEnum.STA.value: sta_dir,
                 StepEnum.POWER_ANALYSIS.value: data_dir / "pw",
@@ -202,6 +197,14 @@ def build_step_space(step: WorkspaceStep) -> None:
             active.mkdir(parents=True, exist_ok=True)
 
 
+def uses_placeopt_macro_placement(workspace: Workspace) -> bool:
+    return (
+        not manual_placement_required(workspace)
+        and not macro_placements(workspace)
+        and macro_engine(workspace) == ToolName.PLACEOPT
+    )
+
+
 def build_step_config(workspace: Workspace, step: EccStep):
     """
     Build the configuration files for the given step based on the parameters.
@@ -226,16 +229,12 @@ def build_step_config(workspace: Workspace, step: EccStep):
 
     if (
         step.name == StepEnum.MACRO_PLACEMENT.value
-        and not manual_placement_required(workspace)
-        and not macro_placements(workspace)
-        and macro_engine(workspace) == "dreamplace"
+        and step.tool == ToolName.ECC
+        and uses_placeopt_macro_placement(workspace)
     ):
-        from chipcompiler.tools.ecc_dreamplace.utility import is_eda_exist
+        from chipcompiler.tools.ecc_placeopt.config import write_step_config
 
-        if is_eda_exist():
-            from chipcompiler.tools.ecc_dreamplace.config import write_step_config
-
-            write_step_config(workspace, step)
+        write_step_config(workspace, step)
 
     if step.name == StepEnum.RCX.value:
         from chipcompiler.utility import json_read

@@ -10,7 +10,7 @@ from chipcompiler.cli.core.types import CommandResult
 
 
 def _resolve_placement(base: dict, params: dict, pdk: str | None) -> dict:
-    from chipcompiler.tools.ecc_dreamplace.config import resolve_placement_parameters
+    from chipcompiler.tools.ecc_placeopt.config import resolve_placement_parameters
 
     return resolve_placement_parameters(base, params, pdk)
 

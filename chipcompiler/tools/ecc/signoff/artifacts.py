@@ -26,6 +26,7 @@ from chipcompiler.data.types import (
     FlowStepCategory,
     SkippableStepEnum,
     StepEnum,
+    ToolName,
     inserted_step_kind,
 )
 from chipcompiler.data.workspace.layout import EccOutput
@@ -135,22 +136,15 @@ def _design_output_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
 
 
 def _timing_repair_items(workspace: Workspace) -> list[dict]:
-    """The setup/hold repair this step owns and whether the hold pass is armed.
-
-    Timing-closure repair belongs to the timing optimization step
-    (``gate_catalog.GATE_REPAIR_OWNERS``): the Sizer's setup pass runs always
-    and its FF hold repair pass runs only when the STA contract declares
-    MIN/FF Liberty. An unarmed hold pass is surfaced here, never skipped
-    silently.
-    """
-    from chipcompiler.tools.ecc_sizer.corners import min_corner_libs
+    """Report whether the routing optimizer has a MIN/FF Liberty scenario."""
+    from chipcompiler.tools.ecc_placeopt.scenarios import min_corner_libs
 
     sta_config = workspace.config.get(StepEnum.STA.value)
     hold_armed = bool(min_corner_libs(workspace))
-    step_name = SkippableStepEnum.TIMING_OPT.value
+    step_name = StepEnum.ROUTING.value
     return [
         checklist_item(
-            item_id="quality.timing_opt.repair_owner",
+            item_id="quality.routing.repair_owner",
             step=step_name,
             category="quality",
             owner="checklist",
@@ -158,13 +152,12 @@ def _timing_repair_items(workspace: Workspace) -> list[dict]:
             state="pass",
             title="Setup/hold repair owner",
             summary=(
-                "This step owns setup and hold repair (the Sizer passes run before "
-                "routing); a violation that survives routing is repaired by rerunning "
-                "from this step with adjusted timing_opt parameters."
+                "PlaceOpt owns setup and hold repair during routing. Rerun routing "
+                "with adjusted optimization parameters to address remaining violations."
             ),
         ),
         checklist_item(
-            item_id="quality.timing_opt.hold_repair",
+            item_id="quality.routing.hold_repair",
             step=step_name,
             category="quality",
             owner="checklist",
@@ -528,7 +521,7 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
         ]
     elif step.name == StepEnum.EMIR.value:
         return emir_supply_items(workspace, step)
-    elif step.name == SkippableStepEnum.TIMING_OPT.value:
+    elif step.name == StepEnum.ROUTING.value and step.tool == ToolName.PLACEOPT:
         return [*_design_output_items(workspace, step), *_timing_repair_items(workspace)]
     elif step.name == StepEnum.FILLER.value:
         items = [*_design_output_items(workspace, step), _antenna_repair_item(workspace, step)]

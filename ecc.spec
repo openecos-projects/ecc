@@ -8,7 +8,6 @@ Build:
 
 import os
 import sys
-import sysconfig
 import warnings
 from importlib.util import find_spec
 from pathlib import Path
@@ -35,20 +34,13 @@ if BUNDLE_MODE not in {"onedir", "onefile"}:
 
 REQUIRED_DISTRIBUTION_METADATA = (
     "ecc",
-    "ecc-dreamplace",
     "ecc-tools-bin",
 )
 
 ECC_PACKAGE_RESOURCES = (
     "chipcompiler/tools/ecc/configs",
     "chipcompiler/tools/yosys/scripts",
-    "chipcompiler/tools/ecc_dreamplace/configs",
-    "chipcompiler/tools/ecc_sizer/configs",
-)
-
-DREAMPLACE_THIRDPARTY_FILES = (
-    "thirdparty/flute/lut.ICCAD2015/POWV9.dat",
-    "thirdparty/flute/lut.ICCAD2015/POST9.dat",
+    "chipcompiler/tools/ecc_placeopt/configs",
 )
 
 DOC_GUIDES = (
@@ -74,24 +66,11 @@ LINUX_RUNTIME_LIBS = (
     "/lib/x86_64-linux-gnu/libfreetype.so.6",
 )
 
-XPLACE_RUNTIME_FILES = (
-    "cpp_to_py/__init__.py",
-    "src/core/dct2_fft2.py",
-    "src/core/flute.py",
-    "src/core/route_force.py",
-    "src/core/torch_dct.py",
-    "thirdparty/flute/POST9.dat",
-    "thirdparty/flute/POWV9.dat",
-    "utils/io_parser.py",
-    "utils/logger.py",
-)
-
 HIDDENIMPORTS = [
     "numpy",
     "pandas",
     "matplotlib",
     "scipy",
-    "torch",
     "pyjson5",
     "yaml",
     "tqdm",
@@ -112,10 +91,15 @@ HIDDENIMPORTS = [
     "chipcompiler.tools.ecc.builder",
     "chipcompiler.tools.ecc.runner",
     "chipcompiler.tools.ecc.module",
-    "chipcompiler.tools.ecc_dreamplace",
-    "chipcompiler.tools.ecc_dreamplace.builder",
-    "chipcompiler.tools.ecc_dreamplace.runner",
-    "chipcompiler.tools.ecc_dreamplace.module",
+    "chipcompiler.tools.ecc_placeopt",
+    "chipcompiler.tools.ecc_placeopt.adapter",
+    "chipcompiler.tools.ecc_placeopt.builder",
+    "chipcompiler.tools.ecc_placeopt.runner",
+    "chipcompiler.tools.ecc_placeopt.config",
+    "chipcompiler.tools.ecc_placeopt.modes",
+    "chipcompiler.tools.ecc_placeopt.utility",
+    "chipcompiler.tools.ecc_placeopt.extractor",
+    "chipcompiler.tools.ecc_placeopt.fallback",
     "chipcompiler.tools.yosys",
     "chipcompiler.tools.yosys.builder",
     "chipcompiler.tools.yosys.runner",
@@ -181,53 +165,6 @@ def collect_ecc_resources():
     return datas
 
 
-def collect_dreamplace_thirdparty_files():
-    datas = []
-    thirdparty_root = ECC_DIR / "chipcompiler" / "thirdparty" / "ecc-dreamplace"
-    for relpath in DREAMPLACE_THIRDPARTY_FILES:
-        src = thirdparty_root / relpath
-        if src.exists():
-            datas.append((str(src), str(Path(relpath).parent)))
-        else:
-            warnings.warn(
-                f"DreamPlace thirdparty file not found and will not be bundled: {src}",
-                stacklevel=2,
-            )
-    return datas
-
-
-def collect_xplace_runtime():
-    staged_root = os.environ.get("ECC_XPLACE_ROOT")
-    candidates = (
-        *((Path(staged_root).expanduser(),) if staged_root else ()),
-        Path(sysconfig.get_path("platlib")) / "thirdparty" / "xplace",
-        ECC_DIR / "chipcompiler" / "thirdparty" / "ecc-dreamplace" / "thirdparty" / "xplace",
-    )
-    for root in candidates:
-        cpybin = root / "cpp_to_py" / "cpybin"
-        if not any(cpybin.glob("gpugr*.so")):
-            if staged_root and root == candidates[0]:
-                raise RuntimeError(f"No Xplace native build under ECC_XPLACE_ROOT: {root}")
-            continue
-        datas = []
-        binaries = []
-        for relpath in XPLACE_RUNTIME_FILES:
-            path = root / relpath
-            if not path.is_file():
-                warnings.warn(
-                    f"Xplace runtime file not found and will not be bundled: {path}",
-                    stacklevel=2,
-                )
-                continue
-            destination = str(Path("thirdparty/xplace") / Path(relpath).parent)
-            datas.append((str(path), destination))
-        for path in sorted(cpybin.glob("*.so")):
-            binaries.append((str(path), "thirdparty/xplace/cpp_to_py/cpybin"))
-        if datas or binaries:
-            return datas, binaries
-    return [], []
-
-
 def collect_doc_guides():
     datas = []
     for relpath in DOC_GUIDES:
@@ -285,13 +222,6 @@ def filter_host_fontconfig(binaries):
     # host libfontconfig always matches the host fontconfig data. Applied
     # to the Analysis output, because input-list filtering cannot stop the
     # dependency walk from re-collecting it.
-    #
-    # Consequence (verified host prerequisite): the bundle keeps libcairo
-    # (PyInstaller dependency) and DreamPlace's draw_place_cpp loads
-    # fontconfig through it, so a supported host must provide
-    # libfontconfig.so.1 itself (any glibc-based distro with fontconfig
-    # installed qualifies; a bare container without fontconfig will fail
-    # placement with a loader error).
     return [
         entry
         for entry in binaries
@@ -322,20 +252,13 @@ ecc_datas, ecc_binaries, ecc_hiddenimports = collect_all(
 )
 ecc_tools_datas, ecc_tools_binaries, ecc_tools_hiddenimports = collect_all("ecc_tools_bin")
 klayout_datas, klayout_binaries, klayout_hiddenimports = collect_all("klayout")
-dreamplace_datas, dreamplace_binaries, dreamplace_hiddenimports = collect_all("dreamplace")
-torch_datas, torch_binaries, torch_hiddenimports = collect_all("torch")
 
 datas = []
 datas.extend(ecc_datas)
 datas.extend(ecc_tools_datas)
 datas.extend(klayout_datas)
-datas.extend(dreamplace_datas)
-datas.extend(torch_datas)
 datas.extend(collect_required_metadata())
 datas.extend(collect_ecc_resources())
-datas.extend(collect_dreamplace_thirdparty_files())
-xplace_datas, xplace_binaries = collect_xplace_runtime()
-datas.extend(xplace_datas)
 datas.extend(collect_doc_guides())
 datas.append((str(ECC_DIR / "docs/examples/gcd/gcd.v"), "docs/examples/gcd"))
 
@@ -344,9 +267,6 @@ binaries.extend(ecc_binaries)
 binaries.extend(ecc_tools_binaries)
 binaries.extend(collect_ecc_tools_extension_binaries())
 binaries.extend(klayout_binaries)
-binaries.extend(dreamplace_binaries)
-binaries.extend(torch_binaries)
-binaries.extend(xplace_binaries)
 binaries.extend(collect_platform_runtime_libs())
 binaries = filter_collected_payloads(binaries)
 
@@ -358,8 +278,6 @@ hiddenimports.extend(rich_unicode_data_hiddenimports())
 hiddenimports.extend(ecc_hiddenimports)
 hiddenimports.extend(ecc_tools_hiddenimports)
 hiddenimports.extend(klayout_hiddenimports)
-hiddenimports.extend(dreamplace_hiddenimports)
-hiddenimports.extend(torch_hiddenimports)
 hiddenimports = filter_hiddenimports(hiddenimports)
 
 datas = filter_collected_payloads(datas)

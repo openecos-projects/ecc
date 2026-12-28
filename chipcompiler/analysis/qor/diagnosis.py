@@ -162,7 +162,7 @@ def _repair_owner_hypothesis(gate_id: str, fallback: str) -> str:
     owner = gate_repair_owner(gate_id)
     if owner is None:
         return fallback
-    return f"Check whether the {owner} sizing step ran before routing. {fallback}"
+    return f"Check whether PlaceOpt completed timing repair during {owner}. {fallback}"
 
 
 def _repair_owner_validation(gate_id: str, fallback: str) -> str:

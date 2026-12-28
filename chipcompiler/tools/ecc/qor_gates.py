@@ -114,7 +114,6 @@ _MPC_AREA_SOURCE_STEPS = {
     StepEnum.POST_FLOORPLAN.value,
     StepEnum.PLACEMENT.value,
     StepEnum.CTS.value,
-    StepEnum.LEGALIZATION.value,
     StepEnum.ROUTING.value,
 }
 

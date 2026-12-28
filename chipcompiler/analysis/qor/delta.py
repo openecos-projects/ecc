@@ -1,7 +1,5 @@
 """Cross-workspace QoR delta comparison and ASCII renderer (V5)."""
 
-from __future__ import annotations
-
 import dataclasses
 from typing import Any
 

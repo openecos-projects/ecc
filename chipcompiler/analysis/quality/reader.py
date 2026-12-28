@@ -9,7 +9,7 @@ from collections.abc import Callable
 from functools import cached_property
 from io import BytesIO
 from pathlib import Path
-from typing import TypeGuard
+from typing import Final, TypeGuard
 
 from chipcompiler.analysis.qor.physical import count
 from chipcompiler.data.artifacts.manifest import HEAD_NAME, MANIFEST_NAME, parse_manifest_bytes
@@ -21,6 +21,7 @@ from chipcompiler.diagnostics.core.model import WorkspaceError
 
 from .files import MIB, ArtifactTree
 
+EVIDENCE_FILE: Final = "params.json"
 _IDENTIFIER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")
 PlacementResolver = Callable[[dict, dict, str | None], dict]
 
@@ -84,7 +85,7 @@ class Workspace(ArtifactTree):
             len(key.parts) > 2
             and key.parts[1] in ("analysis", "feature")
             or len(key.parts) == 2
-            and key.name == "params.json"
+            and key.name == EVIDENCE_FILE
         ):
             request = Path(key.parts[0]) / "req.json"
             if request not in self._tracked:

@@ -134,12 +134,7 @@ def pdk_problem_for_project(
 
 
 def whitespace_path_problem(cfg, flow_config, path: str, *, selected_steps=None) -> str | None:
-    """Say why a workspace at *path* cannot run the project's flow; None when it can.
-
-    Sizer reads its inputs from a command file whose values cannot hold
-    whitespace, so a flow with a Sizer step needs a workspace path without any.
-    A flow without such a step (``syn_sta``) runs in any directory.
-    """
+    """Check the workspace path only for selected PlaceOpt steps."""
     if not any(char.isspace() for char in path):
         return None
     from chipcompiler.data.types import ToolName
@@ -153,12 +148,12 @@ def whitespace_path_problem(cfg, flow_config, path: str, *, selected_steps=None)
         if plan is None:
             return None
         selected_steps = [step for step in plan.steps if step.enabled]
-    steps = [step.name for step in selected_steps if step.tool == ToolName.SIZER.value]
+    steps = [step.name for step in selected_steps if step.tool == ToolName.PLACEOPT]
     if not steps:
         return None
     return (
-        f"the path contains whitespace, which Sizer ({', '.join(steps)}) cannot read: {path}; "
-        "use a project directory and a workspace name without spaces"
+        f"The workspace path {path!r} contains whitespace. "
+        f"Use a path without spaces for PlaceOpt ({', '.join(steps)})."
     )
 
 

@@ -29,13 +29,8 @@ _PHYSICAL_STEPS = frozenset(
     {
         "macro_placement",
         "post_floorplan",
-        "preplace",
         "placement",
-        "diff_opt",
-        "diff_sizing",
         "cts",
-        "legalization",
-        "timing_optimization",
         "routing",
         "filler",
         "rcx",

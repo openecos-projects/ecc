@@ -1,4 +1,4 @@
-"""Public parameters for the ECC Sizer timing-optimization step."""
+"""Public parameters for PlaceOpt timing-optimization and RC scenario settings."""
 
 from .common import ParamSchema, config_param
 
@@ -10,37 +10,51 @@ _CORNER = (*_WIRE, "corner")
 _RESISTANCE = (*_WIRE, "resistance_ohm_per_um")
 _CAPACITANCE = (*_WIRE, "capacitance_pf_per_um")
 _WIRE_VALUES = (_RESISTANCE, _CAPACITANCE)
-_MODEL_INPUTS = (_VT_SUFFIXES, _SETUP_RC, _HOLD_RC, _CORNER, *_WIRE_VALUES)
+_PLACEOPT_NATIVE = (
+    ("placeopt", "sta_backend"),
+    ("placeopt", "auto_captbl"),
+    ("placeopt", "early_mode"),
+    ("placeopt", "allow_rc_fallback"),
+)
+_MODEL_INPUTS = (_VT_SUFFIXES, _SETUP_RC, _HOLD_RC, _CORNER, *_WIRE_VALUES, *_PLACEOPT_NATIVE)
 
 
 def is_model_input(schema: ParamSchema) -> bool:
     """Library and interconnect characterization belongs to the experiment setup."""
     target = schema.config_target
-    return target is not None and target.config_key == "sizer" and target.json_path in _MODEL_INPUTS
+    return (
+        target is not None
+        and target.config_key == "optimization"
+        and target.json_path in _MODEL_INPUTS
+    )
 
 
 def is_placement_wire_value(schema: ParamSchema) -> bool:
     """Both optional wire coefficients require a positive value when supplied."""
     target = schema.config_target
-    return target is not None and target.config_key == "sizer" and target.json_path in _WIRE_VALUES
+    return (
+        target is not None
+        and target.config_key == "optimization"
+        and target.json_path in _WIRE_VALUES
+    )
 
 
 SCHEMAS = (
     config_param(
         "timing_opt.vt_suffixes",
-        "sizer",
+        "optimization",
         _VT_SUFFIXES,
         [],
-        applies="timing_optimization",
-        description="Ordered VT cell-name suffixes, slow to fast, for the Sizer hold-only pass.",
+        applies="cts,routing",
+        description="Ordered VT cell-name suffixes, slow to fast, for PlaceOpt optimization.",
         quality_topics=("hold",),
     ),
     config_param(
         "timing_opt.setup_global_routing_rc",
-        "sizer",
+        "optimization",
         _SETUP_RC,
         {},
-        applies="timing_optimization",
+        applies="cts,routing",
         description=(
             "Per-layer and via RC written to the setup/DRV setRCFile. Values "
             "use ohm/um, pF/um and ohm. An empty object keeps techLEF RC."
@@ -50,31 +64,31 @@ SCHEMAS = (
     ),
     config_param(
         "timing_opt.hold_margin",
-        "sizer",
+        "optimization",
         ("hold_stage", "hold_margin"),
         0.1,
-        applies="timing_optimization",
+        applies="cts,routing",
         unit="ns",
         range=(0.0, None),
-        description="Additional hold slack margin in ns for the Sizer hold-only pass.",
+        description="Additional hold slack margin in ns for PlaceOpt hold optimization.",
         quality_topics=("hold", "setup"),
     ),
     config_param(
         "timing_opt.hold_rc_mode",
-        "sizer",
+        "optimization",
         ("hold_stage", "rc_mode"),
         "global_routing",
-        applies="timing_optimization",
+        applies="cts,routing",
         choices=("global_routing", "placement"),
-        description="Parasitic model used by the Sizer hold-only pass.",
+        description="Parasitic model used by PlaceOpt hold optimization.",
         quality_topics=("hold",),
     ),
     config_param(
         "timing_opt.global_routing_rc",
-        "sizer",
+        "optimization",
         _HOLD_RC,
         {},
-        applies="timing_optimization",
+        applies="cts,routing",
         description=(
             "Per-layer and via RC written to the hold-stage setRCFile. Values "
             "use ohm/um, pF/um and ohm. Supply characterized data "
@@ -85,10 +99,10 @@ SCHEMAS = (
     ),
     config_param(
         "timing_opt.placement_wire_rc_corner",
-        "sizer",
+        "optimization",
         _CORNER,
         "",
-        applies="timing_optimization",
+        applies="cts,routing",
         description=(
             "Source corner label for the configured placement unit wire RC; "
             "must match the PDK release in use."
@@ -96,10 +110,10 @@ SCHEMAS = (
     ),
     config_param(
         "timing_opt.placement_wire_resistance_ohm_per_um",
-        "sizer",
+        "optimization",
         _RESISTANCE,
         0.0,
-        applies="timing_optimization",
+        applies="cts,routing",
         unit="ohm/um",
         description=(
             "Placement wire resistance in ohm/um for the selected hold-pass parasitic model. "
@@ -108,14 +122,48 @@ SCHEMAS = (
     ),
     config_param(
         "timing_opt.placement_wire_capacitance_pf_per_um",
-        "sizer",
+        "optimization",
         _CAPACITANCE,
         0.0,
-        applies="timing_optimization",
+        applies="cts,routing",
         unit="pF/um",
         description=(
             "Placement wire capacitance in pF/um for the selected hold-pass parasitic model. "
             "A supplied value must be positive and finite."
         ),
+    ),
+    config_param(
+        "placeopt.sta_backend",
+        "optimization",
+        ("placeopt", "sta_backend"),
+        "ista_inc",
+        applies="placement,cts,routing",
+        choices=("ista_inc", "ista_direct"),
+        description="Incremental STA backend selected for ecc-placeopt runs.",
+    ),
+    config_param(
+        "placeopt.auto_captbl",
+        "optimization",
+        ("placeopt", "auto_captbl"),
+        default=False,
+        applies="placement,cts,routing",
+        description="Auto-discover PDK preRoute CapTables when explicit paths are unset.",
+    ),
+    config_param(
+        "placeopt.early_mode",
+        "optimization",
+        ("placeopt", "early_mode"),
+        "early_res_captbl",
+        applies="placement,cts,routing",
+        choices=("early_res_captbl", "early_captbl"),
+        description="Early-corner RC CapTable mode passed to ecc-placeopt.",
+    ),
+    config_param(
+        "placeopt.allow_rc_fallback",
+        "optimization",
+        ("placeopt", "allow_rc_fallback"),
+        default=False,
+        applies="placement,cts,routing",
+        description="Allow falling back to techLEF RC when CapTable discovery finds no file.",
     ),
 )

@@ -14,9 +14,14 @@ class FlowStepDescriptor:
     tool_id: str
     optional: bool = False
     depends_on: tuple[str, ...] = ()
+    #: Soft (optional) ordering dependencies mirroring ``FlowStepPolicy.uses``:
+    #: skipping an optional dependency degrades results without transitively
+    #: excluding this step (e.g. skipping ``cts`` in ``no_clock`` flows keeps
+    #: ``routing`` enabled).
+    optional_depends_on: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "step_id": self.step_id,
             "step_kind": self.step_kind,
             "capability": self.capability,
@@ -24,6 +29,9 @@ class FlowStepDescriptor:
             "optional": self.optional,
             "depends_on": list(self.depends_on),
         }
+        if self.optional_depends_on:
+            payload["optional_depends_on"] = list(self.optional_depends_on)
+        return payload
 
 
 @dataclass(frozen=True)
@@ -63,17 +71,20 @@ def build_default_flow_catalog(
     provider_overrides: dict[str, str] | None = None,
     extensions: tuple[FlowStepDescriptor, ...] = (),
 ) -> FlowCatalog:
-    """Build the runtime FlowCatalog dynamically from registered tool manifests + extensions."""
+    """Build the runtime 17-step RTL2GDS FlowCatalog unified with ``_RTL2GDS_CHAIN``."""
     overrides = provider_overrides or {}
     base_steps = [
         FlowStepDescriptor(
-            "synthesis", "synthesis", "synthesis.rtl@1", overrides.get("synthesis", "yosys")
+            "synthesis",
+            "synthesis",
+            "synthesis.rtl@1",
+            overrides.get("synthesis", "yosys"),
         ),
         FlowStepDescriptor(
-            "init_floorplan",
+            "pre_floorplan",
             "floorplan",
             "floorplan.init@1",
-            overrides.get("init_floorplan", "ecc"),
+            overrides.get("pre_floorplan", "ecc"),
             depends_on=("synthesis",),
         ),
         FlowStepDescriptor(
@@ -81,31 +92,40 @@ def build_default_flow_catalog(
             "macro_placement",
             "placement.macro@1",
             overrides.get("macro_placement", "ecc"),
-            depends_on=("init_floorplan",),
+            depends_on=("pre_floorplan",),
+        ),
+        FlowStepDescriptor(
+            "post_floorplan",
+            "floorplan",
+            "floorplan.init@1",
+            overrides.get("post_floorplan", "ecc"),
+            depends_on=("pre_floorplan",),
+            optional_depends_on=("macro_placement",),
         ),
         FlowStepDescriptor(
             "placement",
             "placement",
             "placement.global@1",
-            overrides.get("placement", "dreamplace"),
-            depends_on=("macro_placement",),
+            overrides.get("placement", "placeopt"),
+            depends_on=("post_floorplan",),
         ),
         FlowStepDescriptor(
-            "cts", "cts", "clock.tree@1", overrides.get("cts", "ecc"), depends_on=("placement",)
+            "cts",
+            "cts",
+            "clock.tree@1",
+            overrides.get("cts", "placeopt"),
+            depends_on=("placement",),
         ),
-        FlowStepDescriptor(
-            "timing_optimization",
-            "timing_optimization",
-            "timing.repair@1",
-            overrides.get("timing_optimization", "sizer"),
-            depends_on=("cts",),
-        ),
+        # Unified with types.py: routing requires LEGAL placement (supplied by
+        # placement/cts) and treats CLOCK_TREE as optional so skipping cts never
+        # transitively deletes routing.
         FlowStepDescriptor(
             "routing",
             "routing",
             "routing.detailed@1",
-            overrides.get("routing", "ecc"),
-            depends_on=("timing_optimization",),
+            overrides.get("routing", "placeopt"),
+            depends_on=("placement",),
+            optional_depends_on=("cts",),
         ),
         FlowStepDescriptor(
             "filler",
@@ -115,20 +135,25 @@ def build_default_flow_catalog(
             depends_on=("routing",),
         ),
         FlowStepDescriptor(
-            "rcx",
-            "rcx",
-            "extraction.parasitics@1",
-            overrides.get("rcx", "ecc"),
+            "lvs",
+            "lvs",
+            "verification.lvs@1",
+            overrides.get("lvs", "ecc"),
             depends_on=("filler",),
         ),
         FlowStepDescriptor(
-            "sta", "sta", "timing.signoff@1", overrides.get("sta", "ecc"), depends_on=("rcx",)
+            "drc",
+            "drc",
+            "verification.drc@1",
+            overrides.get("drc", "ecc"),
+            depends_on=("filler",),
         ),
         FlowStepDescriptor(
-            "drc", "drc", "verification.drc@1", overrides.get("drc", "ecc"), depends_on=("filler",)
-        ),
-        FlowStepDescriptor(
-            "lvs", "lvs", "verification.lvs@1", overrides.get("lvs", "ecc"), depends_on=("filler",)
+            "antenna_check",
+            "antenna_check",
+            "physical.filler@1",
+            overrides.get("antenna_check", "ecc"),
+            depends_on=("filler",),
         ),
         FlowStepDescriptor(
             "post_route_lec",
@@ -136,7 +161,46 @@ def build_default_flow_catalog(
             "verification.lec@1",
             overrides.get("post_route_lec", "kepler_formal"),
             optional=True,
-            depends_on=("routing",),
+            depends_on=("filler",),
+        ),
+        FlowStepDescriptor(
+            "rcx",
+            "rcx",
+            "extraction.parasitics@1",
+            overrides.get("rcx", "ecc"),
+            depends_on=("filler",),
+        ),
+        FlowStepDescriptor(
+            "sta",
+            "sta",
+            "timing.signoff@1",
+            overrides.get("sta", "ecc"),
+            depends_on=("rcx",),
+            optional_depends_on=("cts",),
+        ),
+        FlowStepDescriptor(
+            "power_analysis",
+            "power_analysis",
+            "power.analysis@1",
+            overrides.get("power_analysis", "ecc"),
+            depends_on=("rcx",),
+            optional_depends_on=("cts",),
+        ),
+        FlowStepDescriptor(
+            "emir",
+            "emir",
+            "power.emir@1",
+            overrides.get("emir", "ecc"),
+            depends_on=("post_floorplan", "filler", "power_analysis"),
+            optional_depends_on=("rcx",),
+        ),
+        FlowStepDescriptor(
+            "harden",
+            "harden",
+            "physical.filler@1",
+            overrides.get("harden", "ecc"),
+            depends_on=("filler", "rcx"),
+            optional_depends_on=("cts",),
         ),
         FlowStepDescriptor(
             "gds_preview",
@@ -181,18 +245,24 @@ def resolve_flow_plan(
         decl_index[step.step_id] = idx
 
     for step in catalog.steps:
-        for dep in step.depends_on:
+        for dep in (*step.depends_on, *step.optional_depends_on):
             if dep not in by_id:
                 raise ValueError(
                     f"Step '{step.step_id}' declares unknown dependency '{dep}' "
                     f"in flow '{catalog.flow_name}'"
                 )
 
-    # Topological sort & cycle detection (Kahn's algorithm with declaration-order priority)
-    in_degree: dict[str, int] = {s.step_id: len(s.depends_on) for s in catalog.steps}
+    # Topological sort & cycle detection (Kahn's algorithm with declaration-order priority).
+    # Both hard (`depends_on`) and soft (`optional_depends_on`) edges enforce ordering,
+    # while ONLY hard dependencies propagate transitive skip exclusion.
+    all_deps = {
+        s.step_id: tuple(dict.fromkeys((*s.depends_on, *s.optional_depends_on)))
+        for s in catalog.steps
+    }
+    in_degree: dict[str, int] = {sid: len(deps) for sid, deps in all_deps.items()}
     dependents: dict[str, list[str]] = {s.step_id: [] for s in catalog.steps}
     for s in catalog.steps:
-        for dep in s.depends_on:
+        for dep in all_deps[s.step_id]:
             dependents[dep].append(s.step_id)
 
     ready = sorted((sid for sid, deg in in_degree.items() if deg == 0), key=decl_index.__getitem__)

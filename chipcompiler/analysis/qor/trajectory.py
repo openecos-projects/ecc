@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from chipcompiler.analysis.qor.calibration import TAU_RUDY_FAIL, clamp01
+from chipcompiler.analysis.qor.metric_registry import evidence_steps
 from chipcompiler.analysis.qor.metrics_contract import (
     index_metric_records,
     step_metric_ids_unavailable,
@@ -248,7 +249,7 @@ def extract_stage_trajectory(
     points: list[StageTrajectoryPoint] = []
     synth_cells: int | None = None
 
-    for step in TRAJECTORY_STEPS:
+    for step in evidence_steps(TRAJECTORY_STEPS, flow_states):
         if flow_states.get(step) != StateEnum.Success.value:
             continue
         cache = directories.path(step) / QOR_METRICS_PATH

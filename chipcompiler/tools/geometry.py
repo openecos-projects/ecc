@@ -47,7 +47,7 @@ from chipcompiler.data.artifacts.geometry import (
     validate_schema as validate_schema,
 )
 from chipcompiler.data.handshake.codec import REQ_FILE, load_request
-from chipcompiler.data.types import SkippableStepEnum, StepEnum
+from chipcompiler.data.types import StepEnum
 
 SNAPSHOT_STEPS = frozenset(
     {
@@ -55,11 +55,7 @@ SNAPSHOT_STEPS = frozenset(
         StepEnum.MACRO_PLACEMENT,
         StepEnum.POST_FLOORPLAN,
         StepEnum.PLACEMENT,
-        SkippableStepEnum.DIFF_OPT,
-        StepEnum.DIFF_SIZING,
         StepEnum.CTS,
-        SkippableStepEnum.TIMING_OPT,
-        StepEnum.LEGALIZATION,
         StepEnum.ROUTING,
         StepEnum.DRC,
         StepEnum.LVS,

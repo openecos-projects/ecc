@@ -8,12 +8,12 @@ SCHEMAS = (
         type="str",
         default="ifp",
         applies="macro_placement",
-        choices=("ifp", "dreamplace"),
+        choices=("ifp", "placeopt"),
         maps_to={"macro": "engine"},
         description=(
             "Select the automatic macro placer. The default 'ifp' runs native C++ iFP "
-            "analytical and DRC-aware placement on CPU without a GPU or DreamPlace. "
-            "Use 'dreamplace' for DreamPlace macro placement."
+            "analytical and DRC-aware placement on CPU. "
+            "Use 'placeopt' for ecc-placeopt macro placement."
         ),
         example="ifp",
     ),
@@ -28,7 +28,7 @@ SCHEMAS = (
         description=(
             "Require manual hard-macro placement. When true, macro_placement stops "
             "unless macro.placements and config/macro_location.tcl contain placements. "
-            "When false, an empty placement set uses the configured engine (iFP or DreamPlace)."
+            "When false, an empty placement set uses the configured engine (iFP or PlaceOpt)."
         ),
         example="true",
     ),
@@ -43,7 +43,7 @@ SCHEMAS = (
         description=(
             "Manual hard-macro placements rendered into config/macro_location.tcl. "
             "Each entry is {instance, x, y, orientation} with micron coordinates. "
-            "Instances are fixed and bypass the configured engine (iFP or DreamPlace)."
+            "Instances are fixed and bypass the configured engine (iFP or PlaceOpt)."
         ),
         example='[{"instance": "u0", "x": 10.0, "y": 20.0, "orientation": "R0"}]',
     ),

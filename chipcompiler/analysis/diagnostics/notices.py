@@ -1,6 +1,6 @@
 """Recognized decisions a tool made on its own while a step ran.
 
-A step can succeed and still not do what was asked: DreamPlace ignores a
+A step can succeed and still not do what was asked: the placer ignores a
 ``place.target_density`` below the design's utilization and places at the
 utilization instead. Such decisions appear only as a warning among many in the
 step log; recognizing them gives each a stable code and one line that says
@@ -8,7 +8,7 @@ what happened and what to change. A finished step keeps them in its ledger
 record (``notices``); ``ecc run``, ``ecc status`` and the run event log
 (``step.notice``) report them from there. The codes:
 
-* ``place.target_density_ignored``: DreamPlace replaced a target density
+* ``place.target_density_ignored``: the placer replaced a target density
   below the design utilization with the utilization.
 
 A notice has a ``level``. ``warning``: somebody chose the setting (project,
@@ -127,11 +127,11 @@ def _density_message(values: Mapping[str, float], *, chosen: bool) -> str:
     if not chosen:
         return (
             f"place.target_density {target} (the default) is below the design utilization "
-            f"{utilization}, so DreamPlace placed at {utilization} instead."
+            f"{utilization}, so the placer used {utilization}."
         )
     return (
         f"place.target_density {target} is below the design utilization {utilization}, so "
-        f"DreamPlace placed at {utilization} instead; set place.target_density to at least "
+        f"the placer used {utilization}. Set place.target_density to at least "
         f"{utilization} to choose the density."
     )
 

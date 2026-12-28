@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "tool_id": "placeopt",
+  "rules": {
+    "placeopt.run.summary": {
+      "canonical_code": "tool.unclassified_failure", "rule_maturity": "observed"
+    },
+    "placeopt.runtime.cancelled": {
+      "canonical_code": "step.cancelled", "rule_maturity": "canonical"
+    },
+    "placeopt.cli.invalid_argument": {
+      "canonical_code": "config.invalid_parameter", "rule_maturity": "canonical"
+    },
+    "placeopt.gpu.init_failure": {
+      "canonical_code": "tool.gpu_runtime_failed", "rule_maturity": "canonical"
+    },
+    "placeopt.gpu.oom": {
+      "canonical_code": "resource.gpu_oom", "rule_maturity": "canonical"
+    },
+    "placeopt.timing.missing_min_corner": {
+      "canonical_code": "artifact.missing", "rule_maturity": "canonical"
+    },
+    "placeopt.rc.captbl_load_error": {
+      "canonical_code": "artifact.corrupt_or_stale", "rule_maturity": "canonical"
+    },
+    "placeopt.placement.infeasible": {
+      "canonical_code": "placement.area_or_density_infeasible", "rule_maturity": "canonical"
+    },
+    "placeopt.placement.illegal": {
+      "canonical_code": "legalization.overlap_or_fixed_conflict", "rule_maturity": "canonical"
+    },
+    "placeopt.routing.incomplete": {
+      "canonical_code": "tool.protocol_violation", "rule_maturity": "canonical"
+    },
+    "placeopt.runtime.error": {
+      "canonical_code": "tool.unclassified_failure", "rule_maturity": "observed"
+    },
+    "placeopt.gpu_init_failure": {
+      "canonical_code": "tool.gpu_runtime_failed", "rule_maturity": "canonical"
+    },
+    "placeopt.placement_infeasible": {
+      "canonical_code": "placement.area_or_density_infeasible", "rule_maturity": "canonical"
+    },
+    "placeopt.numerical_divergence": {
+      "canonical_code": "placement.numerical_divergence", "rule_maturity": "canonical"
+    },
+    "placeopt.missing_min_corner": {
+      "canonical_code": "artifact.missing", "rule_maturity": "canonical"
+    },
+    "placeopt.captable_load_error": {
+      "canonical_code": "artifact.corrupt_or_stale", "rule_maturity": "canonical"
+    },
+    "placeopt.detailed_route_handoff": {
+      "canonical_code": "tool.protocol_violation", "rule_maturity": "canonical"
+    },
+    "placeopt.post_dr_spef_eco": {
+      "canonical_code": "tool.protocol_violation", "rule_maturity": "canonical"
+    },
+    "placeopt.unauthorized_rc_fallback": {
+      "canonical_code": "tool.protocol_violation", "rule_maturity": "canonical"
+    },
+    "placeopt.detailed_route_failed": {
+      "canonical_code": "tool.unclassified_failure", "rule_maturity": "observed"
+    }
+  }
+}

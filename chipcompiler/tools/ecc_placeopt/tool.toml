@@ -1,0 +1,41 @@
+schema_version = 1
+tool_id = "placeopt"
+distribution = "ecc_placeopt"
+ownership = "first_party"
+adapter_api = 1
+entry = "chipcompiler.tools.ecc_placeopt.adapter:PlaceOptToolAdapter"
+deferred = true
+skip_dependency_check = true
+db_lifetime = "per_step"
+local_rules_path = "diagnostic-rules.v1.json"
+
+[[provides]]
+capability = "placement.global"
+major = 1
+transport = "exec"
+result_protocol = "tool-result.v1"
+backends = ["cpu", "gpu"]
+extractor = "chipcompiler.tools.ecc_placeopt.extractor:PlaceOptDiagnosticExtractor"
+fallback = "chipcompiler.tools.ecc_placeopt.fallback:PlaceOptFallbackPolicy"
+
+[[provides]]
+capability = "placement.macro"
+major = 1
+transport = "exec"
+result_protocol = "tool-result.v1"
+backends = ["cpu", "gpu"]
+extractor = "chipcompiler.tools.ecc_placeopt.extractor:PlaceOptDiagnosticExtractor"
+
+[[provides]]
+capability = "clock.tree"
+major = 1
+transport = "exec"
+result_protocol = "tool-result.v1"
+extractor = "chipcompiler.tools.ecc_placeopt.extractor:PlaceOptDiagnosticExtractor"
+
+[[provides]]
+capability = "routing.detailed"
+major = 1
+transport = "exec"
+result_protocol = "tool-result.v1"
+extractor = "chipcompiler.tools.ecc_placeopt.extractor:PlaceOptDiagnosticExtractor"

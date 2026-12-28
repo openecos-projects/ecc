@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from chipcompiler.data.flow.definition import (
-    SkippableStepEnum,
+    RETIRED_FLOW_STEPS,
     StateEnum,
     StepEnum,
     rtl2gds_step_names,
@@ -36,15 +36,11 @@ _DESIGN_PRODUCING_STEPS = (
     StepEnum.MACRO_PLACEMENT.value,
     StepEnum.POST_FLOORPLAN.value,
     StepEnum.FLOORPLAN.value,
-    StepEnum.PREPLACE.value,
     StepEnum.PLACEMENT.value,
-    SkippableStepEnum.DIFF_OPT.value,
-    StepEnum.DIFF_SIZING.value,
     StepEnum.CTS.value,
-    StepEnum.LEGALIZATION.value,
-    SkippableStepEnum.TIMING_OPT.value,
     StepEnum.ROUTING.value,
     StepEnum.FILLER.value,
+    *sorted(RETIRED_FLOW_STEPS),
 )
 
 _DESIGN_PRODUCING_SET = frozenset(_DESIGN_PRODUCING_STEPS)

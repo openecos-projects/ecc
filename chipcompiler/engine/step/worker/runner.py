@@ -2,7 +2,6 @@
 
 import json
 import os
-import time
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass, replace
@@ -16,13 +15,13 @@ from chipcompiler.data.types import (
     LEC_STEP_TOOLS,
     POST_HARDEN_STEPS,
     DesignData,
-    SkippableStepEnum,
     StepEnum,
     ToolName,
 )
 from chipcompiler.data.workspace.layout import EccOutput, YosysStep
 from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.diagnostics.core.model import StepDiagnosticError
+from chipcompiler.engine.flow.compatibility import migration_hint
 from chipcompiler.engine.step.input_bindings import (
     _authoritative_request_upstream,
     bind_design_inputs,
@@ -141,6 +140,8 @@ def run_step_worker(
     request = load_request(Path(payload["step_directory"]))
     if request.attempt_id != payload["attempt_id"]:
         raise RuntimeError(f"{REQ_FILE} belongs to another attempt: {request.attempt_id}")
+    if hint := migration_hint(request.step, request.tool):
+        raise ValueError(hint)
     workspace = load_workspace(directory=request.workspace_directory, read_only=True)
     if workspace is None:
         raise RuntimeError("load workspace failed")
@@ -152,7 +153,8 @@ def run_step_worker(
     collected_terms: list[dict] = []
     precommitted_gen_id: str | None = None
     log_start: os.stat_result | None = None
-    sizer_started_ns: int | None = None
+    placeopt = request.tool == ToolName.PLACEOPT
+    recorded: bool | None = None
     report_upstream_gen_ids: dict[str, str] = {}
     authoritative_upstream: dict[str, str] = {}
     prev_attempt_env = os.environ.get("ECOS_ATTEMPT_ID")
@@ -213,11 +215,22 @@ def run_step_worker(
                 else {}
             )
 
+            if request.step == StepEnum.MACRO_PLACEMENT and request.tool == ToolName.ECC:
+                from chipcompiler.tools.ecc.builder import uses_placeopt_macro_placement
+
+                placeopt = uses_placeopt_macro_placement(workspace)
             if request.step == StepEnum.ROUTING.value and request.tool == ToolName.ECC.value:
                 with suppress(OSError):
                     log_start = os.fstat(1)
-            elif request.step == SkippableStepEnum.TIMING_OPT and request.tool == ToolName.SIZER:
-                sizer_started_ns = time.time_ns()
+            elif placeopt:
+                # Resolve reruns before params.json reads the step-local files.
+                # PlaceOpt binds its receipt to params.json during execution.
+                from chipcompiler.tools.ecc_placeopt.config import write_step_config
+
+                write_step_config(workspace, step)
+                recorded = operations.write_step_parameter_evidence(
+                    workspace, step, request.directory
+                )
             raw_outcome = tool_runner(
                 workspace=workspace,
                 step=step,
@@ -404,7 +417,8 @@ def run_step_worker(
                     attempt_id=request.attempt_id,
                 )
         result["committed"] = False
-        operations.write_step_parameter_evidence(workspace, step, request.directory)
+        if recorded is None:
+            operations.write_step_parameter_evidence(workspace, step, request.directory)
         response = operations.build_step_response(
             request, step, succeeded=False, declared_spef=declared_spef
         )
@@ -421,7 +435,8 @@ def run_step_worker(
             os.environ["ECOS_ATTEMPT_ID"] = prev_attempt_env
         pins.close()
 
-    recorded = operations.write_step_parameter_evidence(workspace, step, request.directory)
+    if recorded is None:
+        recorded = operations.write_step_parameter_evidence(workspace, step, request.directory)
 
     if outputs_complete and request.layout_image and not flow._is_placement_only_step(step):
         from chipcompiler.tools import save_layout_image
@@ -541,16 +556,14 @@ def run_step_worker(
                             request.attempt_id,
                             staging_dir,
                         )
-                elif recorded and sizer_started_ns is not None:
-                    with suppress(Exception):
-                        from chipcompiler.engine.step.worker.hold_evidence import stage_hold_receipt
+                elif recorded and placeopt:
+                    with suppress(OSError, ValueError, RecursionError):
+                        from chipcompiler.engine.step.worker.hold_evidence import (
+                            stage_placeopt_evidence,
+                        )
 
-                        stage_hold_receipt(
-                            step_dir,
-                            staging_dir,
-                            request.attempt_id,
-                            sizer_started_ns,
-                            result.get("child_terminations"),
+                        stage_placeopt_evidence(
+                            step_dir, staging_dir, request.step, request.attempt_id
                         )
                 if request.step == StepEnum.STA.value and request.tool == ToolName.ECC.value:
                     from chipcompiler.tools.ecc.sta_artifacts import stage_sta_evidence

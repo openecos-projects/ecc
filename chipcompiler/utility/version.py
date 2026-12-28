@@ -116,7 +116,6 @@ def version_text(
     return "\n".join(
         (
             f"ecc {payload.get('version', UNKNOWN_VERSION)}",
-            f"dreamplace {resolver('ecc-dreamplace')}",
             f"ecc_tools {resolver('ecc-tools-bin')}",
             f"runtime {RUNTIME_LABEL}",
             *tool_lines,

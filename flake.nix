@@ -2,8 +2,8 @@
   inputs = {
     self.submodules = true;
     nixpkgs.url = "github:NixOS/nixpkgs/f4b140d5b253f5e2a1ff4e5506edbf8267724bde";
-    ecc-dreamplace = {
-      url = "./chipcompiler/thirdparty/ecc-dreamplace";
+    ecc-placeopt = {
+      url = "./chipcompiler/thirdparty/ecc-placeopt";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     ecc-tools = {
@@ -16,7 +16,7 @@
     nix-eda.url = "github:fossi-foundation/nix-eda/93b4808044ee1d92eb088f02e90bc9ae0b2bcf46";
   };
   outputs = inputs@{
-    self, nixpkgs, flake-parts, ecc-dreamplace, ecc-tools, infra, nix-eda,
+    self, nixpkgs, flake-parts, ecc-placeopt, ecc-tools, infra, nix-eda,
   }: let
     rosettakit = {
       fetchFromGitHub,
@@ -74,7 +74,7 @@
     });
 
     chipcompiler = {
-      ecc-dreamplace,
+      ecc-placeopt,
       ecc-tools,
       keplerFormal,
       rosettakit,
@@ -102,7 +102,6 @@
       build-system = with python3Packages; [ uv-build ];
 
       dependencies = with python3Packages; [
-        ecc-dreamplace
         ecc-tools
         fastapi
         klayout
@@ -115,7 +114,6 @@
         pyarrow
         rosettakit
         scipy
-        torch
         tomli-w
         tqdm
         typer
@@ -128,6 +126,7 @@
       postFixup = ''
         wrapProgram "$out/bin/ecc" \
           --set CHIPCOMPILER_OSS_CAD_DIR "${yosysWithSlang}" \
+          --set CHIPCOMPILER_ECC_PLACEOPT_ROOT "${ecc-placeopt}" \
           --set CHIPCOMPILER_KEPLER_FORMAL_ROOT "${keplerFormal}" \
           --prefix PATH : "${yosysWithSlang}/bin"
       '';
@@ -162,7 +161,7 @@
         inherit nix-eda system;
       };
       packages.default = pkgs.callPackage chipcompiler {
-        ecc-dreamplace = ecc-dreamplace.packages.${system}.default;
+        ecc-placeopt = ecc-placeopt.packages.${system}.default;
         ecc-tools = ecc-tools.packages.${system}.default;
         keplerFormal = self'.packages.keplerFormal;
         rosettakit = pkgs.callPackage rosettakit {};
@@ -194,16 +193,14 @@
           glib
         ])}";
         CHIPCOMPILER_OSS_CAD_DIR = "${infra.packages.${system}.yosysWithSlang}";
+        CHIPCOMPILER_ECC_PLACEOPT_ROOT = "${ecc-placeopt.packages.${system}.default}";
         CHIPCOMPILER_KEPLER_FORMAL_ROOT = "${self'.packages.keplerFormal}";
         # inputsFrom will add python3.13 to the environment. Using rawBuildInputs and rawNativeBuildInputs to avoid that.
-        buildInputs = ecc-dreamplace.packages.${system}.default.rawBuildInputs ++
-          ecc-tools.packages.${system}.default.rawBuildInputs;
-        nativeBuildInputs = ecc-dreamplace.packages.${system}.default.rawNativeBuildInputs ++
-          ecc-tools.packages.${system}.default.rawNativeBuildInputs ++ (with pkgs; [
-            uv
-          ]) ++ [
-            config.packages.signoff-tools
-          ];
+        buildInputs = ecc-tools.packages.${system}.default.rawBuildInputs;
+        nativeBuildInputs = ecc-tools.packages.${system}.default.rawNativeBuildInputs ++ [
+          pkgs.uv
+          config.packages.signoff-tools
+        ];
         shellHook = ''
           export CCACHE_DIR="$PWD/.ccache"
           export ECC_REPO_ROOT="$PWD"

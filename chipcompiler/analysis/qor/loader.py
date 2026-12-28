@@ -17,7 +17,11 @@ from chipcompiler.analysis.qor.calibration import (
     resolve_calibration,
 )
 from chipcompiler.analysis.qor.gate_catalog import gate_metric_ids
-from chipcompiler.analysis.qor.metric_registry import SCORED_STEP_VALUES, metric_range_violation
+from chipcompiler.analysis.qor.metric_registry import (
+    SCORED_STEP_VALUES,
+    evidence_steps,
+    metric_range_violation,
+)
 from chipcompiler.analysis.qor.metrics_contract import (
     QOR_METRICS_SCHEMA_VERSION,
     index_metric_records,
@@ -587,7 +591,7 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
     invalid_selector_count = 0
     placement_payload: dict | None = None
     physical_payloads = {}
-    for step_value in SCORED_STEP_VALUES:
+    for step_value in evidence_steps(SCORED_STEP_VALUES, flow_states):
         if flow_states.get(step_value) != StateEnum.Success.value:
             continue
         step_dir = directories.path(step_value)

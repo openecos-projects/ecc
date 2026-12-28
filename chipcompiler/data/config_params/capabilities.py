@@ -12,7 +12,7 @@ from chipcompiler.data.parameter_schema import lookup_schema
 from chipcompiler.data.parameter_targets import MISSING
 from chipcompiler.data.workspace.config_overrides import CONFIG_OVERRIDES_KEY
 
-from . import irt, sizer_native
+from . import irt, placeopt_native
 from .common import ParamSchema
 from .scope import is_step_scoped, split_step_key
 from .sizer import is_model_input
@@ -63,16 +63,16 @@ def workspace_outline(active: object, parameters: Mapping) -> bool | None:
 
 
 def native_source(schema: ParamSchema) -> tuple[str, str | None]:
-    """The routing table is exhaustive. Only audited Hold options are known for Sizer."""
+    """The routing table is exhaustive. Audited Hold options are tracked for PlaceOpt."""
     target = schema.config_target
     if (
         target is not None
-        and target.config_key == "sizer"
+        and target.config_key == "optimization"
         and len(target.json_path) == 2
         and target.json_path[0] == "hold_stage"
-        and target.json_path[1] in sizer_native.HOLD_OPTIONS
+        and target.json_path[1] in placeopt_native.HOLD_OPTIONS
     ):
-        return "supported", sizer_native.SOURCE_VERSION
+        return "supported", placeopt_native.SOURCE_VERSION
     if (
         target is None
         or target.config_key != "routing"

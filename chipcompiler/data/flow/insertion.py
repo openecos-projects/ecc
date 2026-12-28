@@ -7,6 +7,8 @@ from typing import Final
 from .definition import (
     _RTL2GDS_CHAIN,
     DEFAULT_LEC_ENGINE,
+    RETIRED_FLOW_STEPS,
+    RETIRED_STEP_MIGRATIONS,
     LECEngineEnum,
     StateEnum,
     StepEnum,
@@ -23,17 +25,19 @@ INSERTABLE_FLOW_STEPS: Final = frozenset({StepEnum.LEC.value})
 INSERTED_STEP_MARK: Final = "@"
 
 
-def inserted_step_kind(name: str) -> str | None:
+def inserted_step_kind(name: str, *, allow_legacy: bool = False) -> str | None:
     """The insertable step an inserted step name is a copy of (``lec`` for ``lec@cts``).
 
     Only a canonical inserted name counts: ``lec@`` followed by a step an LEC
     can be inserted after (``lec_insert_anchors``), so ``lec@bogus`` or
-    ``lec@filler`` is no step at all.
+    ``lec@filler`` is no step at all. When *allow_legacy* is True, historical
+    retired LEC anchors (e.g. ``lec@timing_optimization``) are also recognized
+    for read-only workspace inspection.
     """
     kind, mark, _after = name.partition(INSERTED_STEP_MARK)
     if not mark or kind not in INSERTABLE_FLOW_STEPS:
         return None
-    parsed = parse_inserted_step(name)
+    parsed = parse_inserted_step(name, allow_legacy=allow_legacy)
     return None if parsed is None else parsed[0]
 
 
@@ -56,9 +60,12 @@ def inserted_step_name(step: str, after: str) -> str:
     return f"{step}{INSERTED_STEP_MARK}{after}"
 
 
-def parse_inserted_step(name: str) -> tuple[str, str] | None:
+def parse_inserted_step(name: str, *, allow_legacy: bool = False) -> tuple[str, str] | None:
     """(step, the step it follows) of a canonical inserted step name, else None."""
-    return _canonical_inserted_steps().get(name)
+    parsed = _canonical_inserted_steps().get(name)
+    if parsed is not None or not allow_legacy:
+        return parsed
+    return _legacy_inserted_steps().get(name)
 
 
 @cache
@@ -68,6 +75,16 @@ def _canonical_inserted_steps() -> dict[str, tuple[str, str]]:
         inserted_step_name(kind, anchor): (kind, anchor)
         for kind in sorted(INSERTABLE_FLOW_STEPS)
         for anchor in lec_insert_anchors()
+    }
+
+
+@cache
+def _legacy_inserted_steps() -> dict[str, tuple[str, str]]:
+    """Historical retired LEC anchors recognized for read-only inspection only."""
+    return {
+        inserted_step_name(kind, anchor): (kind, anchor)
+        for kind in sorted(INSERTABLE_FLOW_STEPS)
+        for anchor in sorted(RETIRED_FLOW_STEPS)
     }
 
 
@@ -103,6 +120,11 @@ def resolve_insert_steps(flow_config: Mapping[str, object] | None) -> tuple[str,
             )
         anchor = after.strip()
         if anchor not in anchors:
+            if replacement := RETIRED_STEP_MIGRATIONS.get(anchor):
+                raise ValueError(
+                    f"insert_steps entry {entry!r} uses retired anchor {anchor!r}; "
+                    f"migrate to 'lec@{replacement}' (available anchors: {', '.join(anchors)})"
+                )
             raise ValueError(
                 f"insert_steps entry {entry!r}: lec can be inserted after {', '.join(anchors)}"
             )

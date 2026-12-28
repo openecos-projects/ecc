@@ -3,7 +3,14 @@
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal, NotRequired, Required, TypedDict, cast
 
-from chipcompiler.data.types import FlowStepCategory, StateEnum, flow_step_kind
+from chipcompiler.data.types import (
+    LEGACY_TOOL_NAMES,
+    RETIRED_FLOW_STEPS,
+    FlowStepCategory,
+    StateEnum,
+    flow_step_kind,
+    inserted_step_kind,
+)
 
 if TYPE_CHECKING:
     from chipcompiler.data.step.failure_types import StepFailure
@@ -144,7 +151,15 @@ def _validate_step_records(document: dict) -> None:
                 f"flow step {name} is missing {', '.join(missing)}; create a new workspace"
             )
         try:
-            flow_step_kind(step["name"])
+            name = step["name"]
+            tool = step["tool"]
+            is_legacy_record = (
+                name in RETIRED_FLOW_STEPS
+                or tool in LEGACY_TOOL_NAMES
+                or inserted_step_kind(name, allow_legacy=True) is not None
+            )
+            if not is_legacy_record:
+                flow_step_kind(name)
             FlowStepCategory(step["category"].upper())
         except ValueError as exc:
             from chipcompiler.data.tool.manifests import get_tool_manifest

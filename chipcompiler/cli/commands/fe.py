@@ -37,8 +37,7 @@ def register_fe_command(app: typer.Typer) -> None:
 def find_ecc_fe() -> str | None:
     """``bin/ecc-fe`` under ``CHIPCOMPILER_ECC_FE_ROOT`` first, then ``PATH``.
 
-    Same order as the other external tools (Yosys, Sizer). A root without an
-    executable ``bin/ecc-fe`` does not hide an installation on ``PATH``.
+    A root without an executable ``bin/ecc-fe`` does not hide an installation on ``PATH``.
     """
     root = os.environ.get(ROOT_ENV, "").strip()
     if root:

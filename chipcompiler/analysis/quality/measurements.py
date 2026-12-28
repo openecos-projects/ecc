@@ -11,7 +11,7 @@ from chipcompiler.analysis.qor.metrics_contract import (
 from chipcompiler.analysis.qor.physical import count, lvs_count
 from chipcompiler.analysis.qor.summary_contract import is_supported_summary, summary_gates
 from chipcompiler.data.artifacts.names import QOR_METRICS_PATH, QOR_SUMMARY_PATH
-from chipcompiler.data.types import SkippableStepEnum, StepEnum, ToolName
+from chipcompiler.data.types import LEGACY_TOOL_NAMES, RETIRED_FLOW_STEPS, StepEnum, ToolName
 
 from .reader import Workspace, identifier, label, mapping, quantity, records
 
@@ -19,29 +19,31 @@ from .reader import Workspace, identifier, label, mapping, quantity, records
 # The power metric is the recorded sum of dynamic and leakage, not the
 # independently rounded tool display total or a synthesis estimate.
 POWER = "power_analysis_computed_total_uw"
-_PRE_FILL = (StepEnum.PLACEMENT, StepEnum.CTS, SkippableStepEnum.TIMING_OPT, StepEnum.ROUTING)
+_PHYSICAL = (StepEnum.PLACEMENT, StepEnum.CTS, StepEnum.ROUTING)
+_PRE_FILL = (*_PHYSICAL, *RETIRED_FLOW_STEPS)
 _AREA = {"std_cell_area": "active_std_cell_area", "std_cell_count": "active_std_cell_count"}
-_ACTIONS = {
-    f"{SkippableStepEnum.TIMING_OPT.value}_{name}": f"sizer_{name}"
-    for name in ("added_instances", "removed_instances", "changed_masters")
-}
+_ACTIONS = ("added_instances", "removed_instances", "changed_masters")
+_LEGACY_ACTIONS = {f"timing_optimization_{name}": f"sizer_{name}" for name in _ACTIONS}
 QUALITY_METRICS = {
     **METRIC_REGISTRY,
     POWER: ("uW", "lower_is_better"),
     "active_std_cell_area": ("um^2", "lower_is_better"),
     "active_std_cell_count": ("count", "trend_only"),
-    **{name: ("count", "trend_only") for name in _ACTIONS.values()},
+    **{f"{step}_{name}": ("count", "trend_only") for step in _PHYSICAL for name in _ACTIONS},
+    **{name: ("count", "trend_only") for name in _LEGACY_ACTIONS.values()},
 }
 
 
 def _projection(step: dict, key: str) -> str | None:
-    name = step["name"]
+    name, tool = step["name"], step.get("tool")
     if key in METRIC_REGISTRY or (name == StepEnum.POWER_ANALYSIS and key == POWER):
         return key
     if name in _PRE_FILL and key in _AREA:
         return _AREA[key]
-    if name == SkippableStepEnum.TIMING_OPT and step.get("tool") == ToolName.SIZER:
-        return _ACTIONS.get(key)
+    if name in _PHYSICAL and tool == ToolName.PLACEOPT:
+        return key if key.startswith(f"{name}_") and key in QUALITY_METRICS else None
+    if name == "timing_optimization" and isinstance(tool, str) and tool in LEGACY_TOOL_NAMES:
+        return _LEGACY_ACTIONS.get(key)
     return None
 
 

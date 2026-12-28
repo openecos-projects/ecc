@@ -18,7 +18,7 @@ from chipcompiler.data.workspace.models import Flow
 from chipcompiler.data.workspace.parameters import workspace_param_step
 
 from ..files import MIB
-from ..reader import Workspace, mapping, records
+from ..reader import EVIDENCE_FILE, Workspace, mapping, records
 from .values import Fingerprints, configured, normalized
 
 CandidateChecker = Callable[[str, object], bool]
@@ -234,7 +234,7 @@ def read_run(ws: Workspace) -> Run:
         if folder is None or not ws.generation_ok(step):
             run.issue("generation_mismatch", step["name"])
             continue
-        record = mapping(ws.read_json(folder / "params.json", limit=MIB))
+        record = mapping(ws.read_json(folder / EVIDENCE_FILE, limit=MIB))
         if record.get("step") != step["name"] or record.get("tool") != step.get("tool"):
             run.issue("mismatched_record" if record else "missing_record", step["name"])
             continue

@@ -17,6 +17,8 @@ import tempfile
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+from chipcompiler.data.types import ToolName
+
 if TYPE_CHECKING:
     from chipcompiler.data.pdk.profiles import ProfileReport
 
@@ -157,24 +159,32 @@ def probe_ecc_tools() -> ProbeResult:
     )
 
 
-def probe_dreamplace() -> ProbeResult:
-    from chipcompiler.cli.core.version_info import distribution_version
-    from chipcompiler.tools.ecc_dreamplace.utility import is_eda_exist
+_PLACEOPT_INSTALL = (
+    "Install ecc-placeopt or set ECC_PLACEOPT_BINARY / CHIPCOMPILER_ECC_PLACEOPT_ROOT."
+)
 
-    version = distribution_version("ecc-dreamplace")
-    with contextlib.redirect_stdout(sys.stderr):
-        available = is_eda_exist()
-    if available:
-        return ProbeResult(
-            "dreamplace",
-            PASS,
-            detail=f"ecc-dreamplace {version}",
-            installed_at=_installed_at_for_module("dreamplace"),
-        )
+
+def probe_placeopt(*, static: bool = False) -> ProbeResult:
+    from chipcompiler.tools.ecc_placeopt.utility import find_placeopt_binary, probe_capabilities
+
+    binary = find_placeopt_binary()
+    if binary is None:
+        return ProbeResult("placeopt", FAIL, remediation=_PLACEOPT_INSTALL)
+    if static:
+        return ProbeResult("placeopt", PASS, detail=str(binary))
+    try:
+        capabilities = probe_capabilities(binary)
+    except (OSError, ValueError) as exc:
+        return ProbeResult("placeopt", FAIL, detail=str(binary), remediation=str(exc))
     return ProbeResult(
-        "dreamplace",
-        FAIL,
-        remediation="Reinstall the ecc CLI bundle; the bundled ecc-dreamplace package is missing.",
+        "placeopt",
+        PASS,
+        detail=(
+            f"{binary} version={capabilities.version} profile={capabilities.profile or 'unknown'} "
+            f"sta_backends={','.join(capabilities.sta_backends)} "
+            f"cuda_enabled={capabilities.cuda_enabled}"
+        ),
+        installed_at=installed_at_for_path(binary),
     )
 
 
@@ -211,33 +221,6 @@ def probe_klayout_cli() -> ProbeResult:
         required=False,
         detail="needed by the post-harden steps of flow.klayout_signoff",
         remediation="Install KLayout on PATH or set KLAYOUT_BIN to the klayout executable.",
-    )
-
-
-def probe_sizer() -> ProbeResult:
-    from chipcompiler.tools.ecc_sizer.utility import (
-        get_sizer_command,
-        is_eda_exist,
-        is_sizer_runtime_exist,
-    )
-
-    command = get_sizer_command()
-    if is_eda_exist() and is_sizer_runtime_exist():
-        return ProbeResult(
-            "sizer",
-            PASS,
-            detail=" ".join(command),
-            installed_at=_installed_at_for_command(command),
-        )
-    return ProbeResult(
-        "sizer",
-        FAIL,
-        detail="required by timing optimization steps",
-        remediation=(
-            "Build ecc-sizer, add its build/src directory to PATH, and set "
-            "CHIPCOMPILER_ECC_SIZER_ROOT to the checkout."
-        ),
-        installed_at=_installed_at_for_command(command),
     )
 
 
@@ -351,10 +334,9 @@ _PROBES = {
     "yosys": probe_yosys,
     "yosys-slang": probe_yosys_slang,
     "ecc-tools": probe_ecc_tools,
-    "dreamplace": probe_dreamplace,
+    "placeopt": probe_placeopt,
     "klayout": probe_klayout,
     "klayout-cli": probe_klayout_cli,
-    "sizer": probe_sizer,
     "kepler-formal": probe_kepler_formal,
 }
 
@@ -384,12 +366,11 @@ def probe_environment(components, *, cfg=None, include_slang=True) -> list[Probe
 # Runtime component each step-tool identifier requires. Tools missing from
 # the mapping need no host component.
 _TOOL_COMPONENTS = {
-    "ecc": "ecc-tools",
-    "yosys": "yosys",
-    "kepler_formal": "kepler-formal",
-    "dreamplace": "dreamplace",
-    "sizer": "sizer",
-    "klayout": "klayout-cli",
+    ToolName.ECC: "ecc-tools",
+    ToolName.YOSYS: "yosys",
+    ToolName.PLACEOPT: "placeopt",
+    ToolName.KEPLER_FORMAL: "kepler-formal",
+    ToolName.KLAYOUT: "klayout-cli",
 }
 
 
@@ -431,19 +412,7 @@ def probe_components_for_steps(steps) -> tuple[str, ...]:
     each exactly once, in stable order.
     """
     tools = {tool for _step, tool, _state in steps}
-    mapped = {_TOOL_COMPONENTS.get(tool) for tool in tools}
-    return tuple(
-        component
-        for component in (
-            "ecc-tools",
-            "yosys",
-            "dreamplace",
-            "sizer",
-            "kepler-formal",
-            "klayout-cli",
-        )
-        if component in mapped
-    )
+    return tuple(component for tool, component in _TOOL_COMPONENTS.items() if tool in tools)
 
 
 def static_probe(component: str) -> ProbeResult:
@@ -452,9 +421,10 @@ def static_probe(component: str) -> ProbeResult:
         from chipcompiler.tools.yosys.utility import get_yosys_command
 
         available = bool(get_yosys_command())
-    elif component in {"dreamplace", "ecc-tools"}:
-        module = "dreamplace" if component == "dreamplace" else "ecc_tools_bin"
-        available = importlib.util.find_spec(module) is not None
+    elif component == "ecc-tools":
+        available = importlib.util.find_spec("ecc_tools_bin") is not None
+    elif component == "placeopt":
+        return probe_placeopt(static=True)
     else:
         return _PROBES[component]()
     return ProbeResult(

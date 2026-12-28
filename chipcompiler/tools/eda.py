@@ -6,7 +6,13 @@ from pathlib import Path
 
 from chipcompiler.data.flow.controls import skip_display_plots_requested
 from chipcompiler.data.step import StepMetrics
-from chipcompiler.data.types import SkippableStepEnum, ToolName, inserted_step_kind
+from chipcompiler.data.types import (
+    LEGACY_TOOL_NAMES,
+    SkippableStepEnum,
+    ToolName,
+    inserted_step_kind,
+    retired_step_migration_hint,
+)
 from chipcompiler.data.workspace.layout import EccOutput
 from chipcompiler.data.workspace.logging import log_workspace_step as log_workspace_step
 from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
@@ -16,6 +22,13 @@ logger = logging.getLogger(__name__)
 
 # Compatibility name for callers of the former loader entry point.
 load_eda_module = load_tool
+
+
+def _require_current_step(step: str, tool: str) -> None:
+    if hint := retired_step_migration_hint(step):
+        raise ValueError(hint)
+    if tool in LEGACY_TOOL_NAMES:
+        raise ValueError(f"Tool {tool!r} is read-only. Create a new workspace using PlaceOpt.")
 
 
 def create_step(
@@ -38,6 +51,7 @@ def create_step(
     """
     Create and return an EDA tool instance based on the given step and eda tool name.
     """
+    _require_current_step(step, eda)
     # Unselected optional tools only need a path-only step to preserve the
     # positional input chain; importing them can trigger expensive native
     # builds before the selected-step dependency check even runs.
@@ -113,10 +127,8 @@ def _build_deferred_step(
     """
     from chipcompiler.tools.ecc import builder as ecc_builder
 
-    if eda == ToolName.SIZER:
-        # The sizer builder module owns its step shape; importing it is safe
-        # (rosettakit is imported lazily inside its functions).
-        from chipcompiler.tools.ecc_sizer.builder import deferred_step
+    if eda == ToolName.PLACEOPT:
+        from chipcompiler.tools.ecc_placeopt.builder import deferred_step
 
         return deferred_step(
             workspace,
@@ -126,6 +138,8 @@ def _build_deferred_step(
             input_db,
             output_def,
             output_verilog,
+            output_gds,
+            input_gds=input_gds,
             step_directory=step_directory,
         )
 
@@ -217,6 +231,7 @@ def run_step_with_capture(
 
     from . import geometry_display
 
+    _require_current_step(step.name, step.tool)
     try:
         display_started_ns = geometry_display.begin(step)
     except Exception:
@@ -445,7 +460,7 @@ def save_layout_image(workspace: Workspace, step: WorkspaceStep) -> bool:
 
     gds_file = step.output.gds if isinstance(step.output, EccOutput) else None
     if gds_file is None or not os.path.exists(gds_file):
-        # Non-GDS steps (e.g. synthesis, preplace) have no KLayout fallback input.
+        # Non-GDS steps (e.g. synthesis) have no KLayout fallback input.
         return True
 
     # check eda tool exist

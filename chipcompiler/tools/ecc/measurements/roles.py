@@ -93,9 +93,6 @@ def _metric_scope_and_roles(step: WorkspaceStep, metric_id: str) -> tuple[str, s
             if metric_id.startswith("cts_") or metric_id == "clock_wirelength"
             else "secondary"
         )
-    elif step.name == StepEnum.LEGALIZATION.value:
-        scope = "legalization"
-        step_role = "primary"
     elif step.name == StepEnum.ROUTING.value:
         scope = "final_route"
         project_role = "final"
