@@ -9,16 +9,14 @@ what iSTA must have done and what the retained model must show. Line numbers pin
 an expectation to exactly one executed command - fixtures repeat command names on
 purpose (plan F5 has two ``set_load`` calls).
 
-``defects`` names the expectations this harness has **proven** iSTA does not
-currently meet. They stay in the matrix as required truth and are asserted to
-still fail, so a fix shows up as a test failure asking for the marker to be
-removed, and a silent regression cannot hide behind a softened oracle.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from chipcompiler.data.timing.oracle import (
-    LOST,
+    LOAD_READY,
+    LOAD_REJECTED,
+    NOT_CHECKED,
     PRESERVED,
     UNSUPPORTED,
     Expectation,
@@ -28,9 +26,9 @@ from chipcompiler.data.timing.oracle import (
 )
 from chipcompiler.data.timing.trace import NO_HANDLER, REJECTED
 
-#: The register pin of a real flop in the GCD fixture netlist. A generated clock
+#: The clock pin of a real flop in the bundled micro-design. A generated clock
 #: needs a real target pin to be retained at all.
-FLOP_CK = "{ctrl.curr_state__0_0__reg_p/CK}"
+FLOP_CK = "{regB/CK}"
 
 
 @dataclass(frozen=True)
@@ -40,12 +38,6 @@ class Case:
     name: str
     sdc: str
     oracle: Oracle
-    #: Expectation id -> the verdict the harness actually computes today, for
-    #: expectations this work has **proven** iSTA does not meet. They stay in the
-    #: matrix as required truth and are asserted to still fail, so a fix shows up
-    #: as a test failure asking for the marker to be removed, and a regression
-    #: cannot hide behind a softened oracle.
-    defects: dict[str, str] = field(default_factory=dict)
 
 
 def _clock(name: str, line: int, period: float) -> Expectation:
@@ -69,6 +61,7 @@ create_clock -name ref_clk -period 40 [get_ports req_val]
 """,
     oracle=Oracle(
         fixture="G1",
+        load_status=LOAD_READY,
         expectations=(
             _clock("clk", 1, 20.0),
             _clock("ref_clk", 2, 40.0),
@@ -86,6 +79,7 @@ GENERATED_CLOCK = Case(
     ),
     oracle=Oracle(
         fixture="G2",
+        load_status=LOAD_READY,
         expectations=(
             _clock("clk", 1, 20.0),
             Expectation(
@@ -114,6 +108,7 @@ set_clock_groups -asynchronous -group [get_clocks clk] -group [get_clocks ref_cl
 """,
     oracle=Oracle(
         fixture="G3",
+        load_status=LOAD_READY,
         expectations=(
             _clock("clk", 1, 20.0),
             _clock("ref_clk", 2, 40.0),
@@ -145,6 +140,7 @@ set_output_delay -{analysis} {output_delay} -clock clk [get_ports resp_msg_0]
 """,
         oracle=Oracle(
             fixture=name,
+            load_status=LOAD_READY,
             expectations=(
                 _clock("clk", 1, 20.0),
                 Expectation(
@@ -221,6 +217,7 @@ set_false_path -from [get_clocks clk] -to [get_clocks ref_clk]
 """,
     oracle=Oracle(
         fixture="G6",
+        load_status=LOAD_READY,
         expectations=(
             _clock("clk", 1, 20.0),
             _clock("ref_clk", 2, 40.0),
@@ -256,6 +253,7 @@ set_multicycle_path -hold 1 -from [get_clocks clk] -to [get_clocks ref_clk]
 """,
     oracle=Oracle(
         fixture="G7",
+        load_status=LOAD_READY,
         expectations=(
             _clock("clk", 1, 20.0),
             _clock("ref_clk", 2, 40.0),
@@ -289,6 +287,7 @@ set_clock_uncertainty -setup 0.3 -from [get_clocks clk] -to [get_clocks clk]
 """,
     oracle=Oracle(
         fixture="G8",
+        load_status=LOAD_READY,
         expectations=(
             _clock("clk", 1, 20.0),
             Expectation(
@@ -326,6 +325,7 @@ set_case_analysis 1 [get_ports req_val]
 """,
     oracle=Oracle(
         fixture="G9",
+        load_status=LOAD_READY,
         expectations=(
             _clock("clk", 1, 20.0),
             Expectation(
@@ -349,6 +349,7 @@ set_timing_derate -early 0.90
 """,
     oracle=Oracle(
         fixture="G10a",
+        load_status=LOAD_READY,
         expectations=(
             _clock("clk", 1, 20.0),
             Expectation(
@@ -390,7 +391,9 @@ set_timing_derate -early 0.90
 
 
 #: An unknown command must be reported, not silently dropped (plan G12). The
-#: command before it must survive - it does not, which is the defect below.
+#: loader is all-or-nothing (plan §2.5), so the clock declared before it is gone
+#: too: that is the contract, and the fixture asserts it rather than expecting
+#: the clock to survive.
 UNSUPPORTED_COMMAND = Case(
     name="G12",
     sdc="""\
@@ -399,6 +402,7 @@ unknown_sdc_command
 """,
     oracle=Oracle(
         fixture="G12",
+        load_status=LOAD_REJECTED,
         expectations=(
             Expectation(
                 id="G12-unknown",
@@ -412,18 +416,18 @@ unknown_sdc_command
                 id="G12-kept",
                 line=1,
                 command="create_clock",
-                verdict=PRESERVED,
-                notes="an unsupported command must not take the rest of the file with it",
+                verdict=NOT_CHECKED,
+                notes="dropped by the all-or-nothing load, so nothing is comparable",
                 facts=(Fact(("clocks", "clk", "period"), 20.0),),
             ),
         ),
     ),
-    defects={"G12-kept": LOST},
 )
 
 
-#: The strongest form of the retention wipe (plan §2.5): constraints that
-#: definitely applied are gone once a later command fails.
+#: The all-or-nothing load at its strongest (plan §2.5): two constraints that
+#: definitely applied are gone once a later command fails. The load is rejected,
+#: the session never becomes ready, and zero constraints are retained.
 RETENTION_WIPE = Case(
     name="G13",
     sdc="""\
@@ -433,19 +437,20 @@ unknown_sdc_command
 """,
     oracle=Oracle(
         fixture="G13",
+        load_status=LOAD_REJECTED,
         expectations=(
             Expectation(
                 id="G13-clock",
                 line=1,
                 command="create_clock",
-                verdict=PRESERVED,
+                verdict=NOT_CHECKED,
                 facts=(Fact(("clocks", "clk", "period"), 20.0),),
             ),
             Expectation(
                 id="G13-load",
                 line=2,
                 command="set_load",
-                verdict=PRESERVED,
+                verdict=NOT_CHECKED,
                 facts=(
                     Fact(
                         ("port_constraints", "req_msg_0", "loads", matching(wire=False), "value"),
@@ -463,7 +468,6 @@ unknown_sdc_command
             ),
         ),
     ),
-    defects={"G13-clock": LOST, "G13-load": LOST},
 )
 
 

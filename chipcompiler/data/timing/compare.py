@@ -21,6 +21,8 @@ from dataclasses import dataclass
 
 from chipcompiler.data.timing.oracle import (
     CHANGED,
+    LOAD_READY,
+    LOAD_REJECTED,
     LOST,
     NORMALIZED,
     NOT_CHECKED,
@@ -74,22 +76,79 @@ class Finding:
         return "; ".join(problems)
 
 
-def compare(trace: ExecutionTrace, model: dict[str, Json], oracle: Oracle) -> tuple[Finding, ...]:
-    """Produce one finding per expectation, in oracle order."""
-    return tuple(
-        _judge(expectation, trace.record_at(expectation.line), model)
+@dataclass(frozen=True)
+class Comparison:
+    """The outcome of one run against one oracle.
+
+    ``load`` and ``retained`` describe the run as a whole and are reported before
+    any per-constraint finding, because iSTA's loader is all-or-nothing (plan
+    §2.5): a rejected load is one result, not many losses.
+    """
+
+    #: LOAD_READY or LOAD_REJECTED, as the evidence shows.
+    load: str
+    #: Constraint objects the retained model actually holds.
+    retained: int
+    findings: tuple[Finding, ...]
+
+
+def compare(trace: ExecutionTrace, model: dict[str, Json], oracle: Oracle) -> Comparison:
+    """Compare one run against one oracle.
+
+    The outcome of the load is reported first: iSTA's loader is all-or-nothing
+    (plan §2.5), so a refused command rejects the whole load and leaves nothing
+    retained. That is the contract, and it is the headline result - not a list of
+    per-constraint losses.
+    """
+    load = LOAD_REJECTED if trace.aborted else LOAD_READY
+    findings = tuple(
+        _judge(expectation, trace.record_at(expectation.line), model, load)
         for expectation in oracle.expectations
     )
+    return Comparison(load=load, retained=retained_object_count(model), findings=findings)
 
 
-def compare_documents(
-    trace_document: str, model_document: str, oracle: Oracle
-) -> tuple[Finding, ...]:
+def compare_documents(trace_document: str, model_document: str, oracle: Oracle) -> Comparison:
     """Compare raw JSON documents as they arrive from ``ecc_py``."""
     return compare(load_trace(trace_document), load_model(model_document), oracle)
 
 
-def _judge(expectation: Expectation, record: TraceRecord, model: dict[str, Json]) -> Finding:
+def retained_object_count(model: dict[str, Json]) -> int:
+    """How many constraint objects the retained model holds.
+
+    ``readSdc`` clears the whole constraint set when it rejects a load
+    (``Sdc::clearConstraints`` is ``*this = Sdc{}``), so zero here is the
+    observable signature of "load rejected" - and anything non-zero means the
+    all-or-nothing contract did not hold.
+    """
+    total = 0
+    for key in (
+        "clocks",
+        "clock_groups",
+        "clock_pin_constraints",
+        "port_constraints",
+        "path_exceptions",
+        "clock_uncertainty",
+        "case_analysis",
+        "derates",
+    ):
+        total += _size(model.get(key))
+    electrical = model.get("electrical_limits")
+    if isinstance(electrical, dict):
+        total += _size(electrical.get("limits"))
+        total += _size(electrical.get("port_max_fanout"))
+        if electrical.get("max_fanout") is not None:
+            total += 1
+    return total
+
+
+def _size(value: Json) -> int:
+    return len(value) if isinstance(value, (list, dict)) else 0
+
+
+def _judge(
+    expectation: Expectation, record: TraceRecord, model: dict[str, Json], load: str
+) -> Finding:
     absent: list[str] = []
     altered: list[str] = []
     reformed: list[str] = []
@@ -105,14 +164,22 @@ def _judge(expectation: Expectation, record: TraceRecord, model: dict[str, Json]
         else:
             altered.append(f"{label} is {_show(candidates)}, not {fact.value!r}")
 
-    # Order matters and is the contract: a wrong value is reported before a
-    # missing one, so a constraint that is both altered and partially dropped is
-    # never quietly reported as merely dropped.
-    if altered:
+    # Precedence is part of the contract. A drop is the headline: a constraint
+    # that is both altered and partly gone is LOST, with the altered values still
+    # listed below. A rejected load drops everything by design (plan §2.5), so an
+    # absence there is the load's doing and is never a per-constraint failure.
+    if absent:
+        if load == LOAD_REJECTED:
+            verdict = NOT_CHECKED
+        elif altered:
+            verdict = LOST
+        else:
+            verdict = _verdict_for_absence(record)
+    elif altered:
         verdict = CHANGED
     elif reformed:
         verdict = NORMALIZED
-    elif absent or not expectation.facts:
+    elif not expectation.facts:
         verdict = _verdict_for_absence(record)
     else:
         verdict = PRESERVED

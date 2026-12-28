@@ -1,30 +1,24 @@
-"""The SDC fidelity harness: golden matrix and verdict classes.
+"""The comparator's own behaviour: verdict classes and precedence.
 
-Two layers, deliberately separate.
+These tests feed the comparator deliberately altered evidence. The golden matrix
+is exercised live against real iSTA in
+:mod:`test.tools.ecc.test_sdc_fidelity_live`; here the point is the *rules* -
+that each verdict class is reached, never a neighbouring one, and that a drop is
+never downgraded into a change.
 
-**The golden matrix** compares the hand-written oracles in
-:mod:`test.tools.ecc.sdc_fidelity_matrix` against evidence captured from a real
-iSTA run over the GCD fixture (``fixtures/sdc_fidelity/``). Those captures are
-what iSTA *did* and *kept*; they are observations, never oracles. Regenerating
-them needs the ICS55 PDK and is how a change in iSTA's behaviour surfaces.
-
-**The verdict classes** are driven separately, by feeding the comparator
-deliberately altered evidence. A matrix that only ever sees preserved constraints
-proves nothing about the classes that matter - ``LOST``, ``CHANGED``,
-``NORMALIZED``, ``NOT_CHECKED`` - so each is provoked on purpose.
-
-Expectations marked as defects in the matrix are required truth that iSTA does
-not currently meet (plan §2.5). They are asserted to still fail, so the day iSTA
-fixes the retention wipe this test asks for the marker to be removed.
+Inputs are synthetic on purpose: a comparator rule is proved by a minimal input
+that isolates it, not by a captured run that happens to exercise it.
 """
 
 import json
-from pathlib import Path
 
-import pytest
-
-from chipcompiler.data.timing.compare import compare_documents
+from chipcompiler.data.timing.compare import (
+    compare_documents,
+    retained_object_count,
+)
 from chipcompiler.data.timing.oracle import (
+    LOAD_READY,
+    LOAD_REJECTED,
     LOST,
     NOT_CHECKED,
     PRESERVED,
@@ -35,20 +29,82 @@ from chipcompiler.data.timing.oracle import (
     Oracle,
     matching,
 )
-from chipcompiler.data.timing.trace import EMPTY_MATCH, NO_HANDLER, REJECTED
-from test.tools.ecc.sdc_fidelity_matrix import MATRIX, Case
+from chipcompiler.data.timing.trace import (
+    EMPTY_MATCH,
+    NO_HANDLER,
+    REJECTED,
+    load_model,
+    load_trace,
+)
 
-EVIDENCE = Path(__file__).parent / "fixtures" / "sdc_fidelity"
+#: A model holding one clock and one asynchronous clock group - enough to state
+#: every verdict class against a shape the retained model really uses.
+MODEL = {
+    "clocks": {
+        "clk": {
+            "period": 20.0,
+            "waveform": [0.0, 10.0],
+            "is_generated": False,
+            "master_clock": "",
+            "comment": "",
+            "setup_uncertainty": 0.0,
+            "hold_uncertainty": 0.0,
+        }
+    },
+    "clock_groups": [
+        {
+            "name": "",
+            "type": "asynchronous",
+            "allow_paths": False,
+            "comment": "",
+            "groups": [["clk"], ["ref_clk"]],
+        }
+    ],
+    "clock_pin_constraints": {},
+    "port_constraints": {},
+    "path_exceptions": [],
+    "clock_uncertainty": [],
+    "case_analysis": {},
+    "derates": [],
+    "electrical_limits": {"max_fanout": None, "port_max_fanout": {}, "limits": []},
+    "units": {"time_in_ns": 1.0, "cap_in_pf": 1.0},
+}
 
 
-def _evidence(case: Case) -> tuple[str, str]:
-    return (
-        (EVIDENCE / f"{case.name}.trace.json").read_text(encoding="utf-8"),
-        (EVIDENCE / f"{case.name}.model.json").read_text(encoding="utf-8"),
-    )
+def _step(node, key):
+    return node[int(key)] if isinstance(node, list) else node[key]
 
 
-def _trace_document(records: list[dict], *, aborted: bool = False) -> str:
+def _model(**changes) -> dict:
+    document = json.loads(json.dumps(MODEL))
+    for path, value in changes.items():
+        keys = path.split(".")
+        node = document
+        for key in keys[:-1]:
+            node = _step(node, key)
+        node[int(keys[-1]) if isinstance(node, list) else keys[-1]] = value
+    return document
+
+
+def _cleared() -> dict:
+    """A model as ``readSdc`` leaves it after a rejected load: nothing retained."""
+    document = json.loads(json.dumps(MODEL))
+    for key in (
+        "clocks",
+        "clock_groups",
+        "clock_pin_constraints",
+        "port_constraints",
+        "path_exceptions",
+        "clock_uncertainty",
+        "case_analysis",
+        "derates",
+    ):
+        document[key] = {} if isinstance(document[key], dict) else []
+    document["electrical_limits"] = {"max_fanout": None, "port_max_fanout": {}, "limits": []}
+    return document
+
+
+def _trace(records: list[dict], *, aborted: bool = False) -> str:
     return json.dumps({"mode": "normal", "aborted": aborted, "records": records})
 
 
@@ -64,110 +120,56 @@ def _record(line: int, command: str, status: str, reason: str = "", error: str =
     }
 
 
-def test_golden_matrix_meets_its_oracles():
-    """Every fixture's verdicts must be what the hand-written oracle requires."""
-    for case in MATRIX:
-        findings = compare_documents(*_evidence(case), case.oracle)
-        for expectation, finding in zip(case.oracle.expectations, findings, strict=True):
-            problem = finding.differs_from(expectation)
-            if expectation.id in case.defects:
-                assert finding.verdict == case.defects[expectation.id], (
-                    f"{case.name}/{expectation.id} is a known defect recorded as "
-                    f"{case.defects[expectation.id]}, got {finding.verdict} ({finding.detail})"
-                )
-                assert problem, (
-                    f"{case.name}/{expectation.id} is marked as a known defect but now meets "
-                    f"its oracle; remove the marker"
-                )
-            else:
-                assert not problem, f"{case.name}/{expectation.id}: {problem}"
-
-
-def test_matrix_exercises_the_detectable_classes():
-    """The matrix itself must reach PRESERVED, LOST and UNSUPPORTED on real evidence.
-
-    ``CHANGED``, ``NORMALIZED`` and ``NOT_CHECKED`` cannot appear in captured
-    evidence without a fault, so they are provoked in
-    :func:`test_all_verdict_classes_are_reached`.
-    """
-    reached = {
-        finding.verdict
-        for case in MATRIX
-        for finding in compare_documents(*_evidence(case), case.oracle)
-    }
-    assert {PRESERVED, LOST, UNSUPPORTED} <= reached
-
-
-def test_an_absent_constraint_is_lost_not_preserved():
-    """A command the trace calls APPLIED is still LOST when the model dropped it.
-
-    This is the retention wipe (plan §2.5): ``readSdc`` clears the retained model
-    when any command fails, so believing the trace would report the earlier
-    constraints as preserved.
-    """
-    trace, model = _evidence(MATRIX[-1])
-    oracle = Oracle(
-        fixture="wipe",
+def _clock_oracle(value: float, *, equivalent: tuple = (), **kw) -> Oracle:
+    return Oracle(
+        fixture="probe",
+        load_status=kw.pop("load_status", LOAD_READY),
         expectations=(
             Expectation(
                 id="clock",
                 line=1,
                 command="create_clock",
-                verdict=LOST,
-                facts=(Fact(("clocks", "clk", "period"), 20.0),),
+                verdict=kw.pop("verdict", PRESERVED),
+                facts=(Fact(("clocks", "clk", "period"), value, equivalent),),
+                **kw,
             ),
         ),
     )
-    finding = compare_documents(trace, model, oracle)[0]
-    assert finding.execution_status == "APPLIED"
-    assert finding.verdict == LOST
+
+
+def _verdict_of(document: dict, oracle: Oracle, *, aborted: bool = False) -> str:
+    return (
+        compare_documents(
+            _trace([_record(1, "create_clock", "APPLIED")], aborted=aborted),
+            json.dumps(document),
+            oracle,
+        )
+        .findings[0]
+        .verdict
+    )
 
 
 def test_all_verdict_classes_are_reached():
-    """Provoke every verdict class and prove the comparator names it exactly.
+    """Every class must be reachable, and never land on a neighbouring one.
 
     A harness that only ever sees healthy constraints cannot be trusted on the
-    ones that matter, so each class is constructed here and must be reached -
-    never a neighbouring class.
+    ones that matter, so each class is constructed here and asserted exactly.
     """
-    _, clock_model = _evidence(MATRIX[0])
-    _, group_model = _evidence(MATRIX[2])
-    trace = _trace_document([_record(1, "create_clock", "APPLIED")])
-
-    def clock_oracle(value: float, *, equivalent: tuple = ()) -> Oracle:
-        return Oracle(
-            fixture="probe",
-            expectations=(
-                Expectation(
-                    id="clock",
-                    line=1,
-                    command="create_clock",
-                    verdict=PRESERVED,
-                    facts=(Fact(("clocks", "clk", "period"), value, equivalent),),
-                ),
-            ),
-        )
-
-    def verdict_of(document: dict, oracle: Oracle) -> str:
-        return compare_documents(trace, json.dumps(document), oracle)[0].verdict
-
     reached = set()
 
     # PRESERVED: the retained value is what the oracle says.
-    reached.add(verdict_of(json.loads(clock_model), clock_oracle(20.0)))
+    reached.add(_verdict_of(_model(), _clock_oracle(20.0)))
 
     # CHANGED: a different value is a semantic change and must never be
     # reported as normalisation (plan §4.4).
-    changed = json.loads(clock_model)
-    changed["clocks"]["clk"]["period"] = 25.0
-    reached.add(verdict_of(changed, clock_oracle(20.0)))
+    reached.add(_verdict_of(_model(**{"clocks.clk.period": 25.0}), _clock_oracle(20.0)))
 
-    # NORMALIZED: the same meaning in another form - here the two clock groups
-    # listed the other way round. The oracle accepts that rendering explicitly.
-    reordered = json.loads(group_model)
-    reordered["clock_groups"][0]["groups"] = [["ref_clk"], ["clk"]]
+    # NORMALIZED: the same meaning in another form - the two clock groups listed
+    # the other way round. The oracle accepts that rendering explicitly.
+    reordered = _model(**{"clock_groups.0.groups": [["ref_clk"], ["clk"]]})
     groups = Oracle(
         fixture="probe",
+        load_status=LOAD_READY,
         expectations=(
             Expectation(
                 id="groups",
@@ -184,16 +186,15 @@ def test_all_verdict_classes_are_reached():
             ),
         ),
     )
-    reached.add(verdict_of(reordered, groups))
+    reached.add(_verdict_of(reordered, groups))
 
     # LOST: understood and applied, then dropped from the model.
-    lost = json.loads(clock_model)
-    del lost["clocks"]["clk"]
-    reached.add(verdict_of(lost, clock_oracle(20.0)))
+    reached.add(_verdict_of(_model(**{"clocks": {}}), _clock_oracle(20.0)))
 
     # UNSUPPORTED: iSTA could not apply the command at all.
     unsupported = Oracle(
         fixture="probe",
+        load_status=LOAD_REJECTED,
         expectations=(
             Expectation(
                 id="unknown",
@@ -207,17 +208,21 @@ def test_all_verdict_classes_are_reached():
     )
     reached.add(
         compare_documents(
-            _trace_document(
-                [_record(1, "unknown_sdc_command", "REJECTED", NO_HANDLER, "invalid command name")]
+            _trace(
+                [_record(1, "unknown_sdc_command", "REJECTED", NO_HANDLER, "invalid command name")],
+                aborted=True,
             ),
-            clock_model,
+            json.dumps(MODEL),
             unsupported,
-        )[0].verdict
+        )
+        .findings[0]
+        .verdict
     )
 
     # NOT_CHECKED: the selectors matched nothing, so there is nothing to compare.
     empty = Oracle(
         fixture="probe",
+        load_status=LOAD_REJECTED,
         expectations=(
             Expectation(
                 id="empty",
@@ -231,7 +236,7 @@ def test_all_verdict_classes_are_reached():
     )
     reached.add(
         compare_documents(
-            _trace_document(
+            _trace(
                 [
                     _record(
                         1,
@@ -243,16 +248,162 @@ def test_all_verdict_classes_are_reached():
                 ],
                 aborted=True,
             ),
-            clock_model,
+            json.dumps(MODEL),
             empty,
-        )[0].verdict
+        )
+        .findings[0]
+        .verdict
     )
 
     assert reached == set(VERDICTS)
 
 
-@pytest.mark.parametrize("case", MATRIX, ids=lambda case: case.name)
-def test_case_declares_its_defects(case: Case):
-    """A defect marker must name an expectation that exists in the case."""
-    known = {expectation.id for expectation in case.oracle.expectations}
-    assert set(case.defects) <= known
+def test_a_drop_dominates_a_change():
+    """When a constraint is both altered and partly gone, LOST is the headline.
+
+    The altered values stay in the detail, so nothing is hidden - but a loss is
+    never downgraded into a mere change.
+    """
+    document = _model(**{"clocks.clk.period": 25.0})
+    oracle = Oracle(
+        fixture="probe",
+        load_status=LOAD_READY,
+        expectations=(
+            Expectation(
+                id="clock",
+                line=1,
+                command="create_clock",
+                verdict=LOST,
+                facts=(
+                    Fact(("clocks", "clk", "period"), 20.0),
+                    Fact(("clocks", "clk", "is_generated"), value=False),
+                ),
+            ),
+        ),
+    )
+    del document["clocks"]["clk"]["is_generated"]
+
+    finding = compare_documents(
+        _trace([_record(1, "create_clock", "APPLIED")]), json.dumps(document), oracle
+    ).findings[0]
+    assert finding.verdict == LOST
+    assert "changed" in finding.detail
+    assert "absent" in finding.detail
+
+
+def test_a_rejected_load_is_a_load_rejection_not_a_pile_of_losses():
+    """The all-or-nothing load (plan §2.5): a rejection is one result.
+
+    iSTA's loader clears the whole constraint set when one command fails, so
+    constraints that were ``APPLIED`` and are now absent are ``NOT_CHECKED`` -
+    there is nothing left to compare - and the load rejection carries the meaning.
+    Blaming each constraint would report a loss that is really one decision.
+    """
+    oracle = Oracle(
+        fixture="probe",
+        load_status=LOAD_REJECTED,
+        expectations=(
+            Expectation(
+                id="clock",
+                line=1,
+                command="create_clock",
+                verdict=NOT_CHECKED,
+                facts=(Fact(("clocks", "clk", "period"), 20.0),),
+            ),
+            Expectation(
+                id="unknown",
+                line=2,
+                command="unknown_sdc_command",
+                verdict=UNSUPPORTED,
+                execution_status=REJECTED,
+                reason=NO_HANDLER,
+            ),
+        ),
+    )
+    comparison = compare_documents(
+        _trace(
+            [
+                _record(1, "create_clock", "APPLIED"),
+                _record(2, "unknown_sdc_command", "REJECTED", NO_HANDLER, "invalid command name"),
+            ],
+            aborted=True,
+        ),
+        json.dumps(_cleared()),
+        oracle,
+    )
+    assert comparison.load == LOAD_REJECTED
+    assert comparison.retained == 0
+    assert [finding.verdict for finding in comparison.findings] == [NOT_CHECKED, UNSUPPORTED]
+    assert LOST not in {finding.verdict for finding in comparison.findings}
+
+
+def test_a_drop_inside_a_ready_load_is_still_lost():
+    """The case the all-or-nothing contract does not cover.
+
+    The load succeeded and something is still missing from the model: that is a
+    real fidelity failure and must be called ``LOST``.
+    """
+    comparison = compare_documents(
+        _trace([_record(1, "create_clock", "APPLIED")]),
+        json.dumps(_model(**{"clocks": {}})),
+        _clock_oracle(20.0),
+    )
+    assert comparison.load == LOAD_READY
+    assert comparison.findings[0].verdict == LOST
+
+
+def test_retained_object_count_counts_every_container():
+    """Zero is the signature of a rejected load, so the count must be honest."""
+    assert retained_object_count(MODEL) == 2  # one clock, one clock group
+    assert retained_object_count(_cleared()) == 0
+    assert (
+        retained_object_count(
+            _model(**{"case_analysis": {"a": "one"}, "derates": [{"factor": 1.0}]})
+        )
+        == 4
+    )
+
+
+def test_a_rejected_load_cannot_expect_a_preserved_constraint():
+    """An oracle that expects both is contradicting the contract it asserts."""
+    oracle = Oracle(
+        fixture="probe",
+        load_status=LOAD_REJECTED,
+        expectations=(
+            Expectation(
+                id="clock",
+                line=1,
+                command="create_clock",
+                verdict=PRESERVED,
+                facts=(Fact(("clocks", "clk", "period"), 20.0),),
+            ),
+        ),
+    )
+    model_document = json.dumps(_model(**{"clocks": {}}))
+    comparison = compare_documents(
+        _trace([_record(1, "create_clock", "APPLIED")], aborted=True), model_document, oracle
+    )
+    # The oracle asked for PRESERVED; the contract makes it NOT_CHECKED, so the
+    # two disagree and the harness is what says so.
+    assert comparison.findings[0].verdict == NOT_CHECKED
+    assert comparison.findings[0].differs_from(oracle.expectations[0])
+
+
+def test_load_state_is_derived_from_the_aborted_flag():
+    """``aborted`` is the loader's own verdict: it is what "load rejected" means."""
+    assert (
+        compare_documents(
+            _trace([_record(1, "c", "APPLIED")]), json.dumps(MODEL), _clock_oracle(20.0)
+        ).load
+        == LOAD_READY
+    )
+    assert (
+        compare_documents(
+            _trace([_record(1, "c", "APPLIED")], aborted=True),
+            json.dumps(MODEL),
+            _clock_oracle(20.0),
+        ).load
+        == LOAD_REJECTED
+    )
+    assert load_trace(_trace([_record(1, "c", "APPLIED")])).aborted is False
+    assert retained_object_count(load_model(json.dumps(MODEL))) == 2

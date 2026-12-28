@@ -32,6 +32,14 @@ NOT_CHECKED = "NOT_CHECKED"
 VERDICTS = (PRESERVED, NORMALIZED, LOST, CHANGED, UNSUPPORTED, NOT_CHECKED)
 EXECUTION_STATUSES = (APPLIED, REJECTED, NOT_EXECUTED)
 
+#: Outcome of the load as a whole (plan §2.5). iSTA's loader is all-or-nothing:
+#: one refused command rejects the entire load, the session never becomes ready,
+#: and zero constraints are retained. That is the contract, so a fixture asserts
+#: it here instead of expecting the earlier constraints to survive.
+LOAD_READY = "LOAD_READY"
+LOAD_REJECTED = "LOAD_REJECTED"
+LOAD_STATES = (LOAD_READY, LOAD_REJECTED)
+
 
 @dataclass(frozen=True)
 class Match:
@@ -115,9 +123,13 @@ class Oracle:
     """One fixture's expectations."""
 
     fixture: str
+    #: Outcome the load as a whole must reach (plan §2.5).
+    load_status: str
     expectations: tuple[Expectation, ...]
 
     def __post_init__(self) -> None:
+        if self.load_status not in LOAD_STATES:
+            raise ValueError(f"{self.fixture}: unknown load status {self.load_status!r}")
         ids = [expectation.id for expectation in self.expectations]
         if len(ids) != len(set(ids)):
             raise ValueError(f"{self.fixture}: expectation ids must be unique")
