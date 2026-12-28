@@ -225,7 +225,7 @@ Verify corner summaries under `feature/<STA corner>/<RC corner>/qor_summary.json
 | `sta_corner_count`<br>`sta_expected_corner_count`<br>`sta_missing_corner_count` | Loaded summaries, expected summaries and their difference. The difference can include present but unparseable summaries. |
 | `sta_coverage_expected_count`<br>`sta_coverage_available_count`<br>`sta_coverage_missing_count`<br>`sta_coverage_unparseable_count` | Expected, available, missing and unparseable corners from `signoff_metrics.coverage` in the step file. Inspect corner names and reasons in `sta_corner_coverage`. |
 | `sta_setup_wns`<br>`sta_hold_wns`<br>`sta_setup_tns`<br>`sta_hold_tns` | Each is the minimum available value across corners in ns. Both wns IDs retain signed worst slack WS, including positive headroom. Scoring uses WNS = min(0, WS). TNS means total negative slack. |
-| `sta_target_frequency_mhz`<br>`sta_frequency_mhz` | Valid SDC target and minimum available corner frequency in MHz. Check clock constraints before comparing. |
+| `sta_target_frequency_mhz`<br>`sta_frequency_mhz`<br>`sta_suggested_frequency_mhz` | Valid SDC target, minimum available corner frequency and the over-provision retarget suggestion in MHz. The suggestion is absent while setup slack stays inside the guard band. Check clock constraints before comparing. |
 | `sta_setup_violation_count`<br>`sta_hold_violation_count`<br>`sta_max_transition_violation_count`<br>`sta_max_capacitance_violation_count`<br>`sta_max_fanout_violation_count` | Setup, hold, maximum transition, capacitance and fanout violations. Each total requires that counter in every configured corner. An object can count in several corners. |
 
 ## 20. `power_analysis` · ECC

@@ -5,7 +5,7 @@ import pytest
 from chipcompiler.data import StepEnum, StepMetrics, Workspace
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.metrics import build_qor_metrics_payload
-from chipcompiler.tools.ecc.sta_qor import target_frequency_record
+from chipcompiler.tools.ecc.sta_qor import target_frequency_record, target_period_ns
 
 
 @pytest.mark.parametrize("value", [True, False, None, 0, -100, "nan", ""])
@@ -48,6 +48,19 @@ def test_target_frequency_is_report_only_and_keeps_its_source():
             "selector": "/constraints/sdc/target_frequency_mhz",
         },
     }
+
+
+def test_target_period_follows_the_same_sdc_evidence():
+    feature = {"constraints": {"sdc": {"availability": "available", "target_frequency_mhz": 200}}}
+    assert target_period_ns(feature) == pytest.approx(5.0)
+    for unavailable in (
+        None,
+        {},
+        {"constraints": {"sdc": {"availability": "unreadable", "target_frequency_mhz": 200}}},
+        {"constraints": {"sdc": {"availability": "available", "target_frequency_mhz": 0}}},
+        {"constraints": {"sdc": {"availability": "available", "target_frequency_mhz": "nan"}}},
+    ):
+        assert target_period_ns(unavailable) is None
 
 
 def test_target_frequency_is_not_emitted_for_other_steps(tmp_path):

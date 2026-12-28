@@ -96,7 +96,13 @@ class TestQualityAndOpportunityDiagnoses:
         assert over.severity == pytest.approx(0.789, abs=0.001)
         assert over.interventions[0].tier == "TIER_3_OPPORTUNITY"
         # A large margin means a loose target, not a tight constraint.
-        assert over.interpretation.endswith("the timing target is loose for this design.")
+        assert over.interpretation.endswith(
+            "A clock target of 135.54 MHz would keep the same guard band at the tighter period."
+        )
+        # The retarget suggestion names the knob Studio can apply.
+        intervention = over.interventions[0]
+        assert intervention.parameter_knob == "design.frequency_mhz"
+        assert "raising design.frequency_mhz to 135.54 MHz" in intervention.hypothesis
 
     def test_bottleneck_below_threshold_reports_watch(self):
         metrics = gcd_metrics()

@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from chipcompiler.tools.ecc.sta_qor import (
     StaPowerSummary,
     read_power_step_summary_json,
@@ -365,3 +367,65 @@ def test_build_metrics_sta_omits_drv_counts_when_corners_are_incomplete(tmp_path
     assert metrics.data["sta_corner_count"] == 1
     assert metrics.data["sta_expected_corner_count"] == 2
     assert "sta_max_transition_violation_count" not in metrics.data
+
+
+def test_build_metrics_sta_suggests_frequency_only_outside_the_guard_band(tmp_path):
+    from chipcompiler.data import OriginDesign, StepEnum, Workspace
+    from chipcompiler.tools.ecc import builder
+    from chipcompiler.tools.ecc.metrics import build_metrics_sta
+
+    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd", top_module="gcd"))
+    cfg = tmp_path / "sta_ecc.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "liberty": [{"corner": "MAX", "temperature": 125}],
+                "signoff": [{"MAX": ["RCworst"]}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    workspace.config[StepEnum.STA.value] = cfg
+    step = builder.build_step(
+        workspace=workspace,
+        step_name=StepEnum.STA.value,
+        input_def=tmp_path / "input.def",
+        input_verilog=tmp_path / "input.v",
+    )
+    builder.build_step_space(step)
+    assert step.feature.step is not None
+    # SDC target 200MHz -> 5ns period; the 0.20 guard band is 1ns wide.
+    step.feature.step.write_text(
+        json.dumps(
+            {"constraints": {"sdc": {"availability": "available", "target_frequency_mhz": 200}}}
+        ),
+        encoding="utf-8",
+    )
+    assert step.feature.dir is not None
+    corner_dir = step.feature.dir / "MAX_125" / "RCworst"
+    corner_dir.mkdir(parents=True)
+    summary_path = corner_dir / "qor_summary.json"
+    (corner_dir / "timing_paths.json").write_text(
+        json.dumps(
+            {"schema_version": 1, "corner": "MAX_125/RCworst", "path_limit": 0, "paths": []}
+        ),
+        encoding="utf-8",
+    )
+
+    def write_summary(wns):
+        payload = _nvp_qor_summary(0, 0)
+        payload["design_statistics"] = {"tran": 0, "cap": 0, "fanout": 0}
+        payload["summary"]["setup"]["wns"] = wns
+        summary_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    # +0.5ns slack sits inside [0, 1ns]: the target is fine, nothing to suggest.
+    write_summary(0.5)
+    metrics = build_metrics_sta(workspace, step)
+    assert metrics is not None
+    assert "Suggested Frequency [MHz]" not in metrics.data
+
+    # -0.5ns misses the target: 5 + 0.5 + 1 = 6.5ns -> 153.85 MHz.
+    write_summary(-0.5)
+    metrics = build_metrics_sta(workspace, step)
+    assert metrics is not None
+    assert metrics.data["Suggested Frequency [MHz]"] == pytest.approx(1000 / 6.5)

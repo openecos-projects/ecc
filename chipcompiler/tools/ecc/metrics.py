@@ -8,6 +8,10 @@ from operator import itemgetter
 from pathlib import Path
 from typing import Literal
 
+from chipcompiler.analysis.qor.calibration import (
+    OVER_PROVISION_FRACTION,
+    suggested_frequency_mhz,
+)
 from chipcompiler.analysis.qor.summary_contract import (
     is_supported_summary,
     summary_gates,
@@ -62,6 +66,7 @@ from chipcompiler.tools.ecc.sta_qor import (
     sta_timing_paths_paths,
     sta_violation_coverage,
     target_frequency_record,
+    target_period_ns,
     temperature_token,
 )
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
@@ -630,6 +635,13 @@ QOR_METRIC_MAP = {
         "unit": "MHz",
         "dimension": "timing",
         "polarity": "higher_is_better",
+    },
+    "Suggested Frequency [MHz]": {
+        "name": "sta_suggested_frequency_mhz",
+        "display_name": "STA Suggested Frequency",
+        "unit": "MHz",
+        "dimension": "timing",
+        "polarity": "trend_only",
     },
     "sta_corner_count": {
         "name": "sta_corner_count",
@@ -1979,6 +1991,8 @@ def _metric_analysis_group_and_rating(
             return "sta_drv_closure", {"gate": True, "score": False, "trend": True}
         if metric_id == "sta_frequency_mhz":
             return "sta_frequency_margin", {"gate": False, "score": True, "trend": True}
+        if metric_id == "sta_suggested_frequency_mhz":
+            return "sta_frequency_margin", {"gate": False, "score": False, "trend": True}
     return group, rating
 
 
@@ -2290,6 +2304,12 @@ def _metric_feature_source(
             "harden_lib_exists": "/harden/artifacts/harden_lib_exists",
             "harden_artifact_missing_count": "/harden/artifact_missing_count",
         }.get(metric_id, "")
+    elif metric_id == "sta_suggested_frequency_mhz":
+        # Derived from the worst setup WNS persisted with the signoff facts;
+        # the SDC target it is measured against is reported separately as
+        # sta_target_frequency_mhz.
+        feature_path = getattr(step.feature, "step", None)
+        selector = "/sta/signoff_metrics/setup/worst_wns_ns"
     elif metric_id in _STA_FEATURE_SELECTORS:
         feature_dir = step.feature.dir
         if feature_dir and corner:
@@ -3781,6 +3801,19 @@ def build_metrics_sta(workspace: Workspace, step: EccStep) -> StepMetrics | None
     _add_number_metric(metrics, "min_WNS", hold_wns)
     _add_number_metric(metrics, "min_TNS", hold_tns)
     _add_number_metric(metrics, "Frequency [MHz]", frequency)
+    # Retarget suggestion (calibration.suggested_frequency_mhz): emitted only
+    # when the worst setup WNS leaves the over-provision guard band, so an
+    # in-band target reports no metric rather than a redundant number. The QoR
+    # diagnosis applies the same formula to its calibrated fraction.
+    if setup_wns is not None:
+        feature_path = getattr(step.feature, "step", None)
+        period_ns = target_period_ns(json_read(feature_path)) if feature_path else None
+        if period_ns is not None:
+            _add_number_metric(
+                metrics,
+                "Suggested Frequency [MHz]",
+                suggested_frequency_mhz(period_ns, setup_wns, OVER_PROVISION_FRACTION),
+            )
     metrics["setup_violation_count"] = setup_violation_count
     metrics["hold_violation_count"] = hold_violation_count
     # Only emit DRV totals when every configured corner succeeded and reported a count:

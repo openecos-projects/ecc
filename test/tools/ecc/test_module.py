@@ -1826,6 +1826,19 @@ def test_ecc_metrics_extract_sta_multi_corner_summary(tmp_path):
     assert records["sta_hold_wns"]["value"] == -0.05
     assert records["sta_frequency_mhz"]["value"] == 750
     assert records["sta_target_frequency_mhz"]["value"] == 800
+    # SDC target 800MHz (1.25ns) with worst setup WNS -0.2ns: the retarget
+    # keeps the 0.20 guard (0.25ns), so the period becomes 1.25 + 0.2 + 0.25.
+    assert metrics.data["Suggested Frequency [MHz]"] == pytest.approx(588.235294, abs=1e-4)
+    suggested = records["sta_suggested_frequency_mhz"]
+    assert suggested["value"] == pytest.approx(588.235294, abs=1e-4)
+    assert suggested["direction"] == "trend_only"
+    assert suggested["analysis_group"] == "sta_frequency_margin"
+    assert suggested["rating"] == {"gate": False, "score": False, "trend": True}
+    assert suggested["source"] == {
+        "kind": "feature",
+        "path": "feature/sta.step.json",
+        "selector": "/sta/signoff_metrics/setup/worst_wns_ns",
+    }
     assert records["sta_target_frequency_mhz"]["source"] == {
         "kind": "feature",
         "path": "feature/sta.step.json",
