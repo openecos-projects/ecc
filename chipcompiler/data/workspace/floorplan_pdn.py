@@ -1,17 +1,28 @@
 """Select the chip/core floorplan baseline without replacing explicit user settings."""
 
 import hashlib
+import json
 from collections.abc import Mapping
 from copy import deepcopy
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from chipcompiler.data.config_params.floorplan import (
     floorplan_mode_defaults,
     is_explicit_core_margin,
 )
 from chipcompiler.data.pdk import PDK
-from chipcompiler.data.workspace.config_manifest import unmodified_derived_configs
+from chipcompiler.data.types import StepEnum
+from chipcompiler.data.workspace.config_manifest import (
+    recorded_auto_bondpad_lef,
+    set_recorded_auto_bondpad_lef,
+    unmodified_derived_configs,
+)
 from chipcompiler.data.workspace.tool_configs import override_paths
+from chipcompiler.utility import json_read, json_write
+
+if TYPE_CHECKING:
+    from chipcompiler.data.workspace import Workspace
 
 _CONFIGS_DIR = Path(__file__).resolve().parents[2] / "tools" / "ecc" / "configs"
 _DEFAULT_IO_CELL_DEF_NAME = "io_cell_definition.json"
@@ -23,6 +34,7 @@ _LEGACY_SHIPPED_IO_CELL_DEF_DIGESTS: dict[str, frozenset[str]] = {
         {
             "2f8398824c4ce8658c23879e928a01f394329c1556a0004e23d20142f67b6779",
             "aff06bd0c3f95590baba5fa85981fb3aa09010af3ce33993c3eecc40ab4c82d3",
+            "e946860c6bb64c3e3564dde8d776b22f2527a47762136e39fb340e65f5de580a",
         }
     ),
 }
@@ -136,3 +148,202 @@ def refresh_pdn_defaults(
             _margin_dict(chip_pair),
         ):
             floorplan.setdefault("die_builder", {})["margin"] = _margin_dict(selected_pair)
+
+
+def read_native_bondpad_settings(
+    floorplan_path: Path | None,
+    *,
+    strict: bool = False,
+) -> tuple[bool, set[str]]:
+    """Return ``(enabled, excluded_instance_names)`` from a floorplan JSON file.
+
+    Native iFP bondpad placement is active only when ``io_placer.mode == "io_cell"``
+    AND ``io_placer.io_cell.bond_pad.enable is True``. Inactive exclusions are
+    ignored. When *strict* is True, unreadable/malformed floorplan files or invalid
+    ``bond_pad`` field types raise ``ValueError`` instead of silently disabling.
+    """
+    if floorplan_path is None or not floorplan_path.is_file():
+        return False, set()
+    try:
+        payload = json.loads(floorplan_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        if strict:
+            raise ValueError(f"Unreadable floorplan config {floorplan_path}: {exc}") from exc
+        return False, set()
+    if not isinstance(payload, dict):
+        if strict:
+            raise ValueError(f"Floorplan config must be a JSON object: {floorplan_path}")
+        return False, set()
+
+    io_placer = payload.get("io_placer")
+    if io_placer is None:
+        return False, set()
+    if not isinstance(io_placer, dict):
+        if strict:
+            raise ValueError(f"floorplan io_placer must be an object: {floorplan_path}")
+        return False, set()
+    if io_placer.get("mode") != "io_cell":
+        return False, set()
+
+    io_cell = io_placer.get("io_cell")
+    if io_cell is None:
+        return False, set()
+    if not isinstance(io_cell, dict):
+        if strict:
+            raise ValueError(f"floorplan io_placer.io_cell must be an object: {floorplan_path}")
+        return False, set()
+
+    if "bond_pad" not in io_cell or io_cell["bond_pad"] is None:
+        return False, set()
+    bond_pad = io_cell["bond_pad"]
+    if not isinstance(bond_pad, dict):
+        if strict:
+            raise ValueError(
+                f"floorplan io_placer.io_cell.bond_pad must be an object: {floorplan_path}"
+            )
+        return False, set()
+
+    raw_enable = bond_pad.get("enable", False)
+    if not isinstance(raw_enable, bool):
+        if strict:
+            raise ValueError(
+                f"floorplan io_placer.io_cell.bond_pad.enable must be a bool: {floorplan_path}"
+            )
+        return False, set()
+    if not raw_enable:
+        return False, set()
+
+    raw_exclude = bond_pad.get("exclude_instances", [])
+    if not isinstance(raw_exclude, list) or any(
+        not isinstance(item, str) or not item for item in raw_exclude
+    ):
+        if strict:
+            raise ValueError(
+                "floorplan io_placer.io_cell.bond_pad.exclude_instances must be a list of "
+                f"non-empty strings: {floorplan_path}"
+            )
+        raw_exclude = (
+            [item for item in raw_exclude if isinstance(item, str) and item]
+            if isinstance(raw_exclude, list)
+            else []
+        )
+    return True, set(raw_exclude)
+
+
+def workspace_floorplan_config_path(workspace: "Workspace") -> Path | None:
+    """Resolve the workspace's ``floorplan_ecc.json`` path if configured or present."""
+    if workspace.config and workspace.config.get(StepEnum.FLOORPLAN.value):
+        return Path(workspace.config[StepEnum.FLOORPLAN.value])
+    if workspace.directory:
+        candidate = Path(workspace.directory) / "config" / "floorplan_ecc.json"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def resolve_io_cell_definition_path(
+    workspace: "Workspace",
+    floorplan_path: Path | None = None,
+) -> Path | None:
+    """Resolve ``io_placer.io_cell.definition_file_path`` from the workspace floorplan config."""
+    fp_path = floorplan_path or workspace_floorplan_config_path(workspace)
+    if fp_path is None or not fp_path.is_file():
+        return None
+    try:
+        payload = json.loads(fp_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    io_cell = (payload.get("io_placer") or {}).get("io_cell") if isinstance(payload, dict) else None
+    raw_def = io_cell.get("definition_file_path") if isinstance(io_cell, dict) else None
+    if not isinstance(raw_def, str) or not raw_def:
+        return None
+    candidate = Path(raw_def)
+    if not candidate.is_absolute():
+        candidate = fp_path.parent / candidate
+    return candidate if candidate.is_file() else None
+
+
+def _override_str_list(overrides: object, *keys: str) -> list[str] | None:
+    cur = overrides
+    for key in keys:
+        if not isinstance(cur, Mapping) or key not in cur:
+            return None
+        cur = cur[key]
+    if isinstance(cur, list) and all(isinstance(item, str) for item in cur):
+        return list(cur)
+    return None
+
+
+def _append_unique_path(paths: list[str], target: Path) -> bool:
+    resolved = target.resolve()
+    if any(Path(item).resolve() == resolved for item in paths if item):
+        return False
+    paths.append(str(target))
+    return True
+
+
+def _remove_resolved_path(paths: list[str], resolved_target: str) -> list[str]:
+    return [item for item in paths if not item or str(Path(item).resolve()) != resolved_target]
+
+
+def sync_bondpad_libraries(workspace: "Workspace", *, write_sdc: bool = False) -> None:
+    """Derive DB and DreamPlace LEF lists cleanly for native bondpad placement.
+
+    Preserves explicit ``config_overrides`` LEF lists and explicit user-supplied
+    bondpad LEFs, appends ``pdk.bondpad_lef`` idempotently when native placement
+    is active, and removes only previously auto-injected bondpad LEFs when native
+    placement is turned off or switched away from ``io_cell`` mode.
+    """
+    fp_path = workspace_floorplan_config_path(workspace)
+    native_enabled, _ = read_native_bondpad_settings(fp_path, strict=False)
+    overrides = workspace.parameters.data.get("config_overrides", {})
+    db_override_lefs = _override_str_list(overrides, "db", "INPUT", "lef_paths")
+    dp_override_lefs = _override_str_list(overrides, "dreamplace", "lef_input")
+
+    prev_auto = recorded_auto_bondpad_lef(workspace.directory)
+    base_lefs = [str(path) for path in workspace.pdk.lefs]
+    if prev_auto:
+        base_lefs = _remove_resolved_path(base_lefs, prev_auto)
+        workspace.pdk.lefs = [Path(item) for item in base_lefs]
+
+    bondpad_lef = Path(workspace.pdk.bondpad_lef) if workspace.pdk.bondpad_lef else None
+    has_bondpad_lef = bondpad_lef is not None and bondpad_lef.is_file()
+
+    db_lefs = list(db_override_lefs) if db_override_lefs is not None else list(base_lefs)
+    auto_injected: str | None = None
+    if (
+        native_enabled
+        and has_bondpad_lef
+        and bondpad_lef is not None
+        and _append_unique_path(db_lefs, bondpad_lef)
+        and db_override_lefs is None
+    ):
+        auto_injected = str(bondpad_lef.resolve())
+
+    db_path = workspace.config.get("db")
+    if db_path:
+        db_cfg = json_read(db_path)
+        if not isinstance(db_cfg, dict) or "INPUT" not in db_cfg:
+            raise OSError(f"DB config missing or corrupt: {db_path}")
+        db_cfg["INPUT"]["lef_paths"] = db_lefs
+        if write_sdc:
+            db_cfg["INPUT"]["sdc_path"] = str(workspace.pdk.sdc or "")
+        if not json_write(db_path, db_cfg):
+            raise OSError(f"Failed to write DB config: {db_path}")
+
+    dp_path = workspace.config.get("dreamplace")
+    if dp_path and Path(dp_path).is_file():
+        dp_cfg = json_read(dp_path)
+        if isinstance(dp_cfg, dict):
+            dp_lefs = (
+                list(dp_override_lefs)
+                if dp_override_lefs is not None
+                else [str(path) for path in [workspace.pdk.tech, *base_lefs] if path]
+            )
+            if native_enabled and has_bondpad_lef and bondpad_lef is not None:
+                _append_unique_path(dp_lefs, bondpad_lef)
+            dp_cfg["lef_input"] = dp_lefs
+            if not json_write(dp_path, dp_cfg):
+                raise OSError(f"Failed to write DreamPlace config: {dp_path}")
+
+    set_recorded_auto_bondpad_lef(workspace.directory, auto_injected)

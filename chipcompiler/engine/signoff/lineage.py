@@ -7,10 +7,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.data import SkippableStepEnum, StateEnum, StepEnum, Workspace
+from chipcompiler.data import (
+    POST_HARDEN_GDS_STEPS,
+    POST_HARDEN_STEPS,
+    SkippableStepEnum,
+    StateEnum,
+    StepEnum,
+)
 from chipcompiler.data.checklist import CHECKLIST_FILENAME
 from chipcompiler.data.flow.document import load_flow_document
-from chipcompiler.data.step import StepDirectories, is_step_directory_name
+from chipcompiler.data.step import STEP_TOOLS, StepDirectories, is_step_directory_name
 from chipcompiler.engine.workspace.provenance import (
     _accepted_attempt_id,
     bounded_origin,
@@ -19,7 +25,6 @@ from chipcompiler.engine.workspace.provenance import (
     verify_inherited_layout_integrity,
 )
 from chipcompiler.project.manifest import load_manifest
-from chipcompiler.tools.ecc.builder import QOR_SUMMARY_FILENAME
 from chipcompiler.utility import file_digest, json_read
 from chipcompiler.utility.filelist import resolve_initial_rtl
 from chipcompiler.utility.path import path_is_within
@@ -81,6 +86,15 @@ class ResolvedLineageStep:
     step_dir: Path
     state: str
     inherited: bool = True
+
+    def checker_record(self) -> dict[str, str]:
+        """A retained copy may have no row in the local bounded ledger."""
+        return {
+            "name": self.step_name,
+            "state": self.state,
+            "tool": STEP_TOOLS[self.step_name],
+            "directory": self.step_dir.name,
+        }
 
 
 @dataclass(frozen=True)
@@ -578,15 +592,24 @@ def _retained_step_dir(workspace_dir: Path, record: Mapping[str, Any]) -> Path |
 
 
 def _resolvable_state(name: str, state: str) -> bool:
-    # Unfinished LEC is a blocking declaration, not an absent proof obligation.
-    return state == StateEnum.Success.value or (name == _LEC and state != StateEnum.Skipped.value)
+    # An unfinished proof or GDS producer is a declaration, not an absent step.
+    return state == StateEnum.Success.value or (
+        name in (_LEC, *POST_HARDEN_GDS_STEPS) and state != StateEnum.Skipped.value
+    )
 
 
 def _signoff_sources(
     workspace_dir: Path, step_set: set[str], inherited: Mapping[str, Any]
 ) -> Iterator[tuple[str, str, Path | None]]:
     """Yield missing ledger steps, their declared producer and any retained local copy."""
-    for name in _RESOLVABLE_SIGNOFF_STEPS:
+    # A child restarting before Harden must not inherit a parent's later finishing run.
+    finishing = [
+        name
+        for name in POST_HARDEN_GDS_STEPS
+        if name in inherited
+        or step_set.intersection(POST_HARDEN_STEPS[POST_HARDEN_STEPS.index(name) + 1 :])
+    ]
+    for name in (*_RESOLVABLE_SIGNOFF_STEPS, *finishing):
         if name in step_set:
             continue
         entry = inherited.get(name)
@@ -1046,7 +1069,7 @@ def _scope_summary(lineage: SignoffLineageContext) -> str:
     return "Signoff package scope: full_rtl2gds."
 
 
-def _tag_inherited_item(item: Mapping[str, Any], workspace_id: str) -> dict[str, Any]:
+def tag_inherited_item(item: Mapping[str, Any], workspace_id: str) -> dict[str, Any]:
     copied = dict(item)
     source = copied.get("source")
     tagged_source = dict(source) if isinstance(source, Mapping) else {}
@@ -1059,27 +1082,19 @@ def _tag_inherited_item(item: Mapping[str, Any], workspace_id: str) -> dict[str,
 def lineage_checklist_items(
     workspace: Any,
     lineage: SignoffLineageContext,
-    *,
-    qor_step_gate_ids: Mapping[str, tuple[str, ...]],
-) -> tuple[list[dict[str, Any]], set[str]]:
+) -> list[dict[str, Any]]:
     """Build checklist items from verified lineage steps, scope, and integrity checks."""
     from chipcompiler.engine.signoff.lec_evidence import evaluate_post_route_lec
-    from chipcompiler.tools.ecc.signoff_checklist import (
-        _item,
-        _lec_result_items,
-        _quality_gate_items_from_summary,
-    )
+    from chipcompiler.tools.ecc.signoff_checklist import _item, _lec_result_items
 
     items: list[dict[str, Any]] = []
-    resolved_names: set[str] = set()
     if lineage.lec_ownership_unresolved:
         items.extend(_lec_result_items(_LEC, "unavailable", None))
     for step_name, resolved in sorted(lineage.resolved_steps.items()):
-        resolved_names.add(step_name)
         if step_name == _LEC:
             lec = evaluate_post_route_lec(workspace.directory, workspace=workspace, lineage=lineage)
             lec_items = _lec_result_items(step_name, lec.status, lec.source)
-            items.extend(_tag_inherited_item(entry, resolved.workspace_id) for entry in lec_items)
+            items.extend(tag_inherited_item(entry, resolved.workspace_id) for entry in lec_items)
         else:
             step_checklist = json_read(resolved.step_dir / CHECKLIST_FILENAME)
             if (
@@ -1089,19 +1104,7 @@ def lineage_checklist_items(
             ):
                 for entry in step_checklist["checklist"]:
                     if isinstance(entry, Mapping):
-                        items.append(_tag_inherited_item(deepcopy(entry), resolved.workspace_id))
-            elif step_name in qor_step_gate_ids:
-                ancestor_proxy = Workspace(directory=resolved.workspace_dir)
-                backfilled = _quality_gate_items_from_summary(
-                    ancestor_proxy,
-                    step_name,
-                    resolved.step_dir,
-                    resolved.step_dir / "analysis" / QOR_SUMMARY_FILENAME,
-                    gate_ids=qor_step_gate_ids[step_name],
-                )
-                items.extend(
-                    _tag_inherited_item(entry, resolved.workspace_id) for entry in backfilled
-                )
+                        items.append(tag_inherited_item(deepcopy(entry), resolved.workspace_id))
 
         if step_name in _REQUIRED_PHYSICAL_SIGNOFF_STEPS or step_name == _LEC:
             items.append(
@@ -1165,4 +1168,4 @@ def lineage_checklist_items(
             )
         )
 
-    return items, resolved_names
+    return items

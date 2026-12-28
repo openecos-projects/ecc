@@ -10,6 +10,7 @@ from chipcompiler.tools.klayout_tool.gds_labels import (
 from chipcompiler.tools.klayout_tool.lvsdb import LvsdbReport, parse_lvsdb
 from chipcompiler.tools.klayout_tool.spice_netlist import (
     generate_spice_netlist,
+    load_bondpad_masters,
     load_global_connect,
 )
 from chipcompiler.tools.klayout_tool.step_io import (
@@ -133,6 +134,7 @@ def run_gds_lvs(workspace: Workspace, step: EccStep) -> bool:
         output_spice=schematic_spice,
         top_cell=cell,
         global_connect=load_global_connect(workspace),
+        extra_physical_masters=load_bondpad_masters(workspace),
     )
     if netlist_res.emitted_instances == 0:
         raise ValueError(f"{STEP}: schematic netlist has no active instances: {input_def}")

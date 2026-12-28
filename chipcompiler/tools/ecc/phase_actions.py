@@ -7,7 +7,11 @@ from math import ceil
 from pathlib import Path
 
 from chipcompiler.data import WorkspaceStep
-from chipcompiler.tools.ecc.feature_evidence import count
+from chipcompiler.tools.ecc.feature_evidence import (
+    buffer_commit_count,
+    count,
+    is_clean_skipped_buffer_commit,
+)
 from chipcompiler.utility import json_read
 
 ACTION_STEPS = {"preplace", "diff_opt", "diff_sizing", "legalization", "timing_optimization"}
@@ -152,13 +156,30 @@ def phase_actions(step: WorkspaceStep, workspace: Path) -> dict:
                 ):
                     result.update(terminal_legal=True, summary=summary_rel)
                     if commit.get("status") == "accepted":
-                        requested = count(commit.get("requested_action_count"))
-                        accepted = count(commit.get("accepted_action_count"))
-                        if requested is not None and accepted is not None and accepted <= requested:
+                        requested = buffer_commit_count(
+                            commit, "requested_action_count", "action_count"
+                        )
+                        accepted = buffer_commit_count(
+                            commit, "accepted_action_count", "accepted_count"
+                        )
+                        rejected = buffer_commit_count(
+                            commit, "rejected_action_count", "rejected_count", default=0
+                        )
+                        failed = buffer_commit_count(
+                            commit, "failed_action_count", "failed_count", default=0
+                        )
+                        if (
+                            commit.get("ok") is not False
+                            and requested is not None
+                            and accepted is not None
+                            and accepted <= requested
+                            and rejected == 0
+                            and failed == 0
+                        ):
                             result.update(
                                 buffer_actions_requested=requested, buffer_actions_accepted=accepted
                             )
-                    elif commit.get("status") == "skipped":
+                    elif is_clean_skipped_buffer_commit(commit):
                         result["buffer_commit_skipped"] = True
                 return result
             if (

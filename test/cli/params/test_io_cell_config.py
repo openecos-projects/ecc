@@ -20,6 +20,9 @@ def test_io_cell_parameter_batch_round_trip(ready_project):
         f"{prefix}.io_cell.definition_file_path": str(definition),
         f"{prefix}.io_cell.power.target_group_spacing": "750",
         f"{prefix}.io_cell.auto_resize.enable": "false",
+        f"{prefix}.io_cell.bond_pad.enable": "true",
+        f"{prefix}.io_cell.bond_pad.spread_for_single_row": "false",
+        f"{prefix}.io_cell.bond_pad.exclude_instances": json.dumps(["u_vss_dummy_0"]),
         "floorplan.pdn_generator.core_power_net": "VDD_CORE",
         "floorplan.pdn_generator.core_ground_net": "VSS_CORE",
         "floorplan.pdn_generator.source_mode": "io_pads",
@@ -39,6 +42,11 @@ def test_io_cell_parameter_batch_round_trip(ready_project):
             "definition_file_path": str(definition),
             "power": {"target_group_spacing": 750.0},
             "auto_resize": {"enable": False},
+            "bond_pad": {
+                "enable": True,
+                "spread_for_single_row": False,
+                "exclude_instances": ["u_vss_dummy_0"],
+            },
         },
     }
     assert config["params"]["floorplan"]["pdn_generator"] == {
@@ -64,6 +72,11 @@ def test_io_cell_parameter_batch_round_trip(ready_project):
             "definition_file_path": str(definition),
             "power": {"target_group_spacing": 750.0},
             "auto_resize": {"enable": False},
+            "bond_pad": {
+                "enable": True,
+                "spread_for_single_row": False,
+                "exclude_instances": ["u_vss_dummy_0"],
+            },
         }
     }
 

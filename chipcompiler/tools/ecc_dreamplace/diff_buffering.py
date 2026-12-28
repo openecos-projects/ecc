@@ -7,6 +7,10 @@ from pathlib import Path
 from typing import Any
 
 from chipcompiler.data import Workspace, WorkspaceStep
+from chipcompiler.tools.ecc.feature_evidence import (
+    buffer_commit_count,
+    is_clean_skipped_buffer_commit,
+)
 from chipcompiler.utility import json_write
 from chipcompiler.utility.path import require_path
 
@@ -82,15 +86,20 @@ def prepare_drive_table(workspace: Workspace, step: WorkspaceStep, params: dict)
     # each master's drive_type_id, so it follows the PDK's buffer list rather
     # than however the strength mapping happens to be ordered.
     strengths = workspace.pdk.buffer_drive_strengths
+    buffers = list(workspace.pdk.buffers or [])
+    if not buffers:
+        raise ValueError(f"PDK {workspace.pdk.name!r} declares no buffer masters for drive table")
+    missing_strengths = [master for master in buffers if master not in strengths]
+    if missing_strengths:
+        raise ValueError(
+            f"PDK {workspace.pdk.name!r} is missing buffer_drive_strengths for: "
+            f"{', '.join(missing_strengths)}"
+        )
     table = build_drive_strength_table(
         workspace.pdk.name,
-        workspace.pdk.buffers,
+        buffers,
         Path(workspace.directory) / "home/engineering-snapshot.json",
-        drive_strengths=[
-            {"master": master, "strength": strengths[master]}
-            for master in workspace.pdk.buffers
-            if master in strengths
-        ],
+        drive_strengths=[{"master": master, "strength": strengths[master]} for master in buffers],
     )
     directory.mkdir(parents=True, exist_ok=True)
     json_write(table_path, table)
@@ -114,7 +123,28 @@ def finalize_diff_buffering(
     if lane["status"] != "completed":
         raise RuntimeError(f"{flow_kind} did not complete its standalone candidate lane")
     commit = lane["commit"]
-    if commit["status"] not in {"accepted", "skipped"}:
+    if not isinstance(commit, dict):
+        raise RuntimeError(f"{flow_kind} native commit summary is missing: {commit!r}")
+    commit_status = str(commit.get("status") or "")
+    if commit_status == "accepted":
+        requested = buffer_commit_count(commit, "requested_action_count", "action_count")
+        accepted = buffer_commit_count(commit, "accepted_action_count", "accepted_count")
+        rejected = buffer_commit_count(commit, "rejected_action_count", "rejected_count", default=0)
+        failed = buffer_commit_count(commit, "failed_action_count", "failed_count", default=0)
+        if (
+            commit.get("ok") is False
+            or requested is None
+            or accepted is None
+            or requested <= 0
+            or accepted != requested
+            or rejected != 0
+            or failed != 0
+        ):
+            raise RuntimeError(f"{flow_kind} native commit was incomplete: {commit}")
+    elif commit_status == "skipped":
+        if not is_clean_skipped_buffer_commit(commit):
+            raise RuntimeError(f"{flow_kind} skipped commit carried unexpected state: {commit}")
+    else:
         raise RuntimeError(f"{flow_kind} native commit failed: {commit}")
     refresh = engine._physical_mutation_backend().refresh(
         refresh_mode="full_rebuild", rebuild_mode="full_rebuild"

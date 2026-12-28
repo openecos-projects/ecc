@@ -168,6 +168,10 @@ def _prefixed_evidence(
 
 
 def _gate_summary(gate: dict) -> str:
+    if not gate:
+        return "Current QoR gate is unavailable; rerun analysis for this step."
+    if gate.get("reason") and gate.get("state") != "pass":
+        return gate["reason"]
     facts = []
     for metric in gate.get("metrics", []):
         if not isinstance(metric, dict):
@@ -179,7 +183,7 @@ def _gate_summary(gate: dict) -> str:
             f"{metric_id}={metric.get('actual')} "
             f"(required {metric.get('operator')} {metric.get('expected')})"
         )
-    return "; ".join(facts) or "QoR gate has no current metric evidence."
+    return "; ".join(facts) or gate.get("reason") or "QoR gate has no current metric evidence."
 
 
 def _expected_quality_gate_ids(
@@ -201,37 +205,22 @@ def _quality_gate_items_from_summary(
     step_directory: Path,
     summary_path: Path,
     gate_ids=None,
+    *,
+    gates: dict[str, dict] | None = None,
 ) -> list[dict]:
     expected_gate_ids = _expected_quality_gate_ids(workspace, step_name, gate_ids)
     if not expected_gate_ids:
         return []
     step_directory_text = _path_text(workspace, step_directory)
-    summary = json_read(summary_path)
-    gates = {
-        gate.get("id"): gate for gate in summary_gates(summary) if isinstance(gate.get("id"), str)
-    }
+    if gates is None:
+        gates = {
+            g["id"]: g
+            for g in summary_gates(json_read(summary_path))
+            if isinstance(g.get("id"), str)
+        }
     result = []
     for gate_id in expected_gate_ids:
-        gate = gates.get(gate_id)
-        if gate is None:
-            result.append(
-                _item(
-                    item_id=f"quality.{gate_id.removeprefix('qor.')}",
-                    step=step_name,
-                    category="quality_gate",
-                    owner="qor",
-                    policy=step_gate_policy(gate_id, "unavailable"),
-                    state="unavailable",
-                    title=gate_id,
-                    summary="Current QoR gate is unavailable; rerun analysis for this step.",
-                    source={
-                        "kind": "qor_gate",
-                        "path": _path_text(workspace, summary_path),
-                        "gate_id": gate_id,
-                    },
-                )
-            )
-            continue
+        gate = gates.get(gate_id, {})
         state = gate.get("state")
         state = state if state in {"pass", "failed", "unavailable"} else "unavailable"
         result.append(
@@ -246,7 +235,7 @@ def _quality_gate_items_from_summary(
                 summary=_gate_summary(gate),
                 source={
                     "kind": "qor_gate",
-                    "path": _path_text(workspace, summary_path),
+                    "path": _path_text(workspace, gate.get("source", summary_path)),
                     "gate_id": gate_id,
                 },
                 evidence=_prefixed_evidence(
@@ -565,6 +554,12 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
             ("lef", "Harden LEF", output.lef),
             ("lib", "Harden LIB", output.lib),
         )
+        models = Path(output.dir or _step_directory(step) / "output") / "timing_models"
+        if models.is_dir():
+            artifacts = (
+                *artifacts,
+                ("timing_models", "Harden timing models", models / "manifest.json"),
+            )
         items = _artifact_items(workspace, step, artifacts)
         if gds and Path(gds).is_file():
             merge_item = harden_gds_merge_item(Path(gds), _path_text(workspace, gds))
@@ -1085,6 +1080,12 @@ def rebuild_home_checklist(
     from chipcompiler.engine.signoff.lineage import (
         lineage_checklist_items,
         resolve_signoff_lineage,
+        resolve_step_dir,
+        tag_inherited_item,
+    )
+    from chipcompiler.engine.signoff.readiness import (
+        evaluate_workspace_freshness,
+        reconcile_checker_qor,
     )
 
     workspace_dir = Path(workspace.directory)
@@ -1119,36 +1120,67 @@ def rebuild_home_checklist(
         items.extend(
             _lec_result_items(SkippableStepEnum.POST_ROUTE_LEC.value, lec.status, lec.source)
         )
-    lineage_items, lineage_resolved_steps = lineage_checklist_items(
-        workspace,
-        lineage,
-        qor_step_gate_ids=QOR_STEP_GATE_IDS,
-    )
-    for step_name, gate_ids in QOR_STEP_GATE_IDS.items():
-        if step_name in POST_HARDEN_STEPS:
-            continue
-        step_directory = directories.path(step_name)
-        if step_directory.name in loaded_step_checklists or step_name in lineage_resolved_steps:
-            continue
-        items.extend(
-            _quality_gate_items_from_summary(
-                workspace,
-                step_name,
-                step_directory,
-                step_directory / "analysis" / "qor_summary.json",
-                gate_ids=gate_ids,
-            )
-        )
     emir = StepEnum.EMIR.value
     if (
         emir in directories.by_step
         and directories.name(emir) not in loaded_step_checklists
-        and emir not in lineage_resolved_steps
+        and emir not in lineage.resolved_steps
     ):
         items.extend(emir_checklist_items(workspace, directories.path(emir)))
     items.extend(_flow_items(workspace, require_lec=lec.required))
     items.extend(_workspace_items(workspace))
-    items.extend(lineage_items)
+    items.extend(lineage_checklist_items(workspace, lineage))
+    steps = workspace.flow.steps()
+    freshness = evaluate_workspace_freshness(workspace_dir, steps, lineage=lineage)
+    if freshness.stale_steps:
+        items.append(
+            _item(
+                item_id="freshness.upstream_stale",
+                step="workspace",
+                category="flow",
+                owner="checklist",
+                policy="block",
+                state="failed",
+                title="Stale upstream inputs",
+                summary=f"Stale: {', '.join(freshness.stale_steps)}. {freshness.rerun_cmd}",
+                source={
+                    "kind": "flow",
+                    "path": "home/flow.json",
+                    "step": freshness.earliest_step,
+                    "rerun_cmd": freshness.rerun_cmd,
+                },
+            )
+        )
+
+    # Replace cached quality gates only after both local and inherited snapshots are loaded.
+    live = {"drc", "lvs", "rcx", "sta"}
+    items = [i for i in items if i.get("category") != "quality_gate" or i.get("step") not in live]
+    rows = {row["name"]: row for row in steps}
+    local_steps = set(rows)
+    for name in QOR_STEP_GATE_IDS:
+        directory, owner, _ = resolve_step_dir(
+            workspace_dir, directories, lineage, name, local_steps=local_steps
+        )
+        if name in POST_HARDEN_STEPS or (
+            name not in live and directory.name in loaded_step_checklists
+        ):
+            continue
+        resolved = lineage.resolved_steps.get(name)
+        producer = Workspace(directory=resolved.workspace_dir) if resolved else workspace
+        gates = None
+        if name in {"drc", "lvs", "sta"}:
+            row = resolved.checker_record() if resolved else rows.get(name)
+            gates = reconcile_checker_qor(producer.directory, row) if row else {}
+        refreshed = _quality_gate_items_from_summary(
+            producer,
+            name,
+            directory,
+            directory / "analysis/qor_summary.json",
+            gates=gates,
+        )
+        if owner:
+            refreshed = [tag_inherited_item(i, owner) for i in refreshed]
+        items.extend(refreshed)
     items.extend(_package_items(resource_issues))
     items = reconcile_harden_gds_merge_items(workspace_dir, items)
 

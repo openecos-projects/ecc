@@ -144,5 +144,75 @@
       "master": "PFILL0001",
       "width_micron": 0.001
     }
-  ]
+  ],
+  "bond_pads": {
+    "min_spacing_micron": 5.0,
+    "rdl_spacing_micron": 5.0,
+    "outer_overhang_micron": 0.4,
+    "masters": {
+      "PAD_P50_DUP_LINE_B": {
+        "footprints_um": [
+          [-7.5, -0.4, 37.5, 67.6]
+        ]
+      },
+      "PAD_P50_OSC_DUP_LINE": {
+        "footprints_um": [
+          [-17.5, -0.4, 27.5, 67.6],
+          [32.5, -0.4, 77.5, 67.6]
+        ]
+      },
+      "PAD_P55_DUP_LINE_STAG_B": {
+        "footprints_um": [
+          [-10.0, -0.4, 40.0, 67.6]
+        ]
+      },
+      "PAD_P55_DUP_STAG_T": {
+        "footprints_um": [
+          [-10.0, 73.415, 40.0, 141.415]
+        ]
+      },
+      "PAD_P55_OSC_DUP_LINE": {
+        "footprints_um": [
+          [-22.5, -0.4, 27.5, 67.6],
+          [32.5, -0.4, 82.5, 67.6]
+        ]
+      }
+    },
+    "schemes": {
+      "single_row": {
+        "standard": [
+          "PAD_P50_DUP_LINE_B"
+        ],
+        "osc": [
+          "PAD_P50_OSC_DUP_LINE"
+        ]
+      },
+      "staggered": {
+        "standard": [
+          "PAD_P55_DUP_LINE_STAG_B",
+          "PAD_P55_DUP_STAG_T"
+        ],
+        "osc": [
+          "PAD_P55_OSC_DUP_LINE"
+        ]
+      }
+    },
+    "hosts": {
+      "PDBSDU": "standard",
+      "PDISDU": "standard",
+      "PANA2": "standard",
+      "PANA2C": "standard",
+      "PANA2I": "standard",
+      "PVDD1": "standard",
+      "PVSS1": "standard",
+      "PVDD2": "standard",
+      "PVSS2": "standard",
+      "PVSS3": "standard",
+      "PVDDANA1": "standard",
+      "PVDDANA1I": "standard",
+      "PVSSANA1I": "standard",
+      "POSCX": "osc",
+      "POSCXFR": "osc"
+    }
+  }
 }

@@ -214,6 +214,38 @@ SCHEMAS = (
         description="Allow iFP to enlarge the die when the IO cell ring does not fit.",
     ),
     config_param(
+        "floorplan.io_placer.io_cell.bond_pad.enable",
+        "floorplan",
+        ("io_placer", "io_cell", "bond_pad", "enable"),
+        default=False,
+        applies="pre_floorplan",
+        description=(
+            "Place wirebond pad overlays on bondable IO cells during pre_floorplan "
+            "using the bond_pads section of io_cell_definition.json."
+        ),
+    ),
+    config_param(
+        "floorplan.io_placer.io_cell.bond_pad.spread_for_single_row",
+        "floorplan",
+        ("io_placer", "io_cell", "bond_pad", "spread_for_single_row"),
+        default=True,
+        applies="pre_floorplan",
+        description=(
+            "In auto io_cell mode, insert fillers between bondable IO cells when the die "
+            "perimeter allows single-row bondpads before falling back to staggered bondpads."
+        ),
+    ),
+    config_param(
+        "floorplan.io_placer.io_cell.bond_pad.exclude_instances",
+        "floorplan",
+        ("io_placer", "io_cell", "bond_pad", "exclude_instances"),
+        [],
+        applies="pre_floorplan",
+        description=(
+            "IO cell instance names to leave unbonded when native bondpad placement is enabled."
+        ),
+    ),
+    config_param(
         "floorplan.io_placer.io_layer_list",
         "floorplan",
         ("io_placer", "io_layer_list"),

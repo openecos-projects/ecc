@@ -26,7 +26,13 @@ signoff_app = create_app(help="Inspect and export signoff packages")
 
 
 def _finish(subcommand: str, command_input, handler) -> None:
-    execute_command("signoff", command_input, handler, render_key=f"signoff:{subcommand}")
+    execute_command(
+        "signoff",
+        command_input,
+        handler,
+        render_key=f"signoff:{subcommand}",
+        read_only=subcommand in {"inspect", "check"},
+    )
 
 
 @signoff_app.command("inspect", help="Review signoff package readiness")
@@ -83,10 +89,7 @@ def check_cmd(
         profile=profile,
         resolve_lineage=resolve_lineage,
     )
-    from chipcompiler.project.import_journal import read_without_recovery
-
-    with read_without_recovery():
-        _finish("check", command_input, signoff_check.check)
+    _finish("check", command_input, signoff_check.check)
 
 
 @signoff_app.command("export", help="Export the signoff package as a tar.gz archive")

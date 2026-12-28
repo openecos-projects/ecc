@@ -493,10 +493,12 @@ class TestRunPreflight:
     def test_workspace_run_preflights_selected_steps(
         self, tmp_path, monkeypatch, create_cli_project, minimal_ics55_pdk_factory
     ):
+        import json
         from types import SimpleNamespace
 
         from chipcompiler.data.workspace.layout import OutputPaths, StepInput
         from chipcompiler.engine import StepRunResult
+        from test.flow_fixture import current_flow_document
 
         seen = {}
 
@@ -515,10 +517,13 @@ class TestRunPreflight:
             sdc=None,
             validate=lambda: None,
         )
+        flow_data = current_flow_document(
+            [{"name": "placement", "tool": "ecc", "state": "Unstart"}]
+        )
         monkeypatch.setattr(
             "chipcompiler.data.load_workspace",
             lambda _path: SimpleNamespace(
-                name="workspace", pdk=pdk, flow=SimpleNamespace(data={"steps": []})
+                name="workspace", pdk=pdk, flow=SimpleNamespace(data=flow_data)
             ),
         )
 
@@ -572,7 +577,7 @@ class TestRunPreflight:
         (workspace / "home").mkdir(parents=True)
         (workspace / "config").mkdir(parents=True)
         (workspace / "config" / "db_ecc.json").write_text("{}")
-        (workspace / "home" / "flow.json").write_text('{"steps": []}')
+        (workspace / "home" / "flow.json").write_text(json.dumps(flow_data))
         rc = cli_main.run(["run", "--project", project_dir, "--workspace", "ws", "--resume"])
 
         assert rc == 0

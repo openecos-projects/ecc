@@ -474,6 +474,7 @@ def _execute_existing_run(
             )
 
         from chipcompiler.cli.project.config import resolve_max_parallel_steps
+        from chipcompiler.cli.project.run_workspace import stale_resume_error
         from chipcompiler.cli.rendering.progress import (
             preserve_cli_stdio,
             run_with_step_progress,
@@ -504,6 +505,11 @@ def _execute_existing_run(
             else:
                 process_context = nullcontext()
             with process_context as outcome:
+                stale = stale_resume_error(
+                    command_input, run_dir, run_name, result, warnings, outcome
+                )
+                if stale is not None:
+                    return stale
                 engine_flow = EngineFlow(workspace=workspace)
                 engine_flow.max_parallel_steps = resolve_max_parallel_steps(cfg)
                 flow_ok = True
