@@ -6,6 +6,12 @@ from the multi-corner records and the derived fmax / critical-path rules
 depend on that rollup.
 """
 
+from chipcompiler.analysis.qor.calibration import (
+    OVER_PROVISION_FRACTION,
+)
+from chipcompiler.analysis.qor.calibration import (
+    suggested_frequency_mhz as _suggest_frequency_mhz,
+)
 from chipcompiler.data import StepEnum
 from chipcompiler.engine.signoff.report_data import (
     PARAMETERS_STAGE,
@@ -314,6 +320,17 @@ def _extract_timing(q, inputs, corners) -> TimingMetrics:
         elif target_clock_period_ns is not None:
             fmax_mhz = round(1000 / target_clock_period_ns, 2)
 
+    # Retarget suggestion: the same over-provision guard band as the
+    # sta_suggested_frequency_mhz metric (calibration.suggested_frequency_mhz).
+    # Inside the band there is nothing to suggest, so both fields stay None.
+    suggestion_mhz = (
+        _suggest_frequency_mhz(target_clock_period_ns, setup_wns_ns, OVER_PROVISION_FRACTION)
+        if target_clock_period_ns is not None and setup_wns_ns is not None
+        else None
+    )
+    suggested_frequency_mhz = round(suggestion_mhz, 2) if suggestion_mhz else None
+    suggested_period_ns = round(1000 / suggestion_mhz, 3) if suggestion_mhz else None
+
     slew_violations = q(
         "Timing",
         "Max Slew Violations",
@@ -391,6 +408,8 @@ def _extract_timing(q, inputs, corners) -> TimingMetrics:
         target_clock_period_ns=target_clock_period_ns,
         target_frequency_mhz=target_frequency_mhz,
         fmax_mhz=fmax_mhz,
+        suggested_frequency_mhz=suggested_frequency_mhz,
+        suggested_period_ns=suggested_period_ns,
         slew_violations=slew_violations,
         cap_violations=cap_violations,
         fanout_violations=fanout_violations,

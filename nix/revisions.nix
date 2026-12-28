@@ -28,7 +28,6 @@ let
       "version"
       "git_commit"
       "archive"
-      "root_marker"
       "sha256"
     ];
     pdk = [
@@ -103,9 +102,7 @@ let
     else if badCommits != [ ] then
       throw "revision.toml has invalid Git commits in: ${lib.concatStringsSep ", " badCommits}"
     else if !(builtins.isInt manifest.sizer.run_id) || manifest.sizer.run_id <= 0 then
-      throw "revision.toml has an invalid sizer.run_id"
-    else if manifest.kepler-formal.release == "" then
-      throw "revision.toml requires a pinned kepler-formal release"
+      throw "revision.toml has invalid run ID for sizer"
     else
       manifest;
 

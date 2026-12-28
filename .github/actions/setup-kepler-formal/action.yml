@@ -1,73 +1,89 @@
-name: Setup kepler-formal
-description: Verify and install the pinned kepler-formal release for LEC.
+name: Setup Kepler Formal
+description: Install the pinned Linux release and expose its launcher to ECC.
 
 inputs:
   repo:
-    description: GitHub repository publishing kepler-formal.
+    description: GitHub repository publishing Kepler Formal.
     required: true
   release:
     description: Exact release tag.
     required: true
-  archive:
-    description: Linux release asset name.
-    required: true
-  sha256:
-    description: Expected archive SHA-256.
-    required: true
   version:
-    description: Expected tool version.
+    description: Expected version reported by the launcher.
     required: true
   git-commit:
-    description: Expected source commit reported by the executable.
+    description: Expected source commit for the tag and binary.
     required: true
-  root-marker:
-    description: Launcher path relative to the release root.
+  archive:
+    description: Release asset file name.
     required: true
+  sha256:
+    description: SHA-256 of the original release archive.
+    required: true
+  libpython:
+    description: Compatible libpython3.10.so.1.0 for hosts older than glibc 2.35.
+    required: false
+    default: ""
   github-token:
-    description: Token for downloading the release.
+    description: Token for GitHub release access.
     required: true
 
 runs:
   using: composite
   steps:
-    - name: Restore kepler-formal archive
+    - name: Restore Kepler Formal archive
       id: cache
       uses: actions/cache@v4
       with:
-        path: ${{ runner.temp }}/${{ inputs.archive }}
-        key: kepler-formal-archive-${{ inputs.sha256 }}
+        path: ${{ runner.temp }}/kepler-download/${{ inputs.archive }}
+        key: kepler-formal-release-${{ inputs.sha256 }}
 
-    - name: Download kepler-formal release
-      if: steps.cache.outputs.cache-hit != 'true'
+    - name: Check release tag and download missing archive
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
         REPO: ${{ inputs.repo }}
         RELEASE: ${{ inputs.release }}
         ARCHIVE: ${{ inputs.archive }}
-      run: gh release download "$RELEASE" --repo "$REPO" --pattern "$ARCHIVE" --dir "$RUNNER_TEMP"
+        GIT_COMMIT: ${{ inputs.git-commit }}
+        CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        actual="$(gh api "repos/$REPO/commits/$RELEASE" --jq '.sha')"
+        if [[ "$actual" != "$GIT_COMMIT" ]]; then
+          echo "::error::$RELEASE resolves to $actual, expected $GIT_COMMIT"
+          exit 1
+        fi
+        if [[ "$CACHE_HIT" != true ]]; then
+          gh release download "$RELEASE" --repo "$REPO" --pattern "$ARCHIVE" \
+            --dir "$RUNNER_TEMP/kepler-download"
+        fi
 
-    - name: Verify and install kepler-formal
-      id: verify
+    - name: Verify and install Kepler Formal
       shell: bash
       env:
         ARCHIVE: ${{ inputs.archive }}
         SHA256: ${{ inputs.sha256 }}
         VERSION: ${{ inputs.version }}
+        LIBPYTHON: ${{ inputs.libpython }}
         GIT_COMMIT: ${{ inputs.git-commit }}
-        LAUNCHER: ${{ inputs.root-marker }}
       run: |
         set -euo pipefail
-        archive_path="$RUNNER_TEMP/$ARCHIVE"
-        printf '%s  %s\n' "$SHA256" "$archive_path" | sha256sum -c -
-        root="$RUNNER_TEMP/kepler-formal"
-        mkdir -p "$root"
-        tar -xzf "$archive_path" --strip-components=1 -C "$root"
+        archive="$RUNNER_TEMP/kepler-download/$ARCHIVE"
+        printf '%s  %s\n' "$SHA256" "$archive" | sha256sum -c -
+        root="$(mktemp -d "$RUNNER_TEMP/kepler-formal.XXXXXXXX")"
+        tar -xzf "$archive" --strip-components=1 -C "$root"
+        if [[ -n "$LIBPYTHON" ]]; then
+          test -f "$root/lib/libpython3.10.so.1.0"
+          install -m 755 "$LIBPYTHON" "$root/lib/libpython3.10.so.1.0"
+        fi
 
-        # The release launcher sets the library path for naja and Python.
-        info="$("$root/$LAUNCHER" --version)"
-        echo "$info"
-        grep -Fxq "kepler-formal version: $VERSION" <<< "$info"
-        grep -Fxq "kepler-formal git hash: $GIT_COMMIT" <<< "$info"
+        # The top-level launcher sets the library path for the bundled Naja runtime.
+        info="$("$root/kepler-formal" --version 2>&1)" || {
+          echo "$info" >&2
+          exit 1
+        }
+        grep -Fx "kepler-formal version: $VERSION" <<<"$info"
+        grep -Fx "kepler-formal git hash: $GIT_COMMIT" <<<"$info"
         echo "$root" >> "$GITHUB_PATH"
         echo "CHIPCOMPILER_KEPLER_FORMAL_ROOT=$root" >> "$GITHUB_ENV"

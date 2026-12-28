@@ -41,28 +41,12 @@ from chipcompiler.engine.signoff import (
     SignoffPackageOptions,
     SignoffPackageResult,
 )
+from chipcompiler.tools.geometry import SNAPSHOT_STEPS, is_geometry_artifact_ready
 from chipcompiler.utility import file_digest
 
 logger = logging.getLogger(__name__)
 
-_GEOMETRY_SNAPSHOT_STEPS = frozenset(
-    {
-        StepEnum.PRE_FLOORPLAN.value,
-        StepEnum.MACRO_PLACEMENT.value,
-        StepEnum.POST_FLOORPLAN.value,
-        StepEnum.PLACEMENT.value,
-        SkippableStepEnum.DIFF_OPT.value,
-        StepEnum.DIFF_SIZING.value,
-        StepEnum.CTS.value,
-        SkippableStepEnum.TIMING_OPT.value,
-        StepEnum.LEGALIZATION.value,
-        StepEnum.ROUTING.value,
-        StepEnum.DRC.value,
-        StepEnum.LVS.value,
-        StepEnum.FILLER.value,
-        StepEnum.DEFVIEW.value,
-    }
-)
+_GEOMETRY_SNAPSHOT_STEPS = SNAPSHOT_STEPS | {StepEnum.DEFVIEW}
 
 
 class FlowWorkspace:
@@ -338,9 +322,8 @@ class FlowWorkspace:
                     success = True
         if success and workspace_step.name in _GEOMETRY_SNAPSHOT_STEPS:
             geometry_manifest = ecc_output.geometry_manifest if ecc_output else None
-            # Geometry is an optional output selected by the builder. When
-            # declared, its manifest is part of the success contract.
-            return geometry_manifest is None or geometry_manifest.is_file()
+            # Both the worker response and the parent's completion transaction use this gate.
+            return geometry_manifest is None or is_geometry_artifact_ready(geometry_manifest)
         return success
 
     def collect_signoff_package(

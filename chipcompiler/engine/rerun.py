@@ -421,8 +421,13 @@ def _reset_step_artifacts(step: WorkspaceStep, output_dir: Path, *, workspace: W
     """Invalidate results only when the selected step is about to execute."""
     from chipcompiler.engine.workspace.reset import _reset_step_subflow
 
-    _reset_output_dir(output_dir)
     directory = output_dir.parent  # Already validated against step.directory.
+    if step.name == StepEnum.RCX.value:
+        from chipcompiler.tools.ecc.rcx_artifacts import discard_rcx_summary
+
+        discard_rcx_summary(workspace, step, step_root=directory)
+
+    _reset_output_dir(output_dir)
     subflow = optional_path(getattr(getattr(step, "subflow", None), "path", None))
     if (
         subflow is not None

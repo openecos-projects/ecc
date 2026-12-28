@@ -6,6 +6,7 @@ import pytest
 from chipcompiler.data import OriginDesign, Workspace
 from chipcompiler.tools import eda, lec_layout
 from chipcompiler.tools.registry import load_builder
+from test.geometry_fixture import write_manifest
 
 
 @pytest.mark.parametrize("tool", ["kepler_formal"])
@@ -22,8 +23,7 @@ def test_checked_layout_is_owned_by_each_lec_step_and_does_not_change_flow_input
     def save(*, output_dir, thumbnail_path):
         assert Path(output_dir) == step.directory / "output/geometry"
         assert Path(thumbnail_path) == step.output.image
-        Path(output_dir).mkdir(parents=True)
-        (Path(output_dir) / "geometry.manifest").write_text("saved")
+        write_manifest(Path(output_dir))
         return True
 
     module.geometry_snapshot_save.side_effect = save

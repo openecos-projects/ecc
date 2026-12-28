@@ -5,8 +5,9 @@ validates the whole plan before it touches the design, then rewires one pin
 at a time through the idb ECO primitives (``connect_pin_to_net`` moves a pin
 off its old net). If a native call refuses or raises, cleanup tries to restore
 the moved pins and remove the new instance and nets. Retry on the same design
-only after a complete rollback. If cleanup leaves any step undone, reload a
-known-good design before retrying.
+only after a complete rollback: a refusal that rolled back fully raises
+``EcoApplyError``, and one that left work undone raises
+``EcoRollbackIncomplete`` with those steps on ``.undone``.
 
 The engine is the building block for a future ECO flow step and CLI surface;
 it deliberately owns no flow state.
@@ -26,7 +27,26 @@ class EcoPlanError(ValueError):
 
 
 class EcoApplyError(RuntimeError):
-    """An ECO edit stopped partway; incomplete cleanup requires reloading the design."""
+    """An ECO edit stopped partway; the applied calls are listed.
+
+    Unless the rollback was incomplete, the design is back where it started
+    and the edit can be corrected and retried against it.
+    """
+
+
+class EcoRollbackIncomplete(EcoApplyError):
+    """An ECO edit stopped and its rollback could not undo everything.
+
+    The design is left partially edited: :attr:`undone` lists the steps that
+    did not happen, so a known-good design must be reloaded before the edit is
+    retried. A subclass of :class:`EcoApplyError`, so existing handlers keep
+    working; catch this type to tell the two outcomes apart without reading
+    the message.
+    """
+
+    def __init__(self, message: str, undone: list[str]):
+        super().__init__(message)
+        self.undone = tuple(undone)
 
 
 @dataclass(frozen=True)
@@ -91,8 +111,9 @@ def insert_buffer(ecc_module: ECCToolsModule, edit: InsertBuffer) -> list[str]:
     invalid, names an object that already exists or does not match how the
     design actually drives the cut net. After a successful rollback, a refusal
     raises :class:`EcoApplyError` and a binding exception is re-raised. An
-    incomplete rollback raises :class:`EcoApplyError` with the outstanding
-    steps and the original failure as its cause. Reload before retrying.
+    incomplete rollback raises :class:`EcoRollbackIncomplete` with the
+    outstanding steps on :attr:`~EcoRollbackIncomplete.undone` and the
+    original failure as its cause; reload a known-good design before retrying.
     """
     errors = insert_buffer_errors(edit)
     if errors:
@@ -161,10 +182,11 @@ def insert_buffer(ecc_module: ECCToolsModule, edit: InsertBuffer) -> list[str]:
         """
         undone = undo()
         if undone:
-            raise EcoApplyError(
+            raise EcoRollbackIncomplete(
                 f"ECO stopped at {label}; cleanup left undone: {'; '.join(undone)}; "
                 f"applied: {', '.join(applied) or 'none'}; "
-                "reload a known-good design before retrying"
+                "reload a known-good design before retrying",
+                undone,
             ) from failure
 
     def run(method: str, *args: object, **kwargs: object) -> None:
@@ -254,6 +276,7 @@ def _net_carries_pins(ecc_module: ECCToolsModule, net_name: str) -> bool:
 __all__ = [
     "EcoApplyError",
     "EcoPlanError",
+    "EcoRollbackIncomplete",
     "InsertBuffer",
     "insert_buffer",
     "insert_buffer_errors",

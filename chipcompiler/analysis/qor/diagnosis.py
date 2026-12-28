@@ -12,6 +12,7 @@ from chipcompiler.analysis.qor.calibration import (
     TAU_DRC_REF,
     TAU_LVS_REF,
     clamp01,
+    suggested_frequency_mhz,
 )
 from chipcompiler.analysis.qor.gate_catalog import gate_repair_owner
 from chipcompiler.analysis.qor.models import Diagnosis, SupportingMetric
@@ -246,6 +247,18 @@ def _opportunity_diagnoses(bundle, inputs) -> list:
             validation = (
                 "Requires downsizing trials with signoff STA re-check to confirm timing holds."
             )
+            # Same formula as the sta_suggested_frequency_mhz metric (see
+            # calibration.suggested_frequency_mhz); ws > over puts it outside
+            # the guard band by construction, so it only fails on bad input.
+            suggestion = suggested_frequency_mhz(
+                tclk, ws, inputs.calibration.over_provision_fraction
+            )
+            suggestion_text = (
+                f" A clock target of {round(suggestion, 2):g} MHz would keep the "
+                "same guard band at the tighter period."
+                if suggestion
+                else ""
+            )
             diagnoses.append(
                 Diagnosis(
                     diagnosis_id="diag.timing.over_provisioned",
@@ -257,14 +270,19 @@ def _opportunity_diagnoses(bundle, inputs) -> list:
                     interpretation=(
                         f"Timing margin (+{ws:g}ns) exceeds the over-provisioning threshold "
                         f"({over:g}ns); the timing target is loose for this design."
+                        f"{suggestion_text}"
                     ),
                     affected_dimensions=["timing", "area", "power"],
                     interventions=[
                         iv.make(
                             "Intervention hypothesis: downsize drive strengths to recover "
-                            "power and area correlated with the excess margin.",
+                            "power and area correlated with the excess margin, or retire "
+                            "the margin by raising design.frequency_mhz"
+                            + (f" to {round(suggestion, 2):g} MHz" if suggestion else "")
+                            + ".",
                             iv.TIER_3,
                             confidence="MEDIUM",
+                            parameter_knob="design.frequency_mhz",
                             validation_procedure=validation,
                         )
                     ],

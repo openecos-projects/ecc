@@ -22,7 +22,6 @@ release = "v0.5.0-nightly.20260929"
 version = "0.5.0"
 git_commit = "92759a6cbf58aafb4905de099c862698b2d686fc"
 archive = "kepler-formal-0.5.0-nightly.20260929-linux-x86_64.tar.gz"
-root_marker = "kepler-formal"
 sha256 = "1e8ed98e1a635bc21497b63a89cf96410a7a5489d016ea29e7da69c96d9673ae"
 
 [pdk]
