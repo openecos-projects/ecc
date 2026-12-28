@@ -89,6 +89,7 @@ class ChipviewInput:
     project: ProjectOptions
     step: str
     workspace: str | None = None
+    materialize_only: bool = False
 
 
 @dataclass(frozen=True)

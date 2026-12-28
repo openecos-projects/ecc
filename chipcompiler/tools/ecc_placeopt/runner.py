@@ -181,12 +181,12 @@ def _macro_placement_skipped(step: EccStep) -> bool:
 
 
 def _needs_geometry_snapshot(step: EccStep) -> bool:
-    from chipcompiler.tools.ecc import runner as ecc_runner
+    from chipcompiler.tools.geometry import SNAPSHOT_STEPS
 
     return (
         step.output.geometry is not None
         and step.output.geometry_manifest is not None
-        and step.name in ecc_runner._GEOMETRY_SNAPSHOT_STEPS
+        and step.name in SNAPSHOT_STEPS
     )
 
 
@@ -200,9 +200,10 @@ def _export_geometry_snapshot(workspace: Workspace, step: EccStep, def_path: Pat
 
     from chipcompiler.tools.ecc import runner as ecc_runner
     from chipcompiler.tools.ecc.geometry_reuse import publish_reused_geometry
+    from chipcompiler.tools.ecc.headless import headless_requested
     from chipcompiler.tools.ecc.module import ECCToolsModule
 
-    if publish_reused_geometry(workspace, step):
+    if not headless_requested() and publish_reused_geometry(workspace, step):
         return True
 
     ecc_module = ECCToolsModule()

@@ -889,7 +889,25 @@ pathlib.Path(arg("--telemetry-json")).write_text(json.dumps({
         def geometry_snapshot_save(self, *, output_dir, **_kwargs):
             out = Path(output_dir)
             out.mkdir(parents=True, exist_ok=True)
-            (out / "geometry.manifest").write_text('{"schema": 1}\n', encoding="utf-8")
+            lines = [
+                "schema_version=1",
+                "shape_count=0",
+                "owner_count=0",
+                "payload_size=0",
+            ]
+            for name in (
+                "meta",
+                "shapes",
+                "owners",
+                "payload",
+                "names",
+                "name_index",
+                "sidmap",
+                "view",
+            ):
+                (out / f"{name}.bin").write_bytes(b"")
+                lines.append(f"{name}={name}.bin")
+            (out / "geometry.manifest").write_text("\n".join(lines) + "\n", encoding="utf-8")
             events.append("geometry_snapshot_save")
             return True
 

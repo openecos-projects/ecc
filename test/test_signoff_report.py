@@ -159,6 +159,22 @@ class TestExtractDesignReportData:
         assert data.timing.target_clock_period_ns == 5.0
         assert data.timing.fmax_mhz == 190.48  # 1000 / (5.0 - (-0.25))
         assert data.timing.critical_path_delay_ns == 5.25
+        # Missing setup keeps the 0.20 guard (1.0ns): 5.0 + 0.25 + 1.0 = 6.25ns.
+        assert data.timing.suggested_frequency_mhz == 160.0
+        assert data.timing.suggested_period_ns == 6.25
+
+    def test_suggested_frequency_is_absent_inside_the_guard_band(self):
+        data = extract_design_report_data(
+            self._inputs(
+                step_summaries={
+                    "sta": {"setup_wns": 0.5},
+                }
+            )
+        )
+        # +0.5ns of slack on a 5.0ns target is inside the 1.0ns guard band.
+        assert data.timing.fmax_mhz is not None
+        assert data.timing.suggested_frequency_mhz is None
+        assert data.timing.suggested_period_ns is None
 
     def test_corner_rollup_min_wns(self):
         data = extract_design_report_data(

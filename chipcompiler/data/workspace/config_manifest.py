@@ -52,7 +52,42 @@ def record_derived_config(workspace: "Workspace") -> bool:
     # init_workspace_config runs before home/ exists (create_workspace makes
     # it later), so the atomic json_write needs the parent prepared.
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    return json_write(manifest_path, {"files": files})
+    existing = json_read(manifest_path) if manifest_path.is_file() else {}
+    payload: dict[str, object] = {"files": files}
+    if isinstance(existing, dict) and isinstance(existing.get("auto_bondpad_lef"), str):
+        payload["auto_bondpad_lef"] = existing["auto_bondpad_lef"]
+    return json_write(manifest_path, payload)
+
+
+def recorded_auto_bondpad_lef(workspace_dir: str | Path | None) -> str | None:
+    """Return the resolved bondpad LEF path previously auto-injected by ECC, if any."""
+    if not workspace_dir:
+        return None
+    manifest_path = derived_config_manifest_path(workspace_dir)
+    if not manifest_path.is_file():
+        return None
+    manifest = json_read(manifest_path)
+    value = manifest.get("auto_bondpad_lef") if isinstance(manifest, dict) else None
+    return value if isinstance(value, str) and value else None
+
+
+def set_recorded_auto_bondpad_lef(
+    workspace_dir: str | Path | None, resolved_lef: str | None
+) -> bool:
+    """Persist or clear the auto-injected bondpad LEF marker in the derived manifest."""
+    if not workspace_dir:
+        return True
+    manifest_path = derived_config_manifest_path(workspace_dir)
+    existing = json_read(manifest_path) if manifest_path.is_file() else {}
+    payload = dict(existing) if isinstance(existing, dict) else {}
+    if resolved_lef:
+        payload["auto_bondpad_lef"] = resolved_lef
+    else:
+        payload.pop("auto_bondpad_lef", None)
+    if not payload and not manifest_path.is_file():
+        return True
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    return json_write(manifest_path, payload)
 
 
 def modified_derived_configs(workspace_dir: str | Path) -> list[str]:

@@ -1,0 +1,73 @@
+"""Preserve only the parts of a physical snapshot that DEF cannot reproduce."""
+
+import json
+import os
+import uuid
+
+from chipcompiler.data import EccStep, StepEnum
+from chipcompiler.data.handshake.files import REQ_FILE, load_request
+from chipcompiler.tools.geometry import declared_def, sidecars_path
+from chipcompiler.utility.file import write_text_atomic
+
+
+def headless_requested() -> bool:
+    mode = os.environ.get("ECC_GEOMETRY_MODE", "eager")
+    if mode not in ("eager", "headless"):
+        raise ValueError(f"Invalid ECC_GEOMETRY_MODE={mode!r}; expected eager or headless")
+    # Replay freezes the shared manifest before a viewer can materialize it.
+    return mode == "headless" and not (
+        os.environ.get("ECC_REPLAY_SHARED_GEOMETRY") == "1"
+        or os.environ.get("ECC_REPLAY_CAPTURE_DIR")
+    )
+
+
+def save_headless(step: EccStep, module, stage: str | None, graph: dict | None) -> bool:
+    manifest = step.output.geometry_manifest
+    if not step.directory or not manifest or not step.output.def_:
+        raise ValueError("Headless geometry requires a declared step output and DEF")
+    output = step.directory / "output"
+    if (
+        manifest.parent != output / "geometry"
+        or manifest.parent.is_symlink()
+        or output.is_symlink()
+    ):
+        raise ValueError("Unsafe headless geometry directory")
+    relative = step.output.def_.relative_to(output).as_posix()
+    declared_def(output, relative)
+    if (step.directory / REQ_FILE).exists():
+        request = load_request(step.directory)
+        if request.step != step.name or request.directory != step.directory:
+            raise ValueError("Mismatched headless geometry request")
+        attempt = request.attempt_id
+    else:
+        attempt = uuid.uuid4().hex
+    sidecars = sidecars_path(output, attempt)
+    sidecars.mkdir(parents=True)
+    if step.output.image:
+        module.thumbnail_save(step.output.image)
+    if step.name == StepEnum.DRC.value:
+        drc = sidecars / "geometry.drc.gdisplay"
+        if (
+            not module.ecc.export_geometry_drc_display(str(drc))
+            or not drc.is_file()
+            or not drc.stat().st_size
+        ):
+            raise OSError("DRC display export failed")
+    if stage is not None:
+        write_text_atomic(
+            sidecars / "clock_tree_request.json", json.dumps({"stage": stage, "graph": graph})
+        )
+    marker = {
+        "mode": "headless",
+        "schema_version": 2,
+        "step": step.name,
+        "attempt_id": attempt,
+        "def": relative,
+        "sidecars_dir": sidecars.relative_to(output).as_posix(),
+        "ready": True,
+    }
+    manifest.parent.mkdir(exist_ok=True)
+    # An earlier eager or materialized attempt must not win display discovery.
+    manifest.unlink(missing_ok=True)
+    write_text_atomic(manifest.with_name("headless.json"), json.dumps(marker))
+    return True

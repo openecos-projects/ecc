@@ -59,6 +59,8 @@ class TimingMetrics:
     target_clock_period_ns: float | None = None
     target_frequency_mhz: float | None = None
     fmax_mhz: float | None = None
+    suggested_frequency_mhz: float | None = None
+    suggested_period_ns: float | None = None
     setup_wns_ns: float | None = None
     setup_tns_ns: float | None = None
     hold_wns_ns: float | None = None

@@ -47,14 +47,19 @@ from chipcompiler.utility.file import write_text_atomic
 _PHYSICAL_CELL_PREFIXES = ("FILLER", "FILLTAP", "FILLCAP", "CORNER")
 
 # Only inspect the macro header: a PIN's PORT can also declare CLASS CORE.
-_LEF_MACRO_HEADER = re.compile(r"\bMACRO\s+(\S+)(.*?)(?=\b(?:PIN|OBS|END)\b)", re.DOTALL)
+_LEF_MACRO_START = re.compile(r"(?m)^\s*MACRO\s+(\S+)(?=\s|$)")
 _LEF_PHYSICAL_CLASS = re.compile(
     r"\bCLASS\s+(?:CORE\s+(?:SPACER|WELLTAP|ANTENNACELL)|PAD\s+SPACER|"
     r"ENDCAP(?:\s+[A-Z]+)?)\s*;"
 )
+# Only plain CLASS PAD (no INPUT/OUTPUT/INOUT/POWER subclass) and CLASS COVER /
+# COVER BUMP without any PIN declaration are pinless physical overlays.
+_LEF_PINLESS_OVERLAY_CLASS = re.compile(r"\bCLASS\s+(?:PAD|COVER(?:\s+BUMP)?)\s*;")
+_LEF_PIN_DECL = re.compile(r"\bPIN\s+\S+")
 
 _INSTANCE_NAME = r"(?:\\[^\s]+(?=\s)|[A-Za-z_][A-Za-z0-9_$]*)"
 _INSTANCE_LINE = rf"^\s*(?:%s)\s+{_INSTANCE_NAME}\s*\([^;]*\)\s*;[ \t]*$"
+_EMPTY_INSTANCE_LINE = rf"^\s*(?:%s)\s+{_INSTANCE_NAME}\s*\(\s*\)\s*;[ \t]*$"
 
 # These patterns target instance text in netlists prepared for LEC. String and
 # comment literals are not semantic inputs to the comparison, but callers
@@ -69,26 +74,72 @@ _VERILOG_INSTANCE = re.compile(
 )
 
 
-def physical_cell_names(pdk) -> set[str]:
-    """Physical-only masters declared by the workspace PDK and its LEFs."""
-    names = set()
+def _iter_lef_macros(text: str):
+    """Yield ``(macro_name, macro_body)`` pairs using exact whitespace-delimited tokens."""
+    pos = 0
+    while True:
+        start = _LEF_MACRO_START.search(text, pos)
+        if start is None:
+            return
+        name = start.group(1)
+        end_pattern = re.compile(rf"(?m)^\s*END\s+{re.escape(name)}(?=\s|$)")
+        end = end_pattern.search(text, start.end())
+        if end is None:
+            yield name, text[start.end() :]
+            return
+        yield name, text[start.end() : end.start()]
+        pos = end.end()
+
+
+def _scan_lef_physical_classes(pdk) -> tuple[set[str], set[str]]:
+    """Return ``(unconditional_physical, pinless_overlay)`` master sets from PDK LEFs."""
+    unconditional: set[str] = set()
+    pinless_overlays: set[str] = set()
     for attr in ("fillers",):
         values = getattr(pdk, attr, None) or []
-        names.update(str(value) for value in values)
+        unconditional.update(str(value) for value in values)
     for attr in ("tap_cell", "end_cap"):
         value = getattr(pdk, attr, None)
         if value:
-            names.add(str(value))
-    for path in getattr(pdk, "lefs", ()):
-        text = Path(path).read_text(encoding="utf-8")
+            unconditional.add(str(value))
+
+    lef_paths: list[Path] = [Path(path) for path in getattr(pdk, "lefs", ())]
+    seen_resolved = {path.resolve() for path in lef_paths if path.is_file()}
+    bondpad_lef = getattr(pdk, "bondpad_lef", None)
+    if bondpad_lef:
+        bp_path = Path(bondpad_lef)
+        if bp_path.is_file() and bp_path.resolve() not in seen_resolved:
+            lef_paths.append(bp_path)
+
+    for path in lef_paths:
+        text = path.read_text(encoding="utf-8")
         # Ignore comments and quoted property values, not cell-name prefixes.
         text = re.sub(r'"(?:\\.|[^"\\])*"|#[^\n]*', "", text)
-        names.update(
-            name
-            for name, header in _LEF_MACRO_HEADER.findall(text)
-            if _LEF_PHYSICAL_CLASS.search(header)
-        )
-    return names
+        for name, body in _iter_lef_macros(text):
+            header = re.split(r"\b(?:PIN|OBS|END)\b", body, maxsplit=1)[0]
+            if _LEF_PHYSICAL_CLASS.search(header):
+                unconditional.add(name)
+            elif _LEF_PINLESS_OVERLAY_CLASS.search(header) and not _LEF_PIN_DECL.search(body):
+                pinless_overlays.add(name)
+    pinless_overlays.difference_update(unconditional)
+    return unconditional, pinless_overlays
+
+
+def physical_cell_names(pdk) -> set[str]:
+    """Physical-only masters declared by the workspace PDK and its LEFs."""
+    unconditional, pinless_overlays = _scan_lef_physical_classes(pdk)
+    return unconditional | pinless_overlays
+
+
+def pinless_overlay_names(pdk) -> set[str]:
+    """Pinless physical overlay masters (e.g. wirebond pads) from PDK LEFs.
+
+    Unlike fillers/taps/endcaps, instances of these masters are stripped only
+    when instantiated with an empty port list ``()`` so unexpectedly connected
+    blackboxes are never silently removed from formal comparison.
+    """
+    _, pinless_overlays = _scan_lef_physical_classes(pdk)
+    return pinless_overlays
 
 
 _LIBERTY_STRING = rb'"[^"\\]*(?:\\.[^"\\]*)*"'
@@ -312,11 +363,20 @@ def _strip_supply_connections(text: str, supply_pins: Mapping[str, set[str]]) ->
     return _VERILOG_INSTANCE.sub(replace, text), count
 
 
+def _empty_port_strip_pattern(overlay_cells: set[str]) -> re.Pattern | None:
+    if not overlay_cells:
+        return None
+    alternatives = [re.escape(name) for name in sorted(overlay_cells)]
+    return re.compile(_EMPTY_INSTANCE_LINE % "|".join(alternatives), re.MULTILINE)
+
+
 def prepare_netlist(
     source: Path | str,
     target: Path | str,
     physical_cells: set[str],
     supply_pins: Mapping[str, set[str]] | None = None,
+    *,
+    empty_port_only_cells: set[str] | None = None,
 ) -> Path:
     """Return a kepler-formal-readable path for *source*, writing *target* only
     when a transform (decompression, physical-cell strip, or empty-port strip)
@@ -332,7 +392,13 @@ def prepare_netlist(
     if text is None:
         text = source.read_text(encoding="utf-8", errors="ignore")
 
-    stripped, physical_count = _strip_pattern(physical_cells).subn("", text)
+    overlay_set = set(empty_port_only_cells or ())
+    unconditional_set = set(physical_cells) - overlay_set
+    stripped, physical_count = _strip_pattern(unconditional_set).subn("", text)
+    overlay_pattern = _empty_port_strip_pattern(overlay_set)
+    if overlay_pattern is not None:
+        stripped, overlay_count = overlay_pattern.subn("", stripped)
+        physical_count += overlay_count
     stripped, empty_port_count = _strip_connections(stripped, _EMPTY_PORT_PATTERNS)
     stripped, supply_count = _strip_supply_connections(stripped, supply_pins or {})
     if (

@@ -475,6 +475,43 @@ class TestRunOnly:
         assert result.executed == ("placement",)
         assert calls == [("placement", True)]
 
+    def test_failed_rcx_rerun_clears_old_spefs_and_summary(self, monkeypatch, tmp_path):
+        flow = _make_run_flow(tmp_path, [("rcx", "Success")])
+        step = flow.workspace_steps[0]
+        step.output.dir.mkdir(parents=True)
+        (step.output.dir / "slow.spef").touch()
+        (step.output.dir / "fast.spef.gz").touch()
+        step.feature.dir = step.directory / "feature"
+        step.feature.dir.mkdir()
+        summary = step.feature.dir / "rcx_summary.json"
+        summary.write_text("{}")
+        _fake_execution(flow, monkeypatch, outcomes={"rcx": StateEnum.Incomplete})
+
+        result = rerun.run_only(flow, "rcx", force=True)
+
+        assert result.failed == "rcx"
+        assert list(step.output.dir.iterdir()) == []
+        assert not summary.exists()
+
+    def test_rcx_rerun_clears_summary_even_if_subflow_reset_fails(self, monkeypatch, tmp_path):
+        flow = _make_run_flow(tmp_path, [("rcx", "Success")])
+        step = flow.workspace_steps[0]
+        step.feature.dir = step.directory / "feature"
+        step.feature.dir.mkdir(parents=True)
+        summary = step.feature.dir / "rcx_summary.json"
+        summary.write_text("{}")
+        step.subflow.path = step.directory / "subflow.json"
+        step.subflow.path.touch()
+
+        def fail_reset(step):
+            raise OSError("subflow reset failed")
+
+        monkeypatch.setattr("chipcompiler.engine.workspace.reset._reset_step_subflow", fail_reset)
+        with pytest.raises(OSError, match="subflow reset failed"):
+            rerun.run_only(flow, "rcx", force=True)
+
+        assert not summary.exists()
+
     def test_failure_reports_failed_step(self, monkeypatch, tmp_path):
         flow = _make_run_flow(tmp_path, [("placement", "Incomplete")])
         _fake_execution(flow, monkeypatch, outcomes={"placement": StateEnum.Imcomplete})

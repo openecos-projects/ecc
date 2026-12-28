@@ -6,7 +6,6 @@ from pathlib import Path
 
 from chipcompiler.data import (
     EccStep,
-    SkippableStepEnum,
     StateEnum,
     StepEnum,
     Workspace,
@@ -35,6 +34,7 @@ from chipcompiler.tools.ecc.drc_artifacts import discard_drc_outputs, save_drc_f
 from chipcompiler.tools.ecc.gds_merge import merge_pdk_cell_layouts
 from chipcompiler.tools.ecc.geometry_dedup import deduplicate_step_geometry
 from chipcompiler.tools.ecc.harden import export_harden_views
+from chipcompiler.tools.ecc.headless import headless_requested, save_headless
 from chipcompiler.tools.ecc.io_cell_placement import io_cell_placement_file
 from chipcompiler.tools.ecc.lifecycle import finalize_save_stage, run_native_lifecycle
 from chipcompiler.tools.ecc.lvs_artifacts import (
@@ -72,6 +72,7 @@ from chipcompiler.tools.ecc.sta_qor import (
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context, step_tcl_path
 from chipcompiler.tools.ecc.utility import is_eda_exist
+from chipcompiler.tools.geometry import SNAPSHOT_STEPS
 from chipcompiler.utility import json_read, json_write
 from chipcompiler.utility.compressed_io import move_file_atomic
 from chipcompiler.utility.path import path_text
@@ -81,29 +82,6 @@ from .geometry_reuse import publish_reused_design_files, publish_reused_geometry
 from .spef_io import resolve_corner_spef, supports_gzip_spef
 
 ECCToolsPlot: type | None = None
-
-_GEOMETRY_SNAPSHOT_STEPS = frozenset(
-    {
-        StepEnum.PRE_FLOORPLAN.value,
-        StepEnum.MACRO_PLACEMENT.value,
-        StepEnum.POST_FLOORPLAN.value,
-        StepEnum.PLACEMENT.value,
-        SkippableStepEnum.DIFF_OPT.value,
-        StepEnum.DIFF_SIZING.value,
-        StepEnum.CTS.value,
-        SkippableStepEnum.TIMING_OPT.value,
-        StepEnum.LEGALIZATION.value,
-        StepEnum.ROUTING.value,
-        StepEnum.DRC.value,
-        StepEnum.LVS.value,
-        StepEnum.FILLER.value,
-        StepEnum.RCX.value,
-        StepEnum.STA.value,
-        StepEnum.ANTENNA_CHECK.value,
-        StepEnum.POWER_ANALYSIS.value,
-        StepEnum.EMIR.value,
-    }
-)
 
 
 class EccDesignReadError(RuntimeError):
@@ -464,9 +442,13 @@ def _save_geometry_snapshot(
     clock_tree_graph: dict | None = None,
 ) -> bool:
     geometry_dir = step.output.geometry
-    if step.name not in _GEOMETRY_SNAPSHOT_STEPS or geometry_dir is None:
+    if step.name not in SNAPSHOT_STEPS or geometry_dir is None:
         return True
 
+    stage = clock_tree_stage_for_step(workspace, step.name)
+    if headless_requested():
+        return save_headless(step, ecc_module, stage, clock_tree_graph)
+    (geometry_dir / "headless.json").unlink(missing_ok=True)
     exporter = getattr(getattr(ecc_module, "ecc", None), "export_geometry_drc_display", None)
     if publish_reused_geometry(workspace, step, drc_display_exporter=exporter):
         return True
@@ -474,7 +456,7 @@ def _save_geometry_snapshot(
         output_dir=geometry_dir,
         thumbnail_path=step.output.image,
         include_drc=step.name == StepEnum.DRC.value,
-        clock_tree_stage=clock_tree_stage_for_step(workspace, step.name),
+        clock_tree_stage=stage,
         clock_tree_graph=clock_tree_graph,
     ):
         workspace.logger.error("Failed to write geometry snapshot for %s", step.name)

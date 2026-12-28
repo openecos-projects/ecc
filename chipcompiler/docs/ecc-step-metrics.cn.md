@@ -225,7 +225,7 @@ ecc report step sta --project gcd --workspace default --section checklist --plai
 | `sta_corner_count`<br>`sta_expected_corner_count`<br>`sta_missing_corner_count` | 读到的摘要数、预期摘要数、两者之差。差额可能包含文件存在但解析失败的角。 |
 | `sta_coverage_expected_count`<br>`sta_coverage_available_count`<br>`sta_coverage_missing_count`<br>`sta_coverage_unparseable_count` | 步骤文件 `signoff_metrics.coverage` 的预期、可用、缺失、不可解析角数。按 `sta_corner_coverage` 的角名与原因排查。 |
 | `sta_setup_wns`<br>`sta_hold_wns`<br>`sta_setup_tns`<br>`sta_hold_tns` | 各自在有值的角中取最小值（ns）。两个 wns 字段保留有符号最差裕量 WS，正值代表余量。评分用 WNS = min(0, WS)。TNS 是总负裕量。 |
-| `sta_target_frequency_mhz`<br>`sta_frequency_mhz` | SDC 提供的有效目标频率和各角可用频率的最小值（MHz）。核对目标和时钟约束后再比较。 |
+| `sta_target_frequency_mhz`<br>`sta_frequency_mhz`<br>`sta_suggested_frequency_mhz` | SDC 提供的有效目标频率、各角可用频率的最小值和过供给重定标建议（MHz）。当 setup 裕量位于保护带内时不给出建议。核对目标和时钟约束后再比较。 |
 | `sta_setup_violation_count`<br>`sta_hold_violation_count`<br>`sta_max_transition_violation_count`<br>`sta_max_capacitance_violation_count`<br>`sta_max_fanout_violation_count` | 建立、保持、最大转换时间、最大电容、最大扇出的违例数。每项分别要求所有配置角都有对应计数才能求和，同一对象可能在多个角重复计数。 |
 
 ## 20. `power_analysis` · ECC

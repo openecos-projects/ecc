@@ -10,7 +10,7 @@ from .gds_merge import (
     _file_sha256,
     gds_merge_metadata_path,
     harden_gds_merge_advisory,
-    pdk_gds_files,
+    workspace_gds_libraries,
 )
 from .geometry_reuse import accepted_design
 
@@ -24,7 +24,13 @@ def _identity(workspace: Workspace, layout: Path, merge: dict) -> dict:
     if not pdk.mapping_file:
         raise ValueError("Missing GDS layer map")
     lefs = [*([pdk.tech] if pdk.tech else []), *pdk.lefs]
-    libraries = pdk.gds or pdk_gds_files(pdk)
+    db_path = workspace.config.get("db") if workspace.config else None
+    if db_path and Path(db_path).is_file():
+        db_cfg = json_read(db_path)
+        db_lefs = (db_cfg.get("INPUT") or {}).get("lef_paths") if isinstance(db_cfg, dict) else None
+        if isinstance(db_lefs, list) and db_lefs:
+            lefs = [*([pdk.tech] if pdk.tech else []), *(Path(p) for p in db_lefs if p)]
+    libraries = workspace_gds_libraries(workspace)
     if not libraries:
         raise ValueError("Missing GDS libraries")
     return {

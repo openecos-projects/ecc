@@ -66,6 +66,34 @@ def clamp01(value: float) -> float:
     return max(0.0, min(1.0, value))
 
 
+def suggested_frequency_mhz(
+    target_period_ns: float, setup_wns_ns: float, guard_fraction: float
+) -> float | None:
+    """Suggested clock frequency (MHz) when the target sits outside its guard band.
+
+    The configured target is acceptable while setup slack stays inside
+    ``[0, guard_fraction * target_period_ns]``: positive slack up to the guard
+    is normal provisioning, negative slack means the target is missed.
+    Outside the band, ``target_period - setup_wns + guard`` re-opens exactly
+    the guard as headroom at the retargeted period — slower when setup fails,
+    faster when the margin is excess. Inputs that cannot describe a period
+    yield None, so "no suggestion" is the answer inside the band.
+    """
+    if not (_finite(target_period_ns) and _finite(setup_wns_ns)):
+        return None
+    if target_period_ns <= 0:
+        return None
+    guard_ns = guard_fraction * target_period_ns
+    if not _finite(guard_ns):
+        return None
+    if 0 <= setup_wns_ns <= guard_ns:
+        return None
+    suggested_period_ns = target_period_ns - setup_wns_ns + guard_ns
+    if suggested_period_ns <= 0:
+        return None
+    return 1000.0 / suggested_period_ns
+
+
 @dataclass(frozen=True)
 class CalibrationConfig:
     guardband_fraction: float = 0.05

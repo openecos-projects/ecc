@@ -9,6 +9,7 @@ from chipcompiler.data import EccOutput, EccStep, StepEnum, Workspace
 from chipcompiler.tools.ecc import runner
 from chipcompiler.tools.ecc.geometry_dedup import deduplicate_step_geometry
 from chipcompiler.tools.ecc.module import ECCToolsModule
+from test.geometry_fixture import V2_FILES, write_manifest
 
 
 @pytest.mark.parametrize("outcome", ["success", "failed", "missing_manifest", "disabled"])
@@ -29,8 +30,7 @@ def test_snapshot_pipeline_deduplicates_only_completed_exports(tmp_path, monkeyp
     def export(**_kwargs):
         events.append("export")
         if outcome == "success":
-            geometry.mkdir(parents=True)
-            manifest.write_text("schema=ecc.geometry.v1\n", encoding="utf-8")
+            write_manifest(geometry)
         return outcome != "failed"
 
     def deduplicate(directory, workspace_dir):
@@ -128,6 +128,17 @@ def test_deduplicates_identical_epoch_blobs_while_keeping_unique_files(tmp_path)
     # Deleting one step keeps hardlinked data readable in the remaining step.
     (geo_filler / "epochs/1001/geometry.shapes.bin").unlink()
     assert (geo_drc / "epochs/1002/geometry.shapes.bin").read_bytes() == shared_shapes
+
+
+def test_deduplicates_all_v2_instancing_files(tmp_path):
+    blobs = {name: key.encode() * 1024 for key, name in V2_FILES.items()}
+    routing, filler = (
+        _write_step_geometry(tmp_path, step, "1", blobs=blobs, manifest="schema_version=2\n")
+        for step in ("routing_ecc", "filler_ecc")
+    )
+    assert deduplicate_step_geometry(filler, tmp_path) == sum(map(len, blobs.values()))
+    for name in blobs:
+        assert (filler / "epochs/1" / name).samefile(routing / "epochs/1" / name)
 
 
 def test_dedup_handles_missing_directories_and_rerun_is_idempotent(tmp_path):

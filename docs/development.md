@@ -882,8 +882,11 @@ declared pins must match LEF and Liberty. The new net names and the buffer
 instance name must be free, and the declared driver must uniquely drive the
 cut net. If a native call refuses or raises mid-edit, cleanup attempts to restore
 the original connections and remove the new objects. Retry on the same design
-only after a complete rollback. An `EcoApplyError` reporting `cleanup left
-undone` lists the failed steps and chains the original failure. A cut net may
+only after a complete rollback. A refusal that rolled back fully raises
+`EcoApplyError`; one whose rollback left work undone raises
+`EcoRollbackIncomplete` (a subclass of `EcoApplyError`) carrying those steps
+on `.undone` and chaining the original failure, so callers can tell the two
+apart by type rather than by matching the message. A cut net may
 still carry pins: reload a known-good design before retrying. This engine is
 the building block for an ECO flow step and CLI surface; scan insertion (DFT)
 is not implemented.

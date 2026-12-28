@@ -101,11 +101,33 @@ def derive_gds_from_lefs(lefs: Iterable[Path]) -> list[Path]:
     return found
 
 
-def pdk_gds_files(pdk: PDK) -> list[Path]:
+def pdk_gds_files(pdk: PDK, *, include_bondpad: bool = False) -> list[Path]:
     """PDK GDS libraries: configured ``pdk.gds`` when set, else derived from ``pdk.lefs``."""
-    if pdk.gds:
-        return [Path(path) for path in pdk.gds if Path(path).is_file()]
-    return derive_gds_from_lefs(pdk.lefs)
+    libraries = (
+        [Path(path) for path in pdk.gds if Path(path).is_file()]
+        if pdk.gds
+        else derive_gds_from_lefs(pdk.lefs)
+    )
+    if include_bondpad and pdk.bondpad_gds is not None:
+        bp_gds = Path(pdk.bondpad_gds)
+        if bp_gds.is_file():
+            seen = {path.resolve() for path in libraries}
+            if bp_gds.resolve() not in seen:
+                libraries.append(bp_gds)
+    return libraries
+
+
+def workspace_gds_libraries(workspace: Workspace) -> list[Path]:
+    """Effective PDK GDS libraries for *workspace*, adding ``bondpad_gds`` when enabled."""
+    from chipcompiler.data.workspace.floorplan_pdn import (
+        read_native_bondpad_settings,
+        workspace_floorplan_config_path,
+    )
+
+    native_enabled, _ = read_native_bondpad_settings(
+        workspace_floorplan_config_path(workspace), strict=False
+    )
+    return pdk_gds_files(workspace.pdk, include_bondpad=native_enabled)
 
 
 def _block_masters(path: Path) -> set[str]:
@@ -379,9 +401,22 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
     if not gds_path.is_file():
         return True
     if harden:
+        from chipcompiler.data.workspace.floorplan_pdn import (
+            read_native_bondpad_settings,
+            workspace_floorplan_config_path,
+        )
         from chipcompiler.diagnostics.origin import tool_error
 
         missing = [str(path) for path in workspace.pdk.gds if not Path(path).is_file()]
+        native_enabled, _ = read_native_bondpad_settings(
+            workspace_floorplan_config_path(workspace), strict=False
+        )
+        if (
+            native_enabled
+            and workspace.pdk.bondpad_gds is not None
+            and not Path(workspace.pdk.bondpad_gds).is_file()
+        ):
+            missing.append(str(workspace.pdk.bondpad_gds))
         if missing:
             raise tool_error(
                 "harden.export_failed",
@@ -390,7 +425,7 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
                 "Declared PDK GDS libraries are missing",
                 {"paths": missing, "reason": "missing_pdk_gds"},
             )
-    libraries = pdk_gds_files(workspace.pdk)
+    libraries = workspace_gds_libraries(workspace)
     if not libraries and not harden:
         workspace.logger.warning(
             "No PDK GDS libraries configured (pdk.gds); %s keeps abstract cells", gds_path

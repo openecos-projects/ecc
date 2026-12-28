@@ -87,7 +87,14 @@ missing = object()
 for name in [*tool_module_members(), *mod.__all__]:
     assert inspect.getattr_static(mod, name, missing) is not missing, name
 
-assert mod.STEP_CONFIG_READS == {{}}
+from chipcompiler.data.step_config_reads import ConfigRead
+assert mod.STEP_CONFIG_READS == {{
+    "chip_finish": (
+        ConfigRead("floorplan", ("io_placer", "mode")),
+        ConfigRead("floorplan", ("io_placer", "io_cell", "definition_file_path")),
+        ConfigRead("floorplan", ("io_placer", "io_cell", "bond_pad")),
+    ),
+}}
 from chipcompiler.data import EccStep, Workspace
 try:
     step = EccStep(name="unregistered_klayout_step", tool="klayout")

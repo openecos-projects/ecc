@@ -95,11 +95,13 @@ def _prepare_compare_netlists(workspace: Workspace, step: KeplerFormalStep) -> t
     from chipcompiler.tools.kepler_formal.netlist_prep import (
         liberty_supply_pins,
         physical_cell_names,
+        pinless_overlay_names,
         prepare_netlist,
     )
 
     pdk = getattr(workspace, "pdk", None)
-    physical_cells = physical_cell_names(pdk)
+    pinless_overlays = pinless_overlay_names(pdk)
+    physical_cells = physical_cell_names(pdk) - pinless_overlays
     supply_pins = liberty_supply_pins(getattr(pdk, "libs", None))
     data_dir = (
         Path(step.data.dir) if step.data.dir else require_path(step.directory, "step directory")
@@ -110,7 +112,11 @@ def _prepare_compare_netlists(workspace: Workspace, step: KeplerFormalStep) -> t
         golden_source
         if checks_rtl(step)
         else prepare_netlist(
-            golden_source, data_dir / "golden_compare.v", physical_cells, supply_pins
+            golden_source,
+            data_dir / "golden_compare.v",
+            physical_cells,
+            supply_pins,
+            empty_port_only_cells=pinless_overlays,
         )
     )
     gate = prepare_netlist(
@@ -118,6 +124,7 @@ def _prepare_compare_netlists(workspace: Workspace, step: KeplerFormalStep) -> t
         data_dir / "gate_compare.v",
         physical_cells,
         supply_pins,
+        empty_port_only_cells=pinless_overlays,
     )
     write_step_config(workspace, step, golden_verilog=golden, gate_verilog=gate)
     return golden, gate

@@ -9,13 +9,17 @@ import pytest
 from chipcompiler.data import OriginDesign, StepEnum, Workspace
 from chipcompiler.data.parameter import Parameters
 from chipcompiler.engine import EngineFlow
+from chipcompiler.engine.snapshot.projections import collect_workspace_projections
 from chipcompiler.replay.capture import capture_step
 from chipcompiler.tools import eda
 from chipcompiler.tools.ecc import ECCToolsModule, runner
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.clock_tree import clock_tree_stage_for_step
 from chipcompiler.tools.ecc.defview import run_defview
+from chipcompiler.tools.geometry import is_geometry_artifact_ready
 from chipcompiler.utility import json_write
+from test.flow_fixture import current_flow_document
+from test.geometry_fixture import write_manifest
 
 
 @pytest.fixture
@@ -28,13 +32,56 @@ def native_snapshot():
     module.feature_sammry.side_effect = lambda json_path: json_write(json_path, {})
 
     def save_geometry(output_dir, **_kwargs):
-        directory = Path(output_dir)
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / "geometry.manifest").write_text("schema=ecc.geometry.v1\n")
+        write_manifest(Path(output_dir))
         return True
 
     module.geometry_snapshot_save.side_effect = save_geometry
     return module
+
+
+def test_legacy_snapshot_binding_rejects_instanced_schema(tmp_path):
+    module = object.__new__(ECCToolsModule)
+    module.ecc = Mock()
+    saved = []
+
+    def save(output_dir):
+        saved.append(output_dir)
+        return True
+
+    module.ecc.geometry_snapshot_save = save
+    assert module.geometry_snapshot_save(tmp_path)
+    assert module.geometry_snapshot_save(tmp_path, schema_version=1)
+    with pytest.raises(ValueError, match="ecc_py.*schema_version=2"):
+        module.geometry_snapshot_save(tmp_path, schema_version=2)
+    assert saved == [tmp_path, tmp_path]
+
+
+def test_direct_thumbnail_is_independent_of_snapshot_and_preserves_hardlinks(tmp_path):
+    module = object.__new__(ECCToolsModule)
+    module.ecc = Mock()
+    module.ecc.geometry_snapshot_save.return_value = True
+    original = tmp_path / "previous.png"
+    original.write_bytes(b"old")
+    image = tmp_path / "step.png"
+    image.hardlink_to(original)
+    module.ecc.thumbnail_save.side_effect = lambda path: path.write_bytes(b"preview") > 0
+    geometry = tmp_path / "geometry"
+
+    assert module.geometry_snapshot_save(geometry, schema_version=2, thumbnail_path=image)
+    module.ecc.geometry_snapshot_save.assert_called_once_with(output_dir=geometry, schema_version=2)
+    module.ecc.thumbnail_save.assert_called_once_with(image)
+    assert (image.read_bytes(), original.read_bytes()) == (b"preview", b"old")
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_direct_thumbnail_skipped_without_image_or_on_failed_export(tmp_path, saved):
+    module = object.__new__(ECCToolsModule)
+    module.ecc = Mock()
+    module.ecc.geometry_snapshot_save.return_value = saved
+    thumbnail = None if saved else tmp_path / "image.png"
+    assert module.geometry_snapshot_save(tmp_path, thumbnail_path=thumbnail) is saved
+    module.ecc.geometry_snapshot_save.assert_called_once_with(output_dir=tmp_path)
+    module.ecc.thumbnail_save.assert_not_called()
 
 
 @pytest.mark.parametrize("enabled", [None, True, False], ids=["existing-workspace", "on", "off"])
@@ -80,6 +127,7 @@ def test_disabled_snapshot_also_disables_clock_tree_capture(tmp_path, step_name)
 
 
 def test_explicit_defview_still_exports_geometry(tmp_path, native_snapshot, monkeypatch):
+    monkeypatch.setenv("ECC_GEOMETRY_MODE", "headless")
     workspace = Workspace(
         directory=tmp_path,
         parameters=Parameters(data={"geometry": {"snapshot": False}}),
@@ -94,6 +142,82 @@ def test_explicit_defview_still_exports_geometry(tmp_path, native_snapshot, monk
         output_dir=step.output.geometry, thumbnail_path=step.output.image
     )
     assert EngineFlow(workspace).check_step_result(step)
+
+
+@pytest.mark.parametrize("step_name", ["post_floorplan", "cts", "filler"])
+def test_headless_stage_only_completion_and_projection(
+    tmp_path, native_snapshot, monkeypatch, step_name
+):
+    monkeypatch.setenv("ECC_GEOMETRY_MODE", "headless")
+    monkeypatch.setattr(runner, "publish_reused_geometry", Mock(side_effect=AssertionError))
+    workspace = Workspace(
+        directory=tmp_path,
+        design=OriginDesign(name="chip"),
+        parameters=Parameters(data={"geometry": {"clock_tree": True}}),
+    )
+    step = build_step(workspace, step_name, None, None)
+    build_step_space(step)
+    assert step.output.geometry and step.output.def_ and step.output.dir
+    manifest = write_manifest(step.output.geometry)
+    assert runner.save_data(workspace, step, native_snapshot)
+    native_snapshot.geometry_snapshot_save.assert_not_called()
+    native_snapshot.thumbnail_save.assert_called_once_with(step.output.image)
+    assert not manifest.exists()
+    path = manifest.with_name("headless.json")
+    marker = json.loads(path.read_text())
+    assert marker == {
+        "mode": "headless",
+        "step": step_name,
+        "attempt_id": marker["attempt_id"],
+        "schema_version": 2,
+        "ready": True,
+        "def": step.output.def_.name,
+        "sidecars_dir": f"geometry_sidecars/{marker['attempt_id']}",
+    }
+    sidecars = step.output.dir / marker["sidecars_dir"]
+    assert json.loads((sidecars / "clock_tree_request.json").read_text()) == {
+        "stage": step_name,
+        "graph": None,
+    }
+    flow = EngineFlow(workspace)
+    assert flow.check_step_result(step)
+    workspace.flow.data = current_flow_document(
+        [{"name": step_name, "tool": "ecc", "state": "Success"}]
+    )
+    projection = collect_workspace_projections(workspace, "ws")
+    asset = next(a for a in projection["artifacts"] if a["kind"] == "layout_geometry")
+    assert asset["materializable"] is True
+    assert (asset["availability"], asset["reference"]) == (
+        "available",
+        str(path.relative_to(tmp_path)),
+    )
+    for change in (
+        {"schema_version": 1},
+        {"schema_version": 2.0},
+        {"ready": 1},
+        {"def": "../evil.def"},
+        {"sidecars_dir": "geometry_sidecars/other"},
+    ):
+        path.write_text(json.dumps(marker | change))
+        assert not flow.check_step_result(step)
+    path.write_text(json.dumps(marker))
+    step.output.def_.unlink()
+    assert not is_geometry_artifact_ready(manifest)
+
+
+def test_headless_replay_freeze_and_invalid_mode(tmp_path, monkeypatch, native_snapshot):
+    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="chip"))
+    step = build_step(workspace, "sta", None, None)
+    build_step_space(step)
+    monkeypatch.setenv("ECC_GEOMETRY_MODE", "headless")
+    monkeypatch.setenv("ECC_REPLAY_SHARED_GEOMETRY", "1")
+    assert runner.save_data(workspace, step, native_snapshot)
+    native_snapshot.geometry_snapshot_save.assert_called_once()
+    assert step.output.geometry_manifest
+    assert not step.output.geometry_manifest.with_name("headless.json").exists()
+    monkeypatch.setenv("ECC_GEOMETRY_MODE", "invalid")
+    with pytest.raises(ValueError, match="ECC_GEOMETRY_MODE"):
+        runner.save_data(workspace, step, native_snapshot)
 
 
 def test_disabled_layout_image_does_not_load_renderer(tmp_path, monkeypatch):

@@ -104,6 +104,9 @@ def test_io_cell_parameters_reach_both_floorplan_stages(floorplan_workspace, nat
         "floorplan.io_placer.io_cell.definition_file_path": str(definition_path),
         "floorplan.io_placer.io_cell.power.target_group_spacing": 750.0,
         "floorplan.io_placer.io_cell.auto_resize.enable": False,
+        "floorplan.io_placer.io_cell.bond_pad.enable": True,
+        "floorplan.io_placer.io_cell.bond_pad.spread_for_single_row": False,
+        "floorplan.io_placer.io_cell.bond_pad.exclude_instances": ["u_vss_dummy_0"],
         "floorplan.pdn_generator.core_power_net": "VDD_CORE",
         "floorplan.pdn_generator.core_ground_net": "VSS_CORE",
         "floorplan.pdn_generator.io_core_connect": {
@@ -130,6 +133,11 @@ def test_io_cell_parameters_reach_both_floorplan_stages(floorplan_workspace, nat
                 "definition_file_path": str(definition_path),
                 "power": {"target_group_spacing": 750.0},
                 "auto_resize": {"enable": False},
+                "bond_pad": {
+                    "enable": True,
+                    "spread_for_single_row": False,
+                    "exclude_instances": ["u_vss_dummy_0"],
+                },
             },
         }
     )
