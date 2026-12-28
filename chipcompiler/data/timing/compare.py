@@ -17,6 +17,7 @@ equivalent rendering is normalisation, while a different *value* is a semantic
 change and is never repaired silently (plan §4.4).
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from chipcompiler.data.timing.oracle import (
@@ -253,7 +254,7 @@ def _resolve(document: Json, path: Path) -> list[Json]:
     return candidates
 
 
-def _show(values: list[Json]) -> str:
+def _show(values: Sequence[Json]) -> str:
     return repr(values[0]) if len(values) == 1 else f"any of {values!r}"
 
 

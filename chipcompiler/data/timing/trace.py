@@ -85,7 +85,7 @@ def load_trace(document: str) -> ExecutionTrace:
     if not isinstance(parsed, dict):
         raise ValueError("execution trace must be a JSON object")
     mode = parsed.get("mode")
-    if mode != NORMAL_MODE:
+    if not isinstance(mode, str) or mode != NORMAL_MODE:
         raise ValueError(f"execution trace must be captured in {NORMAL_MODE!r} mode, got {mode!r}")
 
     raw_records = parsed.get("records")
