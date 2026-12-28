@@ -15,6 +15,7 @@ import pytest
 from chipcompiler.tools.ecc.eco import (
     EcoApplyError,
     EcoPlanError,
+    EcoRollbackIncomplete,
     InsertBuffer,
     insert_buffer,
 )
@@ -422,10 +423,15 @@ def test_insert_buffer_reports_a_refused_restore_during_cleanup(ecc):
 
     module.connect_pin_to_net = flaky_connect
     try:
-        with pytest.raises(EcoApplyError, match=r"restore u0/Y to n1") as raised:
+        with pytest.raises(EcoRollbackIncomplete, match=r"restore u0/Y to n1") as raised:
             insert_buffer(module, edit)
     finally:
         module.connect_pin_to_net = real_connect
+
+    # The caller can tell an incomplete rollback from a clean one by type.
+    assert isinstance(raised.value, EcoApplyError)
+    assert raised.value.undone
+    assert any("restore u0/Y to n1" in step for step in raised.value.undone)
 
     assert "reload a known-good design before retrying" in str(raised.value)
     # The failure that started the edit survives as the cause.
