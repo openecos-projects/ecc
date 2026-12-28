@@ -2,6 +2,7 @@
 
 import json
 import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,10 @@ from chipcompiler.engine.storage.generations import (
     GenerationStore,
     evaluate_resume_eligibility,
 )
+
+
+def _is_root() -> bool:
+    return hasattr(os, "geteuid") and os.geteuid() == 0
 
 
 def test_r20_01_in_place_head_step_id_rewrite_rejected(tmp_path: Path, monkeypatch):
@@ -202,8 +207,10 @@ def test_r20_06_concurrent_staging_file_addition_detected(tmp_path: Path, monkey
         nonlocal added
         if not added:
             added = True
-            with pytest.raises(PermissionError):
-                write_staged_bytes_nofollow(stg, ("b.v",), b"blocked_by_quiescence")
+            assert (stat.S_IMODE(stg.lstat().st_mode) & 0o222) == 0
+            if not _is_root():
+                with pytest.raises(PermissionError):
+                    write_staged_bytes_nofollow(stg, ("b.v",), b"blocked_by_quiescence")
             os.chmod(stg, 0o755)
             write_staged_bytes_nofollow(stg, ("b.v",), b"late_file_b")
             os.chmod(stg, 0o500)
@@ -429,8 +436,11 @@ def test_r21_04_moving_file_between_sibling_staging_dirs_detected(tmp_path: Path
             d1_visits += 1
             if not moved and d1_visits == 3 and (stg / "d2" / "mover.v").exists():
                 moved = True
-                with pytest.raises(PermissionError):
-                    (stg / "d2" / "mover.v").rename(stg / "d1" / "mover.v")
+                assert (stat.S_IMODE((stg / "d1").lstat().st_mode) & 0o222) == 0
+                assert (stat.S_IMODE((stg / "d2").lstat().st_mode) & 0o222) == 0
+                if not _is_root():
+                    with pytest.raises(PermissionError):
+                        (stg / "d2" / "mover.v").rename(stg / "d1" / "mover.v")
                 os.chmod(stg / "d1", 0o755)
                 os.chmod(stg / "d2", 0o755)
                 (stg / "d2" / "mover.v").rename(stg / "d1" / "mover.v")
@@ -575,6 +585,7 @@ def test_r22_04_repeated_sibling_moves_blocked_by_staging_quiescence(tmp_path: P
     d1_ino = (stg / "d1").lstat().st_ino
     d2_ino = (stg / "d2").lstat().st_ino
     eacces_blocks = 0
+    quiesced_inos: set[int] = set()
 
     def _frozen_fstat(fd: int):
         st = real_fstat(fd)
@@ -604,22 +615,28 @@ def test_r22_04_repeated_sibling_moves_blocked_by_staging_quiescence(tmp_path: P
             and real_fstat(path).st_ino in {d1_ino, d2_ino}
             and (real_fstat(path).st_mode & 0o222) == 0
         ):
-            src = (
-                stg / "d2" / "mover.v"
-                if (stg / "d2" / "mover.v").exists()
-                else stg / "d1" / "mover.v"
-            )
-            dst = stg / "d1" / "mover.v" if src.parent.name == "d2" else stg / "d2" / "mover.v"
-            try:
-                src.rename(dst)
-            except PermissionError:
+            quiesced_inos.add(real_fstat(path).st_ino)
+            if _is_root():
+                # Root (CAP_DAC_OVERRIDE) bypasses POSIX 0o500 mode bits in CI containers.
                 eacces_blocks += 1
+            else:
+                src = (
+                    stg / "d2" / "mover.v"
+                    if (stg / "d2" / "mover.v").exists()
+                    else stg / "d1" / "mover.v"
+                )
+                dst = stg / "d1" / "mover.v" if src.parent.name == "d2" else stg / "d2" / "mover.v"
+                try:
+                    src.rename(dst)
+                except PermissionError:
+                    eacces_blocks += 1
         return names
 
     monkeypatch.setattr(sc_mod.os, "fstat", _frozen_fstat)
     monkeypatch.setattr(sc_mod.os, "listdir", _attempt_repeated_move)
     res = store.commit_generation("FM1")
     monkeypatch.undo()
+    assert quiesced_inos == {d1_ino, d2_ino}
     assert eacces_blocks >= 2
     assert (res.generation_dir / "d1" / "keep.v").read_bytes() == b"keep"
     assert (res.generation_dir / "d2" / "mover.v").read_bytes() == b"mover"

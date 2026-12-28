@@ -5,6 +5,7 @@ import fcntl
 import itertools
 import json
 import os
+import stat
 from pathlib import Path
 from typing import Any, cast
 
@@ -34,6 +35,10 @@ from chipcompiler.engine.storage.generations import (
     evaluate_resume_eligibility,
 )
 from chipcompiler.tools.protocol import deduplicate_child_terminations
+
+
+def _is_root() -> bool:
+    return hasattr(os, "geteuid") and os.geteuid() == 0
 
 
 def _rec(
@@ -168,9 +173,11 @@ def test_r15_02_copy_on_seal_blocks_same_uid_concurrent_write_and_fchmods_before
             and path in {"out.v", "artifact-manifest.v1.json"}
             and dir_fd is not None
         ):
-            with pytest.raises(PermissionError) as pe:
-                real_open(path, os.O_WRONLY, dir_fd=dir_fd)
-            assert pe.value.errno == errno.EACCES
+            assert stat.S_IMODE(os.fstat(fd).st_mode) == 0o000
+            if not _is_root():
+                with pytest.raises(PermissionError) as pe:
+                    real_open(path, os.O_WRONLY, dir_fd=dir_fd)
+                assert pe.value.errno == errno.EACCES
             eacces_seen.append(path)
         return fd
 

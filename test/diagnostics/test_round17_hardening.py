@@ -24,6 +24,10 @@ from chipcompiler.engine.storage.generations import (
 from chipcompiler.tools.protocol import deduplicate_child_terminations
 
 
+def _is_root() -> bool:
+    return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
 def test_r16_01_sealed_0555_blocks_retained_fd_move_and_protects_manifestless_or_eio_gc(
     tmp_path: Path, monkeypatch
 ):
@@ -40,16 +44,19 @@ def test_r16_01_sealed_0555_blocks_retained_fd_move_and_protects_manifestless_or
         write_staged_bytes_nofollow(stg, ("out.v",), payload)
         store_a.commit_generation(gid)
     s_mode = stat.S_IMODE((store_a.generations_root / "S").lstat().st_mode)
+    d_mode = stat.S_IMODE((store_a.generations_root / "D").lstat().st_mode)
     assert (s_mode & 0o222) == 0
-    s_fd = os.open(store_a.generations_root / "S", os.O_RDONLY | os.O_DIRECTORY)
-    d_fd = os.open(store_a.generations_root / "D", os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        with pytest.raises(PermissionError) as pe:
-            os.rename("out.v", "out.v", src_dir_fd=s_fd, dst_dir_fd=d_fd)
-        assert pe.value.errno == errno.EACCES
-    finally:
-        os.close(s_fd)
-        os.close(d_fd)
+    assert (d_mode & 0o222) == 0
+    if not _is_root():
+        s_fd = os.open(store_a.generations_root / "S", os.O_RDONLY | os.O_DIRECTORY)
+        d_fd = os.open(store_a.generations_root / "D", os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with pytest.raises(PermissionError) as pe:
+                os.rename("out.v", "out.v", src_dir_fd=s_fd, dst_dir_fd=d_fd)
+            assert pe.value.errno == errno.EACCES
+        finally:
+            os.close(s_fd)
+            os.close(d_fd)
 
     # (b) Moving S's artifact into manifestless D BEFORE enumeration suspends GC!
     step_b = tmp_path / "01_syn_b"
