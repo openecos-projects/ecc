@@ -81,6 +81,10 @@ def _expected() -> tuple[list[dict], list[str]]:
     return [{"key": _STRATEGY, "value": "AREA 2", "origin": "timing.over_provisioned"}], []
 
 
+def _patched_intervention(ws: Workspace) -> dict:
+    return next(i for i in ws.qor["diagnoses"][0]["interventions"] if i.get("param_patch"))
+
+
 def test_report_and_diagnosis_are_one_reference_and_never_a_command(ws, parameters):
     assert qor_hints(ws, parameters) == _expected()
     del ws.qor["prescriptions"]
@@ -90,7 +94,7 @@ def test_report_and_diagnosis_are_one_reference_and_never_a_command(ws, paramete
 
 def test_scoped_patches_resolve_only_in_the_named_step(ws, parameters):
     rx = ws.qor["prescriptions"][0]
-    del ws.qor["diagnoses"][0]["interventions"][0]["param_patch"]
+    del _patched_intervention(ws)["param_patch"]
     rx["rerun_from_step"] = "placement"
     for key in (_PADDING, _SCOPED):
         rx["param_patch"] = {key: 0}
@@ -114,7 +118,7 @@ def test_matching_combined_edits_are_intentionally_excluded_without_a_provenance
 ):
     rx = ws.qor["prescriptions"][0]
     rx["param_patch"][_SCOPED] = 1
-    ws.qor["diagnoses"][0]["interventions"][0]["param_patch"] = dict(rx["param_patch"])
+    _patched_intervention(ws)["param_patch"] = dict(rx["param_patch"])
     assert qor_hints(ws, parameters) == ([], ["qor_coupled_parameters"])
     del ws.qor["prescriptions"]
     assert qor_hints(ws, parameters) == ([], ["qor_coupled_parameters"])
@@ -123,14 +127,14 @@ def test_matching_combined_edits_are_intentionally_excluded_without_a_provenance
 def test_grouped_diagnosis_blocks_an_independent_prescription_for_just_one_member(ws, parameters):
     diagnosis = ws.qor["diagnoses"][0]
     diagnosis.pop("root_cause_code")
-    diagnosis["interventions"][0]["param_patch"][_SCOPED] = 1
+    _patched_intervention(ws)["param_patch"][_SCOPED] = 1
     assert qor_hints(ws, parameters) == ([], ["qor_coupled_parameters", "qor_unverified"])
 
 
 def test_grouped_diagnosis_keeps_a_distinct_single_parameter_reference(ws, parameters):
     diagnosis = ws.qor["diagnoses"][0]
     diagnosis.pop("root_cause_code")
-    diagnosis["interventions"][0]["param_patch"] = {_SCOPED: 1, "cts.max_fanout": 16}
+    _patched_intervention(ws)["param_patch"] = {_SCOPED: 1, "cts.max_fanout": 16}
     assert qor_hints(ws, parameters) == (_expected()[0], ["qor_coupled_parameters"])
 
 
@@ -177,7 +181,7 @@ def test_paths_and_command_text_never_leave_the_report(ws, parameters, tmp_path)
 
 def test_prior_report_cannot_smuggle_an_unknown_root_code(ws, parameters):
     ws.qor["prescriptions"][0]["root_cause_code"] = "../../private"
-    del ws.qor["diagnoses"][0]["interventions"][0]["param_patch"]
+    del _patched_intervention(ws)["param_patch"]
     assert qor_hints(ws, parameters) == ([], ["qor_unverified"])
 
 
@@ -225,9 +229,10 @@ def test_generation_pointer_must_match_its_head(ws, parameters):
 
 def test_same_states_are_insufficient_when_frozen_evidence_differs(ws, parameters):
     ext = ws.snapshot["qorSnapshotExtension"]
+    original_knob = ext["diagnoses"][0]["interventions"][0]["parameterKnob"]
     ext["diagnoses"][0]["interventions"][0]["parameterKnob"] = _PADDING
     assert qor_hints(ws, parameters) == ([], ["qor_stale"])
-    ext["diagnoses"][0]["interventions"][0]["parameterKnob"] = None
+    ext["diagnoses"][0]["interventions"][0]["parameterKnob"] = original_knob
     ext["qphys"]["timing"]["value"] = 0
     assert qor_hints(ws, parameters) == ([], ["qor_stale"])
 
@@ -285,7 +290,7 @@ def test_conflicting_single_values_do_not_escape_as_independent_hints(ws, parame
 
 def test_inspection_requires_no_edit_or_provenance_warning(ws, parameters):
     ws.qor["prescriptions"][0]["param_patch"] = {}
-    del ws.qor["diagnoses"][0]["interventions"][0]["param_patch"]
+    del _patched_intervention(ws)["param_patch"]
     assert qor_hints(ws, parameters) == ([], [])
 
 
@@ -293,7 +298,7 @@ def test_inspection_requires_no_edit_or_provenance_warning(ws, parameters):
 def test_invalid_scoped_integer_is_not_coerced(ws, parameters, value):
     rx = ws.qor["prescriptions"][0]
     rx.update(rerun_from_step="placement", param_patch={_SCOPED: value})
-    del ws.qor["diagnoses"][0]["interventions"][0]["param_patch"]
+    del _patched_intervention(ws)["param_patch"]
     assert qor_hints(ws, parameters) == ([], ["qor_unverified"])
 
 
@@ -308,7 +313,7 @@ def test_invalid_scoped_integer_is_not_coerced(ws, parameters, value):
 def test_report_cannot_restore_an_ineligible_or_free_text_option(ws, parameters, key, value):
     rx = ws.qor["prescriptions"][0]
     rx["param_patch"] = {key: value}
-    del ws.qor["diagnoses"][0]["interventions"][0]["param_patch"]
+    del _patched_intervention(ws)["param_patch"]
     parameters["records"].append(
         {
             "key": key,
@@ -362,7 +367,7 @@ def test_ambiguous_catalog_row_cannot_supply_a_hint(ws, parameters):
 def test_unscoped_catalog_entry_cannot_bypass_registered_step_scope(ws, parameters):
     rx = ws.qor["prescriptions"][0]
     rx.update(rerun_from_step="placement", param_patch={_PADDING: 0})
-    del ws.qor["diagnoses"][0]["interventions"][0]["param_patch"]
+    del _patched_intervention(ws)["param_patch"]
     parameters["records"][1].update(key=_PADDING, step=None)
     assert qor_hints(ws, parameters) == ([], ["qor_unverified"])
 
@@ -370,7 +375,7 @@ def test_unscoped_catalog_entry_cannot_bypass_registered_step_scope(ws, paramete
 def test_rerun_start_after_the_first_reader_cannot_supply_a_hint(ws, parameters):
     rx = ws.qor["prescriptions"][0]
     rx.update(rerun_from_step="sta")
-    intervention = ws.qor["diagnoses"][0]["interventions"][0]
+    intervention = _patched_intervention(ws)
     intervention["rerun_from_step"] = "sta"
     assert qor_hints(ws, parameters) == ([], ["qor_unverified"])
 

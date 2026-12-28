@@ -16,6 +16,7 @@ from chipcompiler.tools.ecc import ECCToolsModule, runner
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.clock_tree import clock_tree_stage_for_step
 from chipcompiler.tools.ecc.defview import run_defview
+from chipcompiler.tools.ecc.execution import database
 from chipcompiler.tools.geometry import is_geometry_artifact_ready
 from chipcompiler.utility import json_write
 from test.flow_fixture import current_flow_document
@@ -149,7 +150,7 @@ def test_headless_stage_only_completion_and_projection(
     tmp_path, native_snapshot, monkeypatch, step_name
 ):
     monkeypatch.setenv("ECC_GEOMETRY_MODE", "headless")
-    monkeypatch.setattr(runner, "publish_reused_geometry", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(database, "publish_reused_geometry", Mock(side_effect=AssertionError))
     workspace = Workspace(
         directory=tmp_path,
         design=OriginDesign(name="chip"),

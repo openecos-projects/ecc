@@ -145,11 +145,11 @@ def save_rcx_spef_feature_facts(workspace: Workspace, step: EccStep) -> bool:
     from chipcompiler.data.artifacts.spef import (
         find_spef_files,
         load_rcx_summary,
-        read_spef_electrical_summary,
         spef_candidates,
         spef_logical_stem,
         verify_spef_against_summary,
     )
+    from chipcompiler.tools.ecc import spef_io
     from chipcompiler.tools.ecc.rcx_artifacts import published_rcx_summary_path
 
     output_dir = step.output.dir or ""
@@ -176,7 +176,7 @@ def save_rcx_spef_feature_facts(workspace: Workspace, step: EccStep) -> bool:
             parse_failures.append({"corner": corner, "reason": "invalid_rcx_summary"})
             continue
         if entries is None:
-            summary = read_spef_electrical_summary(spef_path)
+            summary = spef_io.read_spef_electrical_summary(spef_path)
         else:
             try:
                 summary = verify_spef_against_summary(spef_path, entries).electrical

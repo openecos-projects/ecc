@@ -91,7 +91,9 @@ def _placement(files: dict[str, Path]):
 
 def save_placement_preview(geometry: Path, png: Path) -> None:
     try:
-        _, files = base_files(geometry)
+        fields, files = base_files(geometry)
+        if fields.get("schema_version", "1") != "1":
+            return
         image = _placement(files)
         if image is not None:
             buffer = BytesIO()

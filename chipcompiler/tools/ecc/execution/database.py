@@ -47,15 +47,18 @@ def _save_geometry_snapshot(
         return True
 
     stage = clock_tree_stage_for_step(workspace, step.name)
+    skip_thumbnail = skip_display_plots_requested(workspace)
     if headless_requested():
-        return save_headless(step, ecc_module, stage, clock_tree_graph)
+        return save_headless(
+            step, ecc_module, stage, clock_tree_graph, skip_thumbnail=skip_thumbnail
+        )
     (geometry_dir / "headless.json").unlink(missing_ok=True)
     exporter = getattr(getattr(ecc_module, "ecc", None), "export_geometry_drc_display", None)
     if publish_reused_geometry(workspace, step, drc_display_exporter=exporter):
         return True
     if not ecc_module.geometry_snapshot_save(
         output_dir=geometry_dir,
-        thumbnail_path=None if skip_display_plots_requested(workspace) else step.output.image,
+        thumbnail_path=None if skip_thumbnail else step.output.image,
         include_drc=step.name == StepEnum.DRC.value,
         clock_tree_stage=stage,
         clock_tree_graph=clock_tree_graph,

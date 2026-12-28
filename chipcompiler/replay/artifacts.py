@@ -2,9 +2,9 @@
 
 from pathlib import Path
 
+from chipcompiler.data.artifacts.geometry import manifest_version, read_manifest, side_files
 from chipcompiler.replay.integrity import fingerprint
 from chipcompiler.replay.storage import within
-from chipcompiler.tools.geometry import manifest_version, read_manifest, side_files
 
 
 def reference_geometry(source: Path) -> dict:

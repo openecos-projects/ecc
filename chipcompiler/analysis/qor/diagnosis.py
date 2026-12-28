@@ -420,9 +420,23 @@ def _opportunity_diagnoses(inputs, remedy: ActionablePrescription | None) -> lis
                             confidence="MEDIUM",
                             parameter_knob="design.frequency_mhz",
                             validation_procedure=validation,
-                            rerun_from_step=remedy.rerun_from_step if remedy else None,
-                            param_patch=remedy.param_patch if remedy else None,
-                        )
+                        ),
+                        *(
+                            [
+                                iv.make(
+                                    "Intervention hypothesis: downsize drive strengths or switch "
+                                    "synthesis strategy to recover power and area correlated "
+                                    "with the excess margin.",
+                                    iv.TIER_3,
+                                    confidence="MEDIUM",
+                                    validation_procedure=validation,
+                                    rerun_from_step=remedy.rerun_from_step,
+                                    param_patch=remedy.param_patch,
+                                )
+                            ]
+                            if remedy and remedy.param_patch
+                            else []
+                        ),
                     ],
                     intervention_confidence="MEDIUM",
                     validation_required=validation,

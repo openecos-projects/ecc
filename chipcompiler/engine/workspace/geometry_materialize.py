@@ -8,11 +8,14 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from chipcompiler.data import StateEnum, StepEnum, load_workspace
+from chipcompiler.data.artifacts.names import GEOMETRY_MANIFEST_FILENAME
 from chipcompiler.data.flow.document import load_flow_document
-from chipcompiler.data.handshake import ResponseStatus, load_response
+from chipcompiler.data.handshake.codec import load_response
+from chipcompiler.data.handshake.messages import ResponseStatus
 from chipcompiler.data.step import recorded_step_directory
-from chipcompiler.tools.ecc.builder import GEOMETRY_MANIFEST_FILENAME, build_step
+from chipcompiler.data.types import StateEnum, StepEnum
+from chipcompiler.storage.workspace import load_workspace
+from chipcompiler.tools.ecc.builder import build_step
 from chipcompiler.tools.geometry import (
     check_version,
     declared_def,

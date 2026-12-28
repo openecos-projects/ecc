@@ -380,7 +380,8 @@ read_sta_power_summary_json sta_power_summary_payload"""
 StaQorSummary StaTimingPaths _nonnegative_int _safe_dir_name
 parse_sta_report_violating_endpoints sta_violation_coverage
 configured_sta_artifact_directories read_sta_qor_summary read_sta_timing_paths
-sta_artifact_directory sta_qor_summary_paths sta_timing_paths_paths target_frequency_record"""
+sta_artifact_directory sta_qor_summary_paths sta_timing_paths_paths target_frequency_record
+target_period_ns"""
 "data.artifacts.names" = """
 POST_SYNTHESIS_STA_CORNER STA_POWER_REPORT_FILENAME STA_POWER_SUMMARY_FILENAME
 STA_QOR_SUMMARY_FILENAME STA_REPORT_FILENAMES STA_TIMING_PATHS_FILENAME temperature_token"""

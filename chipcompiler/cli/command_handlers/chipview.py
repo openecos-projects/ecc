@@ -16,7 +16,7 @@ from chipcompiler.cli.core.types import CommandContext, CommandResult
 from chipcompiler.cli.inspection.discovery import resolve_workspace_path
 from chipcompiler.data.artifacts.names import GEOMETRY_MANIFEST_PATH
 from chipcompiler.data.step import recorded_step_directory
-from chipcompiler.tools.ecc.geometry_materialize import materialize_step_geometry
+from chipcompiler.engine.workspace.geometry_materialize import materialize_step_geometry
 from chipcompiler.tools.geometry import validate_manifest
 
 _STARTUP_CHECK_SECONDS = 0.8
