@@ -18,14 +18,12 @@ sha256 = "c2951a9edec4fce4aecbb6e893c9f30777ef6e506d6dbb20581c7251cf9501b2"
 
 [kepler-formal]
 repo = "openecos-projects/kepler-formal"
-workflow = "package.yml"
+release = "v0.5.0-nightly.20260929"
 version = "0.5.0"
-run_id = 36442480272
 git_commit = "92759a6cbf58aafb4905de099c862698b2d686fc"
-artifact = "kepler-formal-linux-x64"
-archive = "kepler-formal-linux-x64.tar.gz"
-root_marker = "bin/kepler-formal"
-sha256 = "f8e0e728c23d5eff49a6eb89a9f5e0e8b17274dc07c09042dccd16cceb411bfa"
+archive = "kepler-formal-0.5.0-nightly.20260929-linux-x86_64.tar.gz"
+root_marker = "kepler-formal"
+sha256 = "1e8ed98e1a635bc21497b63a89cf96410a7a5489d016ea29e7da69c96d9673ae"
 
 [pdk]
 # Public source commit and matching supplemental assets.

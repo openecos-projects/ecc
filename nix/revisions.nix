@@ -24,11 +24,9 @@ let
     ];
     kepler-formal = [
       "repo"
-      "workflow"
+      "release"
       "version"
-      "run_id"
       "git_commit"
-      "artifact"
       "archive"
       "root_marker"
       "sha256"
@@ -93,14 +91,6 @@ let
     section: builtins.match "[0-9a-f]{40}" manifest.${section}.git_commit == null
   ) commitSections;
 
-  badRunIds =
-    lib.filter
-      (section: !(builtins.isInt manifest.${section}.run_id) || manifest.${section}.run_id <= 0)
-      [
-        "sizer"
-        "kepler-formal"
-      ];
-
   checked =
     if missing != [ ] then
       throw "revision.toml missing required fields: ${lib.concatStringsSep ", " missing}"
@@ -112,8 +102,10 @@ let
       throw "revision.toml has invalid SHA-256 values in: ${lib.concatStringsSep ", " badSha}"
     else if badCommits != [ ] then
       throw "revision.toml has invalid Git commits in: ${lib.concatStringsSep ", " badCommits}"
-    else if badRunIds != [ ] then
-      throw "revision.toml has invalid run IDs in: ${lib.concatStringsSep ", " badRunIds}"
+    else if !(builtins.isInt manifest.sizer.run_id) || manifest.sizer.run_id <= 0 then
+      throw "revision.toml has an invalid sizer.run_id"
+    else if manifest.kepler-formal.release == "" then
+      throw "revision.toml requires a pinned kepler-formal release"
     else
       manifest;
 
