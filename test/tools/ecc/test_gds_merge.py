@@ -265,3 +265,215 @@ def test_partial_merge_names_masters_and_counts_instances(tmp_path, name):
     assert json.loads(step.output.gds.with_suffix(".merge.json").read_text())[
         "unmerged_abstract_masters"
     ] == [{"master": "SRAM", "instance_count": 2}]
+
+
+@pytest.mark.parametrize("name", ["filler", "harden"])
+def test_streamout_discovers_hardened_macro_siblings(tmp_path, name):
+    import json
+
+    from chipcompiler.tools.ecc.gds_merge import (
+        gds_completeness_item,
+        workspace_gds_libraries,
+    )
+
+    base = tmp_path / "std.gds"
+    _write_library(base, ["INV"])
+
+    cores = ["case1_counter", "case2_alu", "case3_shift"]
+    lefs = []
+    layouts = []
+    for core in cores:
+        lef = tmp_path / f"{core}_harden.lef"
+        lef.write_text(f"MACRO {core}\n CLASS BLOCK ;\nEND {core}\n")
+        sibling = lef.with_suffix(".gds")
+        _write_library(sibling, [core])
+        lefs.append(lef)
+        layouts.append(sibling)
+
+    workspace = Workspace(
+        directory=tmp_path,
+        pdk=PDK(gds=[base], lefs=lefs),
+        design=OriginDesign(name="mpc"),
+    )
+    design = tmp_path / f"mpc_{name}.gds"
+    step = EccStep(name=name, output=EccOutput(gds=design))
+    _write_abstract_design(design, ["INV", *cores])
+
+    assert pdk_gds_files(workspace.pdk) == [base]
+    assert workspace_gds_libraries(workspace) == [base, *[p.resolve() for p in layouts]]
+    assert merge_pdk_cell_layouts(workspace, step)
+
+    metadata = json.loads(design.with_suffix(".merge.json").read_text())
+    assert metadata["status"] == "complete"
+    assert metadata["merged_count"] == 4
+    assert metadata["missing_count"] == 0
+    assert gds_completeness_item(name, design, design.name) is None
+
+    layout = db.Layout()
+    layout.read(str(design))
+    active = layout.find_layer(*ACTIVE)
+    assert all(layout.cell(f"Master_{core}").shapes(active).size() == 1 for core in cores)
+
+
+def test_explicit_macro_layout_wins_over_sibling(tmp_path):
+    from chipcompiler.tools.ecc.gds_merge import workspace_gds_libraries
+
+    lef = tmp_path / "ram_harden.lef"
+    lef.write_text("MACRO RAM\n CLASS BLOCK ;\nEND RAM\n")
+    sibling = lef.with_suffix(".gds")
+    _write_library(sibling, ["RAM"])
+
+    explicit = tmp_path / "explicit.gds"
+    layout = db.Layout()
+    layout.dbu = 0.001
+    layer = layout.layer(84, 1)
+    layout.create_cell("RAM").shapes(layer).insert(db.Box(0, 0, 200, 200))
+    layout.write(str(explicit))
+
+    workspace = Workspace(
+        directory=tmp_path,
+        pdk=PDK(gds=[explicit], lefs=[lef]),
+        design=OriginDesign(name="chip"),
+    )
+    assert workspace_gds_libraries(workspace) == [explicit]
+
+    design = tmp_path / "chip_harden.gds"
+    step = EccStep(name=StepEnum.HARDEN.value, output=EccOutput(gds=design))
+    _write_abstract_design(design, ["RAM"])
+    assert merge_pdk_cell_layouts(workspace, step)
+    merged = db.Layout()
+    merged.read(str(design))
+    ram_cell = merged.cell("Master_RAM")
+    assert merged.find_layer(84, 1) is not None
+    assert ram_cell.shapes(merged.find_layer(84, 1)).size() == 1
+    assert merged.find_layer(*ACTIVE) is None
+
+
+def test_macro_sibling_validation_and_isolation_guards(tmp_path):
+    import gzip
+    import json
+
+    from chipcompiler.diagnostics.core.model import StepDiagnosticError
+    from chipcompiler.tools.ecc.gds_merge import (
+        gds_merge_metadata_path,
+        missing_macro_layouts,
+        workspace_gds_libraries,
+    )
+
+    # 1. CORE/PAD-only LEFs never trigger sibling discovery.
+    std_lef = tmp_path / "std.lef"
+    std_lef.write_text("MACRO INV\n CLASS CORE ;\nEND INV\nMACRO PAD\n CLASS PAD ;\nEND PAD\n")
+    _write_library(std_lef.with_suffix(".gds"), ["INV", "PAD"])
+    std_ws = Workspace(directory=tmp_path, pdk=PDK(gds=[], lefs=[std_lef]))
+    assert workspace_gds_libraries(std_ws) == []
+
+    # 2. Wrong-name or nested-only match in sibling remains missing.
+    bad_lef = tmp_path / "nested.lef"
+    bad_lef.write_text("MACRO TARGET\n CLASS BLOCK ;\nEND TARGET\n")
+    nested = db.Layout()
+    nested.dbu = 0.001
+    top = nested.create_cell("WRAPPER")
+    child = nested.create_cell("TARGET")
+    child.shapes(nested.layer(*ACTIVE)).insert(db.Box(0, 0, 100, 100))
+    top.insert(db.CellInstArray(child.cell_index(), db.Trans(0, 0)))
+    nested.write(str(bad_lef.with_suffix(".gds")))
+    assert missing_macro_layouts([bad_lef], []) == ["TARGET"]
+
+    # 3. Sibling declaring A with an internal B cannot satisfy missing B.
+    lef_a = tmp_path / "macro_a.lef"
+    lef_a.write_text("MACRO A\n CLASS BLOCK ;\nEND A\n")
+    gds_a = lef_a.with_suffix(".gds")
+    la = db.Layout()
+    la.dbu = 0.001
+    cell_a = la.create_cell("A")
+    cell_b = la.create_cell("B")
+    cell_b.shapes(la.layer(*ACTIVE)).insert(db.Box(0, 0, 50, 50))
+    cell_a.insert(db.CellInstArray(cell_b.cell_index(), db.Trans(0, 0)))
+    la.write(str(gds_a))
+
+    lef_b = tmp_path / "macro_b.lef"
+    lef_b.write_text("MACRO B\n CLASS BLOCK ;\nEND B\n")
+    ws_ab = Workspace(directory=tmp_path, pdk=PDK(gds=[], lefs=[lef_a, lef_b]))
+    design_ab = tmp_path / "ab_harden.gds"
+    _write_abstract_design(design_ab, ["A", "B"])
+    step_ab = EccStep(name=StepEnum.HARDEN.value, output=EccOutput(gds=design_ab))
+    assert merge_pdk_cell_layouts(ws_ab, step_ab)
+    meta_ab = json.loads(gds_merge_metadata_path(design_ab).read_text())
+    assert meta_ab["status"] == "partial"
+    assert [entry["master"] for entry in meta_ab["unmerged_abstract_masters"]] == ["B"]
+
+    # 4. Gzipped LEF resolves sibling .gds.
+    gz_lef = tmp_path / "gzblock.lef.gz"
+    with gzip.open(gz_lef, "wt") as stream:
+        stream.write("MACRO GZBLOCK\n CLASS BLOCK ;\nEND GZBLOCK\n")
+    _write_library(tmp_path / "gzblock.gds", ["GZBLOCK"])
+    assert missing_macro_layouts([gz_lef], []) == []
+
+    # 5. Incomplete child merge sidecar prevents automatic sibling acceptance.
+    inc_lef = tmp_path / "inc_harden.lef"
+    inc_lef.write_text("MACRO INC\n CLASS BLOCK ;\nEND INC\n")
+    inc_gds = inc_lef.with_suffix(".gds")
+    _write_library(inc_gds, ["INC"])
+    gds_merge_metadata_path(inc_gds).write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "status": "partial",
+                "merged_count": 1,
+                "missing_count": 1,
+                "gds_sha256": "0" * 64,
+                "advisory": "incomplete child",
+            }
+        )
+    )
+    assert missing_macro_layouts([inc_lef], []) == ["INC"]
+
+    # 6. Missing declared pdk.gds still raises harden missing_pdk_gds even with a valid sibling.
+    ws_missing = Workspace(
+        directory=tmp_path,
+        pdk=PDK(gds=[tmp_path / "declared_missing.gds"], lefs=[lef_a]),
+    )
+    design_missing = tmp_path / "missing_harden.gds"
+    _write_abstract_design(design_missing, ["A"])
+    with pytest.raises(StepDiagnosticError) as exc:
+        merge_pdk_cell_layouts(
+            ws_missing, EccStep(name=StepEnum.HARDEN.value, output=EccOutput(gds=design_missing))
+        )
+    assert exc.value.error.facts is not None
+    assert exc.value.error.facts["reason"] == "missing_pdk_gds"
+
+
+def test_macro_copy_tree_preserves_colliding_subcells(tmp_path):
+    base = tmp_path / "std.gds"
+    _write_library(base, ["INV"])
+
+    def _write_core_with_inv(path, core_name, width):
+        layout = db.Layout()
+        layout.dbu = 0.001
+        active = layout.layer(*ACTIVE)
+        top = layout.create_cell(core_name)
+        inv = layout.create_cell("Master_INV")
+        inv.shapes(active).insert(db.Box(0, 0, width, width))
+        top.insert(db.CellInstArray(inv.cell_index(), db.Trans(0, 0)))
+        layout.write(str(path))
+
+    lefs = []
+    for name, width in (("CORE1", 200), ("CORE2", 300)):
+        lef = tmp_path / f"{name}_harden.lef"
+        lef.write_text(f"MACRO {name}\n CLASS BLOCK ;\nEND {name}\n")
+        _write_core_with_inv(lef.with_suffix(".gds"), name, width)
+        lefs.append(lef)
+
+    design = tmp_path / "top_harden.gds"
+    _write_abstract_design(design, ["INV", "CORE1", "CORE2"])
+    ws = Workspace(directory=tmp_path, pdk=PDK(gds=[base], lefs=lefs))
+    assert merge_pdk_cell_layouts(
+        ws, EccStep(name=StepEnum.HARDEN.value, output=EccOutput(gds=design))
+    )
+
+    reloaded = db.Layout()
+    reloaded.read(str(design))
+    assert [cell.name for cell in reloaded.top_cells()] == ["top"]
+    assert reloaded.cell("Master_INV").bbox() == db.Box(0, 0, 100, 100)
+    assert reloaded.cell("Master_CORE1").bbox() == db.Box(0, 0, 200, 200)
+    assert reloaded.cell("Master_CORE2").bbox() == db.Box(0, 0, 300, 300)

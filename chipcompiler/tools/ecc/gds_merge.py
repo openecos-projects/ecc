@@ -104,8 +104,28 @@ def pdk_gds_files(pdk: PDK, *, include_bondpad: bool = False) -> list[Path]:
     return libraries
 
 
-def workspace_gds_libraries(workspace: Workspace) -> list[Path]:
-    """Effective PDK GDS libraries for *workspace*, adding ``bondpad_gds`` when enabled."""
+def missing_declared_gds_paths(workspace: Workspace) -> list[str]:
+    """Return declared PDK/bondpad GDS library paths that are missing on disk."""
+    from chipcompiler.data.workspace.floorplan_pdn import (
+        read_native_bondpad_settings,
+        workspace_floorplan_config_path,
+    )
+
+    missing = [str(path) for path in workspace.pdk.gds if not Path(path).is_file()]
+    native_enabled, _ = read_native_bondpad_settings(
+        workspace_floorplan_config_path(workspace), strict=False
+    )
+    if (
+        native_enabled
+        and workspace.pdk.bondpad_gds is not None
+        and not Path(workspace.pdk.bondpad_gds).is_file()
+    ):
+        missing.append(str(workspace.pdk.bondpad_gds))
+    return missing
+
+
+def workspace_gds_sources(workspace: Workspace) -> tuple[list[Path], dict[Path, set[str]]]:
+    """Return base PDK GDS libraries plus discovered sibling macro GDS layouts."""
     from chipcompiler.data.workspace.floorplan_pdn import (
         read_native_bondpad_settings,
         workspace_floorplan_config_path,
@@ -114,7 +134,24 @@ def workspace_gds_libraries(workspace: Workspace) -> list[Path]:
     native_enabled, _ = read_native_bondpad_settings(
         workspace_floorplan_config_path(workspace), strict=False
     )
-    return pdk_gds_files(workspace.pdk, include_bondpad=native_enabled)
+    base = pdk_gds_files(workspace.pdk, include_bondpad=native_enabled)
+    discovered, _ = _resolve_macro_layouts(workspace.pdk.lefs, base)
+    return base, discovered
+
+
+def workspace_gds_libraries(workspace: Workspace) -> list[Path]:
+    """Effective GDS libraries for *workspace*, including bondpad and sibling macro GDS."""
+    base, discovered = workspace_gds_sources(workspace)
+    return [*base, *discovered]
+
+
+def _sibling_macro_gds(lef: Path) -> Path:
+    stem = lef.with_suffix("") if lef.suffix.lower() == ".gz" else lef
+    return stem.with_suffix(".gds")
+
+
+def _has_unresolved_ghost_descendant(layout, cell) -> bool:
+    return any(layout.cell(idx).is_ghost_cell() for idx in cell.called_cells())
 
 
 def _block_masters(path: Path) -> set[str]:
@@ -133,11 +170,35 @@ def _block_masters(path: Path) -> set[str]:
     return masters
 
 
-def missing_macro_layouts(lefs: Iterable[Path], libraries: Iterable[Path]) -> list[str]:
-    """Check names available to stream-out, without loading layout geometry."""
-    missing = {name for lef in lefs for name in _block_masters(lef)}
+def _resolve_macro_layouts(
+    lefs: Iterable[Path],
+    libraries: list[Path],
+    *,
+    check_all: bool = False,
+) -> tuple[dict[Path, set[str]], list[str]]:
+    """Resolve uncovered LEF BLOCK masters from sibling GDS files."""
+    candidates: dict[Path, set[str]] = {}
+    missing: set[str] = set()
+    configured = {path.resolve() for path in libraries}
+
+    for lef in lefs:
+        lef_path = Path(lef)
+        sibling = _sibling_macro_gds(lef_path)
+        resolved_sibling = sibling.resolve()
+        candidate = (
+            sibling.is_file()
+            and resolved_sibling != lef_path.resolve()
+            and resolved_sibling not in configured
+        )
+        if not check_all and (not candidate or not lef_path.is_file()):
+            continue
+        names = _block_masters(lef_path)
+        missing.update(names)
+        if names and candidate:
+            candidates.setdefault(resolved_sibling, set()).update(names)
+
     if not missing:
-        return []
+        return {}, []
 
     import klayout.db as db
 
@@ -150,14 +211,43 @@ def missing_macro_layouts(lefs: Iterable[Path], libraries: Iterable[Path]) -> li
             cell.name for cell in layout.each_cell() if not cell.is_ghost_cell()
         )
         if not missing:
-            break
-    return sorted(missing)
+            return {}, []
+
+    discovered: dict[Path, set[str]] = {}
+    for path, declared in candidates.items():
+        wanted = declared & missing
+        if not wanted:
+            continue
+        if gds_merge_metadata_path(path).exists() and harden_gds_merge_advisory(path):
+            continue
+        layout = db.Layout()
+        layout.read(str(path), options)
+        matched = {
+            cell.name
+            for cell in layout.top_cells()
+            if cell.name in wanted
+            and not cell.is_ghost_cell()
+            and not _has_unresolved_ghost_descendant(layout, cell)
+        }
+        if matched:
+            discovered[path] = matched
+            missing -= matched
+
+    return discovered, sorted(missing)
+
+
+def missing_macro_layouts(lefs: Iterable[Path], libraries: Iterable[Path]) -> list[str]:
+    """Check names available to stream-out, without loading layout geometry."""
+    _, missing = _resolve_macro_layouts(lefs, list(libraries), check_all=True)
+    return missing
 
 
 def merge_pdk_gds(
     gds_path: str | Path,
     library_paths: Iterable[str | Path],
     logger: Logger | logging.Logger | None = None,
+    *,
+    macro_cells: Mapping[Path, set[str]] | None = None,
 ) -> GdsMergeResult:
     """Replace every ``Master_<cell>`` in ``gds_path`` with the full layout from the libraries.
 
@@ -171,6 +261,9 @@ def merge_pdk_gds(
     log = logger or logging.getLogger(__name__)
     gds_path = Path(gds_path)
     result = GdsMergeResult()
+    resolved_macro_cells = (
+        {Path(path).resolve(): cells for path, cells in macro_cells.items()} if macro_cells else {}
+    )
 
     layout = db.Layout()
     layout.read(str(gds_path))
@@ -186,16 +279,29 @@ def merge_pdk_gds(
     for library_path in library_paths:
         if not pending:
             break
+        lib_path = Path(library_path)
+        allowed = resolved_macro_cells.get(lib_path.resolve())
         library = db.Layout()
-        library.read(str(library_path))
-        for name in [name for name in pending if library.has_cell(name)]:
+        library.read(str(lib_path))
+        for name in list(pending):
+            if allowed is not None and name not in allowed:
+                continue
+            source = library.cell(name)
+            if source is None or source.is_ghost_cell():
+                continue
+            if allowed is not None and (
+                not source.is_top()
+                or source.bbox().empty()
+                or _has_unresolved_ghost_descendant(library, source)
+            ):
+                continue
             pending.pop(name)
             master = masters[name]
             for layer_idx in layout.layer_indexes():
                 info = layout.get_info(layer_idx)
                 if (info.layer, info.datatype) not in _PRESERVED_MASTER_LAYERS:
                     master.shapes(layer_idx).clear()
-            master.copy_tree(library.cell(name))
+            master.copy_tree(source)
             result.merged.append(name)
 
     result.missing = sorted(pending)
@@ -353,21 +459,8 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
         return True
     if harden:
         from chipcompiler.analysis.diagnostics.origin import tool_error
-        from chipcompiler.data.workspace.floorplan_pdn import (
-            read_native_bondpad_settings,
-            workspace_floorplan_config_path,
-        )
 
-        missing = [str(path) for path in workspace.pdk.gds if not Path(path).is_file()]
-        native_enabled, _ = read_native_bondpad_settings(
-            workspace_floorplan_config_path(workspace), strict=False
-        )
-        if (
-            native_enabled
-            and workspace.pdk.bondpad_gds is not None
-            and not Path(workspace.pdk.bondpad_gds).is_file()
-        ):
-            missing.append(str(workspace.pdk.bondpad_gds))
+        missing = missing_declared_gds_paths(workspace)
         if missing:
             raise tool_error(
                 "harden.export_failed",
@@ -376,14 +469,19 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
                 "Declared PDK GDS libraries are missing",
                 {"paths": missing, "reason": "missing_pdk_gds"},
             )
-    libraries = workspace_gds_libraries(workspace)
-    if not libraries and not harden:
-        workspace.logger.warning(
-            "No PDK GDS libraries configured (pdk.gds); %s keeps abstract cells", gds_path
-        )
-        return True
     try:
-        result = merge_pdk_gds(gds_path, libraries, workspace.logger) if libraries else None
+        base, discovered = workspace_gds_sources(workspace)
+        libraries = [*base, *discovered]
+        if not libraries and not harden:
+            workspace.logger.warning(
+                "No PDK GDS libraries configured (pdk.gds); %s keeps abstract cells", gds_path
+            )
+            return True
+        result = (
+            merge_pdk_gds(gds_path, libraries, workspace.logger, macro_cells=discovered)
+            if libraries
+            else None
+        )
     except Exception as exc:
         if harden:
             from chipcompiler.analysis.diagnostics.origin import tool_error

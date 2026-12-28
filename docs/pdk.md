@@ -216,6 +216,10 @@ flows that include `filler` or `harden`. A missing layout produces a
 library produces `macro_gds_unverified`. Warnings are advisory because
 a LEF may also describe unused macros. Existing file validation still applies.
 
-For any listed block used by the design, include its physical layout in
-`pdk.gds`. Preserve the standard-cell and IO libraries when setting the full
-list. Repeat `ecc pdk verify --json` and review the merge report after hardening.
+For any listed block used by the design, either keep its verified sibling
+`<name>.gds` next to the macro LEF (for example `<core>_harden.gds` beside
+`<core>_harden.lef`, containing a matching top cell) or include its physical
+layout explicitly in `pdk.gds` (explicit `pdk.gds` definitions take precedence
+over sibling discovery). Preserve the standard-cell and IO libraries when
+setting the full list. Repeat `ecc pdk verify --json` and review the merge
+report after hardening.
