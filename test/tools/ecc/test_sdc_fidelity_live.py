@@ -2,7 +2,9 @@
 
 Nothing here is read from a checked-in capture. Each case is evaluated by iSTA
 itself and the two evidence documents are compared to the hand-written oracle in
-:mod:`test.tools.ecc.sdc_fidelity_matrix` before the fixture ends.
+:mod:`test.tools.ecc.sdc_fidelity_matrix` before the fixture ends. TA-1 goes one
+step further and runs analysis, so the hand-computed slack is checked against what
+the engine actually reaches - and so is the decomposition each path breaks into.
 
 The design is the bundled micro-design in ``fixtures/sdc_micro`` - Liberty, LEF
 and netlist all ship with the tests - so **no external PDK is involved** and the
@@ -11,9 +13,9 @@ failure, not a skip: the harness that certifies constraint fidelity must not be
 the thing that quietly stops running.
 
 "iSTA" here means the **source build** (plan §8, Job A). The evidence documents
-come from ``ecc_py.sdc_trace_json`` / ``ecc_py.sdc_model_json``, which only exist
-in an ecc-tools build that carries the fidelity exports; a stale or wheel-only
-build fails this test rather than passing on old behaviour.
+come from ``ecc_py.sdc_trace_json`` / ``ecc_py.sdc_model_json`` / ``ecc_py.sta_slack``,
+which only exist in an ecc-tools build that carries the fidelity exports; a stale
+or wheel-only build fails this test rather than passing on old behaviour.
 """
 
 import importlib
@@ -23,6 +25,12 @@ from pathlib import Path
 import pytest
 
 from chipcompiler.data.timing.compare import compare_documents
+from chipcompiler.data.timing.timing_assert import (
+    CASE_CLOCK,
+    CASE_CONSTRAINTS,
+    TIMING_CASES,
+    check_timing,
+)
 from test.tools.ecc.sdc_fidelity_matrix import MATRIX, Case
 
 MICRO = Path(__file__).parent / "fixtures" / "sdc_micro"
@@ -40,7 +48,15 @@ def _ecc_py():
 
     missing = [
         name
-        for name in ("sdc_trace_json", "sdc_model_json", "db_init", "verilog_init", "init_sta")
+        for name in (
+            "sdc_trace_json",
+            "sdc_model_json",
+            "sta_slack",
+            "db_init",
+            "verilog_init",
+            "init_sta",
+            "run_sta",
+        )
         if not hasattr(ecc_py, name)
     ]
     assert not missing, (
@@ -51,60 +67,75 @@ def _ecc_py():
     return ecc_py
 
 
-def _write_db_config(work: Path) -> Path:
+@pytest.fixture(scope="module")
+def micro_design(tmp_path_factory):
+    """Load the bundled micro-design once; each case then swaps the SDC.
+
+    Yields two callables. ``evaluate`` returns the two fidelity documents;
+    ``measure`` runs analysis and returns the slack rows. A rejected load is an
+    expected outcome for some fixtures, so neither asserts the init result - the
+    oracle says what must happen.
+    """
+    ecc_py = _ecc_py()
+    work = tmp_path_factory.mktemp("sdc_micro")
+    (work / "output").mkdir()
+    max_lib, min_lib = str(MICRO / "micro_max.lib"), str(MICRO / "micro_min.lib")
+
     config = {
         "INPUT": {
             "tech_lef_path": str(MICRO / "micro.tech.lef"),
             "lef_paths": [str(MICRO / "micro.cells.lef")],
             "def_path": "",
             "verilog_path": str(MICRO / "micro.v"),
-            "lib_path": [str(MICRO / "micro_max.lib")],
+            "lib_path": [max_lib, min_lib],
             "sdc_path": "",
             "spef": "",
         },
         "OUTPUT": {"output_dir_path": str(work / "output")},
         "LayerSettings": {"routing_layer_1st": "M1"},
     }
-    path = work / "db.json"
-    path.write_text(json.dumps(config, indent=2))
-    return path
-
-
-@pytest.fixture(scope="module")
-def micro_design(tmp_path_factory):
-    """Load the bundled micro-design once; every case then just swaps the SDC."""
-    ecc_py = _ecc_py()
-    work = tmp_path_factory.mktemp("sdc_micro")
-    (work / "output").mkdir()
-    db_config = _write_db_config(work)
+    db_config = work / "db.json"
+    db_config.write_text(json.dumps(config, indent=2))
 
     assert ecc_py.db_init(config_path=str(db_config), output_path=str(work / "output")) is True
     assert ecc_py.tech_lef_init(str(MICRO / "micro.tech.lef")) is True
     assert ecc_py.lef_init([str(MICRO / "micro.cells.lef")]) is True
     assert ecc_py.verilog_init(str(MICRO / "micro.v"), TOP) is True
-    assert ecc_py.lib_init([str(MICRO / "micro_max.lib")]) is True
+    assert ecc_py.lib_init([max_lib, min_lib]) is True
 
-    def evaluate(sdc_text: str) -> tuple[str, str]:
+    def _start(sdc_text: str) -> None:
         sdc = work / "case.sdc"
         sdc.write_text(sdc_text)
         assert ecc_py.sdc_init(str(sdc)) is True
-        # A rejected load is an expected outcome for some fixtures, so the return
-        # value is not asserted here - the oracle says what must happen.
         ecc_py.init_sta(
-            "", {"-temp_directory_path": str(work / "output" / "sta"), "-thread_number": "2"}
+            "",
+            {"-temp_directory_path": str(work / "output" / "sta"), "-thread_number": "2"},
+            [min_lib],
         )
+
+    def evaluate(sdc_text: str) -> tuple[str, str]:
+        _start(sdc_text)
         try:
             return str(ecc_py.sdc_trace_json()), str(ecc_py.sdc_model_json())
         finally:
             ecc_py.destroy_sta()
 
-    return evaluate
+    def measure(sdc_text: str) -> list[dict]:
+        _start(sdc_text)
+        try:
+            assert ecc_py.run_sta() is True
+            return [dict(row) for row in ecc_py.sta_slack()]
+        finally:
+            ecc_py.destroy_sta()
+
+    return evaluate, measure
 
 
 @pytest.mark.parametrize("case", MATRIX, ids=lambda case: case.name)
 def test_live_evidence_meets_the_hand_oracle(micro_design, case: Case):
     """iSTA must reach what a human wrote down, on evidence produced just now."""
-    trace_document, model_document = micro_design(case.sdc)
+    evaluate, _ = micro_design
+    trace_document, model_document = evaluate(case.sdc)
     comparison = compare_documents(trace_document, model_document, case.oracle)
 
     assert comparison.load == case.oracle.load_status, (
@@ -123,3 +154,16 @@ def test_live_evidence_meets_the_hand_oracle(micro_design, case: Case):
             f"{case.name}/{expectation.id}: {problem}\n  detail: {finding.detail}\n"
             f"  trace: {trace_document}\n  model: {model_document}"
         )
+
+
+@pytest.mark.parametrize("expectation", TIMING_CASES, ids=lambda case: case.name)
+def test_ta1_slack_matches_the_hand_computation(micro_design, expectation):
+    """TA-1 (plan §4.3): the slack a human computed, and the arcs it came from.
+
+    Checking only the sum would let a wrong decomposition pass - 1.0 + 3.0 and
+    0.8 + 3.2 are both 4.0. Both are asserted.
+    """
+    _, measure = micro_design
+    rows = measure(CASE_CLOCK + CASE_CONSTRAINTS[expectation.name])
+    problems = check_timing(rows, expectation)
+    assert not problems, "\n".join(problems) + f"\n  rows: {rows}"
