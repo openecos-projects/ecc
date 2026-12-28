@@ -128,8 +128,14 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          FULL_TAG: ${{ steps.version.outputs.full_tag }}
         run: |
-          gh release create "${{ steps.version.outputs.full_tag }}" \
-            --title "ecc ${{ steps.version.outputs.full_tag }}" \
+          RELEASE_ARGS=()
+          if [[ "$FULL_TAG" == *-* ]]; then
+            RELEASE_ARGS+=(--prerelease --latest=false)
+          fi
+          gh release create "$FULL_TAG" \
+            --title "ecc $FULL_TAG" \
             --notes-file release-notes.md \
+            "${RELEASE_ARGS[@]}" \
             dist/release/ecc-cli-linux-x86_64.tar.gz

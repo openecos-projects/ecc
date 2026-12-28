@@ -521,7 +521,7 @@ wheels = [
 
 [[package]]
 name = "ecc"
-version = "0.1.0a12"
+version = "0.2.0a1"
 source = { editable = "." }
 dependencies = [
     { name = "ecc-dreamplace" },
