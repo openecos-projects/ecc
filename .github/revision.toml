@@ -19,10 +19,10 @@ sha256 = "c2951a9edec4fce4aecbb6e893c9f30777ef6e506d6dbb20581c7251cf9501b2"
 [placeopt]
 repo = "openecos-projects/ecc-placeopt"
 release = "v0.1.0"
-git_commit = "d833d89375cf784bac19a9ff5df9914fc89c34b5"
+git_commit = "a3e4fa3b690999c519344690572cf70a002868e9"
 archive = "ecc-placeopt-v0.1.0-linux-x86_64-cpu.tar.gz"
 root_marker = "bin/ecc-placeopt"
-sha256 = "d2af06110b813110354448048d5071cf2fd555aad79e066b0728d6f5550412f4"
+sha256 = "6620e73fc6f272ffb11ad6abc35abd9713749e02fcdc030725e1781798932c6a"
 
 [kepler-formal]
 repo = "openecos-projects/kepler-formal"
