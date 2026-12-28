@@ -213,9 +213,24 @@ jobs:
           test -f "${CHIPCOMPILER_ECC_SIZER_ROOT}/src/sizer_os.tcl"
           test -x "${CHIPCOMPILER_ECC_SIZER_ROOT}/libexec/Sizer"
 
+      # The release bundles Ubuntu's libpython, which requires glibc 2.35.
+      # Keep the manylinux 2.34 test baseline with the same Python ABI.
+      - name: Prepare manylinux runtime libraries for Kepler Formal
+        id: kepler-python
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -e /usr/lib64/libcrypt.so.1 ]]; then
+            dnf install -y libxcrypt-compat
+          fi
+          uv python install --no-bin 3.10.20
+          python="$(uv python find --no-project --managed-python 3.10.20)"
+          echo "library=$(dirname "$python")/../lib/libpython3.10.so.1.0" >> "$GITHUB_OUTPUT"
+
       - name: Setup kepler-formal
         uses: ./.github/actions/setup-kepler-formal
         with:
+          libpython: ${{ steps.kepler-python.outputs.library }}
           repo: ${{ needs.list-versions.outputs.kepler_formal_repo }}
           release: ${{ needs.list-versions.outputs.kepler_formal_release }}
           version: ${{ needs.list-versions.outputs.kepler_formal_version }}
