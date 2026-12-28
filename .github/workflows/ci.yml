@@ -88,13 +88,10 @@ jobs:
       sizer_root_marker: ${{ steps.resolve.outputs.sizer_root_marker }}
       sizer_sha256: ${{ steps.resolve.outputs.sizer_sha256 }}
       kepler_formal_repo: ${{ steps.resolve.outputs.kepler_formal_repo }}
-      kepler_formal_workflow: ${{ steps.resolve.outputs.kepler_formal_workflow }}
+      kepler_formal_release: ${{ steps.resolve.outputs.kepler_formal_release }}
       kepler_formal_version: ${{ steps.resolve.outputs.kepler_formal_version }}
-      kepler_formal_run_id: ${{ steps.resolve.outputs.kepler_formal_run_id }}
       kepler_formal_git_commit: ${{ steps.resolve.outputs.kepler_formal_git_commit }}
-      kepler_formal_artifact: ${{ steps.resolve.outputs.kepler_formal_artifact }}
       kepler_formal_archive: ${{ steps.resolve.outputs.kepler_formal_archive }}
-      kepler_formal_root_marker: ${{ steps.resolve.outputs.kepler_formal_root_marker }}
       kepler_formal_sha256: ${{ steps.resolve.outputs.kepler_formal_sha256 }}
       pdk_repo: ${{ steps.resolve.outputs.pdk_repo }}
       pdk_release: ${{ steps.resolve.outputs.pdk_release }}
@@ -149,23 +146,15 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Setup kepler-formal
-        uses: ./.github/actions/install-ci-tool
+        uses: ./.github/actions/setup-kepler-formal
         with:
           repo: ${{ needs.list-versions.outputs.kepler_formal_repo }}
-          workflow: ${{ needs.list-versions.outputs.kepler_formal_workflow }}
-          run-id: ${{ needs.list-versions.outputs.kepler_formal_run_id }}
-          head-sha: ${{ needs.list-versions.outputs.kepler_formal_git_commit }}
-          cache-key: kepler-formal-${{ needs.list-versions.outputs.kepler_formal_run_id }}-${{ needs.list-versions.outputs.kepler_formal_sha256 }}
-          sha256: ${{ needs.list-versions.outputs.kepler_formal_sha256 }}
-          artifact: ${{ needs.list-versions.outputs.kepler_formal_artifact }}
+          release: ${{ needs.list-versions.outputs.kepler_formal_release }}
+          version: ${{ needs.list-versions.outputs.kepler_formal_version }}
+          git-commit: ${{ needs.list-versions.outputs.kepler_formal_git_commit }}
           archive: ${{ needs.list-versions.outputs.kepler_formal_archive }}
-          root-marker: ${{ needs.list-versions.outputs.kepler_formal_root_marker }}
-          root-env: CHIPCOMPILER_KEPLER_FORMAL_ROOT
+          sha256: ${{ needs.list-versions.outputs.kepler_formal_sha256 }}
           github-token: ${{ github.token }}
-
-      - name: Verify kepler-formal
-        run: |
-          "${CHIPCOMPILER_KEPLER_FORMAL_ROOT}/bin/kepler-formal" --version
 
   test:
     name: Test
@@ -225,26 +214,15 @@ jobs:
           test -x "${CHIPCOMPILER_ECC_SIZER_ROOT}/libexec/Sizer"
 
       - name: Setup kepler-formal
-        id: install
-        uses: ./.github/actions/install-ci-tool
+        uses: ./.github/actions/setup-kepler-formal
         with:
           repo: ${{ needs.list-versions.outputs.kepler_formal_repo }}
-          workflow: ${{ needs.list-versions.outputs.kepler_formal_workflow }}
-          run-id: ${{ needs.list-versions.outputs.kepler_formal_run_id }}
-          head-sha: ${{ needs.list-versions.outputs.kepler_formal_git_commit }}
-          cache-key: kepler-formal-${{ needs.list-versions.outputs.kepler_formal_run_id }}-${{ needs.list-versions.outputs.kepler_formal_sha256 }}
-          sha256: ${{ needs.list-versions.outputs.kepler_formal_sha256 }}
-          artifact: ${{ needs.list-versions.outputs.kepler_formal_artifact }}
+          release: ${{ needs.list-versions.outputs.kepler_formal_release }}
+          version: ${{ needs.list-versions.outputs.kepler_formal_version }}
+          git-commit: ${{ needs.list-versions.outputs.kepler_formal_git_commit }}
           archive: ${{ needs.list-versions.outputs.kepler_formal_archive }}
-          root-marker: ${{ needs.list-versions.outputs.kepler_formal_root_marker }}
-          root-env: CHIPCOMPILER_KEPLER_FORMAL_ROOT
+          sha256: ${{ needs.list-versions.outputs.kepler_formal_sha256 }}
           github-token: ${{ github.token }}
-
-      - name: Verify kepler-formal
-        run: |
-          test '${{ steps.install.outputs.head-sha }}' = '${{ needs.list-versions.outputs.kepler_formal_git_commit }}'
-          command -v kepler-formal
-          "${CHIPCOMPILER_KEPLER_FORMAL_ROOT}/bin/kepler-formal" --version
 
       - name: Pytest
         run: uv run --no-sync pytest test/ -v --basetemp=pytest-tmp --cov=chipcompiler --cov-report=
@@ -595,22 +573,15 @@ jobs:
           test -x "${CHIPCOMPILER_ECC_SIZER_ROOT}/libexec/Sizer"
 
       - name: Setup kepler-formal
-        uses: ./.github/actions/install-ci-tool
+        uses: ./.github/actions/setup-kepler-formal
         with:
           repo: ${{ needs.list-versions.outputs.kepler_formal_repo }}
-          workflow: ${{ needs.list-versions.outputs.kepler_formal_workflow }}
-          run-id: ${{ needs.list-versions.outputs.kepler_formal_run_id }}
-          sha256: ${{ needs.list-versions.outputs.kepler_formal_sha256 }}
-          artifact: ${{ needs.list-versions.outputs.kepler_formal_artifact }}
+          release: ${{ needs.list-versions.outputs.kepler_formal_release }}
+          version: ${{ needs.list-versions.outputs.kepler_formal_version }}
+          git-commit: ${{ needs.list-versions.outputs.kepler_formal_git_commit }}
           archive: ${{ needs.list-versions.outputs.kepler_formal_archive }}
-          root-marker: ${{ needs.list-versions.outputs.kepler_formal_root_marker }}
-          root-env: CHIPCOMPILER_KEPLER_FORMAL_ROOT
+          sha256: ${{ needs.list-versions.outputs.kepler_formal_sha256 }}
           github-token: ${{ github.token }}
-
-      - name: Verify kepler-formal
-        run: |
-          command -v kepler-formal
-          "${CHIPCOMPILER_KEPLER_FORMAL_ROOT}/bin/kepler-formal" --version
 
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@v23
