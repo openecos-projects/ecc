@@ -8,6 +8,7 @@ from pathlib import Path
 from chipcompiler.analysis.diagnostics.failure import (
     step_failure,
 )
+from chipcompiler.data.flow.controls import skip_display_plots_requested
 from chipcompiler.data.flow.document import FlowStepEntry, load_flow_document
 from chipcompiler.data.flow.policy import (
     FlowInputResolver,
@@ -234,7 +235,7 @@ class FlowWorkspace:
         )
 
     def _should_save_layout_image(self) -> bool:
-        return True
+        return not skip_display_plots_requested(self.workspace)
 
     def check_step_result(self, workspace_step: WorkspaceStep):
         """

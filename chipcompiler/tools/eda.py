@@ -4,6 +4,7 @@ import os
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
+from chipcompiler.data.flow.controls import skip_display_plots_requested
 from chipcompiler.data.step import StepMetrics
 from chipcompiler.data.types import SkippableStepEnum, ToolName, inserted_step_kind
 from chipcompiler.data.workspace.layout import EccOutput
@@ -433,6 +434,8 @@ def save_layout_image(workspace: Workspace, step: WorkspaceStep) -> bool:
     """
     Save the layout image for the given step.
     """
+    if skip_display_plots_requested(workspace):
+        return True
     image = step.output.image
     if image is None:
         return True
