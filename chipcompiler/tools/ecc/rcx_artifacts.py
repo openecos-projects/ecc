@@ -2,60 +2,91 @@
 
 iRCX writes extraction results to ``<data_dir>/spef_writer``. This module
 resolves the RCX step directories, clears stale extraction artifacts before a
-run, and publishes the fresh SPEF set to the step output directory
-all-or-nothing: a failed pass restores the previously published SPEFs instead
-of destroying them, and a successful pass leaves no backups behind.
+run, and publishes the SPEFs and their optional feature summary together.
+A failed pass restores the previous set; a successful pass leaves no backups.
 """
 
 import os
 import zlib
 from pathlib import Path
 
-from chipcompiler.data import EccStep, StepEnum, ToolName, Workspace
+from chipcompiler.data import EccStep, StepEnum, ToolName, Workspace, WorkspaceStep
 from chipcompiler.data.step import STEP_DIRECTORIES
+from chipcompiler.data.step.cleanup import unlink_owned_file, validated_step_subdir
 from chipcompiler.utility.compressed_io import link_or_copy_atomic, verify_gzip_file
+from chipcompiler.utility.path import path_is_within
 
-from .spef_io import find_spef_files, is_spef_path, spef_logical_stem
+from .spef_io import (
+    RCX_SUMMARY_FILENAME,
+    find_spef_files,
+    load_rcx_summary,
+    spef_candidates,
+    spef_logical_stem,
+    verify_spef_against_summary,
+)
 
 
-def _workspace_rcx_dir(path_text: str, workspace_dir: Path, step_directory: str) -> Path:
+def _workspace_rcx_dir(workspace: Workspace, step: WorkspaceStep, path: Path) -> Path:
+    path_text = os.fspath(path)
     if path_text.startswith("/"):
         relative_path = path_text[1:]
         workspace_names = {
-            step_directory,
+            Path(step.directory).name if step.directory else "",
             STEP_DIRECTORIES[StepEnum.RCX.value],
             f"{StepEnum.RCX.value.lower()}_{ToolName.ECC.value}",
         }
         if relative_path.split("/", 1)[0] in workspace_names:
-            return workspace_dir / relative_path
+            return workspace.directory / relative_path
     return Path(path_text)
 
 
 def resolve_rcx_dirs(workspace: Workspace, step: EccStep) -> tuple[Path | None, Path | None]:
     """Resolve the RCX extraction data and output directories for a step."""
-    workspace_dir = workspace.directory
-
-    data_dir_text = os.fspath(step.data.dir or "")
-    output_dir_text = os.fspath(step.output.dir or "")
-    if not data_dir_text or not output_dir_text:
+    if not step.data.dir or not step.output.dir:
         return None, None
-
-    step_directory = Path(step.directory).name if step.directory else ""
     return (
-        _workspace_rcx_dir(data_dir_text, workspace_dir, step_directory),
-        _workspace_rcx_dir(output_dir_text, workspace_dir, step_directory),
+        _workspace_rcx_dir(workspace, step, step.data.dir),
+        _workspace_rcx_dir(workspace, step, step.output.dir),
     )
 
 
+def published_rcx_summary_path(workspace: Workspace, step: WorkspaceStep) -> Path | None:
+    """Keep the last successful summary outside the data tree erased by init_rcx."""
+    if step.feature.dir:
+        feature_dir = _workspace_rcx_dir(workspace, step, step.feature.dir)
+    elif step.output.dir:
+        feature_dir = _workspace_rcx_dir(workspace, step, step.output.dir).parent / "feature"
+    else:
+        return None
+    return feature_dir / RCX_SUMMARY_FILENAME
+
+
+def discard_rcx_summary(
+    workspace: Workspace, step: WorkspaceStep, *, step_root: Path | None = None
+) -> None:
+    """Discard the published summary when its SPEFs are reset for a rerun."""
+    root = step_root or step.directory
+    if root is None or root.is_symlink() or not path_is_within(root, workspace.directory):
+        return
+    summary = published_rcx_summary_path(workspace, step)
+    if summary is None:
+        return
+    feature_dir = validated_step_subdir(summary.parent, root)
+    if feature_dir is not None:
+        unlink_owned_file(summary, expected_parent=feature_dir)
+
+
 def wipe_stale_spef_artifacts(data_dir: Path) -> None:
-    for stale_path in (data_dir / "spef_writer").glob("*.spef*"):
-        if is_spef_path(stale_path):
-            stale_path.unlink(missing_ok=True)
+    writer = data_dir / "spef_writer"
+    (writer / RCX_SUMMARY_FILENAME).unlink(missing_ok=True)
+    for stale_path in spef_candidates(writer):
+        stale_path.unlink(missing_ok=True)
 
 
 def copy_rcx_spef_outputs(workspace: Workspace, step: EccStep) -> bool:
     data_dir, output_dir = resolve_rcx_dirs(workspace, step)
-    if data_dir is None or output_dir is None:
+    published_summary = published_rcx_summary_path(workspace, step)
+    if data_dir is None or output_dir is None or published_summary is None:
         workspace.logger.error("RCX data or output directory is not configured")
         return False
 
@@ -64,66 +95,66 @@ def copy_rcx_spef_outputs(workspace: Workspace, step: EccStep) -> bool:
         workspace.logger.error("RCX extraction artifacts are missing: %s", spef_writer_dir)
         return False
 
+    staged_summary = spef_writer_dir / RCX_SUMMARY_FILENAME
     declared_paths = [spef_path for spef_path in step.output.spef if spef_path]
     try:
-        sources = find_spef_files(spef_writer_dir)
+        has_summary = staged_summary.exists() or staged_summary.is_symlink()
+        sources = (
+            spef_candidates(spef_writer_dir) if has_summary else find_spef_files(spef_writer_dir)
+        )
+        if not sources:
+            raise ValueError("RCX extraction produced no SPEF artifacts to publish")
         expected = {spef_logical_stem(p) for p in declared_paths}
         if declared_paths and (
             len(expected) != len(declared_paths)
             or expected != {spef_logical_stem(p) for p in sources}
         ):
             raise ValueError("RCX extraction artifact is missing or unexpected")
-        for source in sources:
-            if source.suffix == ".gz":
-                verify_gzip_file(source)
+        if has_summary:
+            entries = load_rcx_summary(staged_summary)
+            if entries.keys() != {source.name for source in sources}:
+                raise ValueError("RCX summary does not match the extracted SPEF set")
+            for source in sources:
+                verify_spef_against_summary(source, entries)
+        else:
+            for source in sources:
+                if source.suffix == ".gz":
+                    verify_gzip_file(source)
+                elif not source.stat().st_size:
+                    raise ValueError(f"Empty RCX SPEF: {source}")
     except (ValueError, OSError, EOFError, zlib.error) as error:
         workspace.logger.error("Invalid RCX SPEF set: %s", error)
         return False
-    output_paths = [output_dir / source.name for source in sources]
+    outputs = {output_dir / source.name: source for source in sources}
 
-    if not output_paths:
-        workspace.logger.error("RCX extraction produced no SPEF artifacts to publish")
-        return False
-
-    # Validate the whole source set before touching any destination, so a
-    # partially copied set or a stale destination left by an earlier run can
-    # never pass for fresh extraction output.
-    for output_path in output_paths:
-        source_path = spef_writer_dir / output_path.name
-        if not (source_path.is_file() and os.path.getsize(source_path) > 0):
-            workspace.logger.error("RCX extraction artifact is missing or empty: %s", source_path)
-            return False
-
-    processed: list[tuple[Path, Path | None]] = []
-
+    # A missing source means retire the previous artifact on commit, including
+    # a stale summary when the native writer is a legacy version.
+    changes: dict[Path, Path | None] = {published_summary: staged_summary if has_summary else None}
+    changes.update(outputs)
+    processed: dict[Path, Path | None] = {}
     try:
-        for stale in output_dir.glob("*.spef*"):
-            if is_spef_path(stale) and stale not in output_paths:
-                backup = stale.with_name(f".{stale.name}.prev")
-                stale.replace(backup)
-                processed.append((stale, backup))
-        for output_path in output_paths:
-            source_path = spef_writer_dir / output_path.name
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            backup_path = (
-                output_path.with_name(f".{output_path.name}.prev") if output_path.exists() else None
-            )
-            if backup_path is not None:
-                # Preserve the previously published SPEF so a failure later
-                # in this pass can restore the last known-good artifact.
-                output_path.replace(backup_path)
-            processed.append((output_path, backup_path))
-            link_or_copy_atomic(source_path, output_path)
-            workspace.logger.info("Copied RCX SPEF %s to %s", source_path, output_path)
-
-        for output_path in output_paths:
-            if not (os.path.isfile(output_path) and os.path.getsize(output_path) > 0):
-                raise OSError(f"Published RCX SPEF is missing or empty: {output_path}")
+        for stale in spef_candidates(output_dir):
+            changes.setdefault(stale, None)
+        for target, source in changes.items():
+            backup = None
+            if target.is_symlink() or target.is_file():
+                backup = target.with_name(f".{target.name}.prev")
+                target.replace(backup)
+            elif target.exists():
+                raise OSError(f"Invalid RCX publication target: {target}")
+            elif source is None:
+                continue
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+            processed[target] = backup
+            if source is None:
+                continue
+            link_or_copy_atomic(source, target)
+            if not target.is_file() or target.stat().st_size != source.stat().st_size:
+                raise OSError(f"Missing or incomplete RCX artifact: {target}")
+            workspace.logger.info("Copied RCX artifact %s to %s", source, target)
     except Exception as exc:
-        # Publication is all-or-nothing: a failed pass restores the SPEFs it
-        # replaced, removes the destinations it created, and drops partial
-        # temporary copies, leaving the step outputs exactly as before.
-        for output_path, backup_path in processed:
+        for output_path, backup_path in reversed(processed.items()):
             if backup_path is not None:
                 backup_path.replace(output_path)
             else:
@@ -131,24 +162,17 @@ def copy_rcx_spef_outputs(workspace: Workspace, step: EccStep) -> bool:
         workspace.logger.error("Failed to publish RCX SPEF artifacts: %s", exc)
         return False
 
-    # The pass is committed: drop the preserved copies so a successful rerun
-    # does not accumulate a second SPEF set on disk. A removal failure must
-    # not fail the already-published step, so it is only reported.
-    for _output_path, backup_path in processed:
-        if backup_path is not None:
-            try:
-                backup_path.unlink(missing_ok=True)
-            except OSError as exc:
-                workspace.logger.warning("Failed to remove RCX SPEF backup: %s", exc)
-
-    for source in sources:
+    # Cleanup failures cannot undo a committed publication.
+    for path in (*processed.values(), *changes.values()):
+        if path is None:
+            continue
         try:
-            source.unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
         except OSError as exc:
-            workspace.logger.warning("Failed to remove staged RCX SPEF %s: %s", source, exc)
+            workspace.logger.warning("Failed to remove RCX artifact %s: %s", path, exc)
 
     if isinstance(step.output.spef, list):
-        step.output.spef[:] = output_paths
+        step.output.spef[:] = list(outputs)
     return True
 
 

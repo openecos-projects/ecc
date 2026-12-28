@@ -6,6 +6,7 @@ import pytest
 from chipcompiler.data import Workspace
 from chipcompiler.replay.analysis import power
 from chipcompiler.replay.reports import rcx
+from chipcompiler.tools.ecc import rcx_artifacts
 from chipcompiler.tools.ecc.artifact_resolvers import (
     resolve_antenna_repair_step,
     resolve_antenna_violations,
@@ -111,7 +112,7 @@ def test_lvs_detail_is_lossless_and_invalidated(tmp_path):
     assert not detail.exists()
 
 
-def test_gzip_spef_publication_and_rejection(tmp_path):
+def test_gzip_spef_publication_and_rejection(tmp_path, monkeypatch):
     ws = Workspace(directory=tmp_path)
     step = build_step(ws, "rcx", None, None)
     build_step_space(step)
@@ -124,7 +125,15 @@ def test_gzip_spef_publication_and_rejection(tmp_path):
     )
     source_ino = source.stat().st_ino
     step.output.spef = [step.data.dir / source.stem]
+    assert step.feature.dir
+    stale_summary = step.feature.dir / "rcx_summary.json"
+    stale_summary.write_text("previous run")
+    verify = Mock(wraps=rcx_artifacts.verify_gzip_file)
+    monkeypatch.setattr(rcx_artifacts, "verify_gzip_file", verify)
     assert copy_rcx_spef_outputs(ws, step)
+    verify.assert_called_once_with(source)
+    assert not stale_summary.exists()
+    assert not (step.feature.dir / ".rcx_summary.json.prev").exists()
     published = resolve_corner_spef(step.output.dir, "chip", "TYPICAL", "25")
     assert not source.exists()
     assert published.stat().st_ino == source_ino
