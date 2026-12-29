@@ -2839,10 +2839,9 @@ def test_rejected_sdc_makes_initialization_raise(tmp_path, method):
     with pytest.raises(RuntimeError, match="initialization failed"):
         getattr(module, method)(**arguments)
 
-    # The refusal is reported before anything runs against the session.
-    assert [call[0] for call in module.ecc.calls] == [
-        "lib_init",
-        "sdc_init",
-        "spef_init",
-        "init_sta",
-    ]
+    # The refusal is reported before anything runs against the session. Which
+    # optional loads happen first depends on what the caller was given; that
+    # nothing runs afterwards is the invariant.
+    names = [call[0] for call in module.ecc.calls]
+    assert names[-1] == "init_sta", names
+    assert "run_sta" not in names and "extract_lib" not in names, names
