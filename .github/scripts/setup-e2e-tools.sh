@@ -71,7 +71,7 @@ uv pip install --python "$venv/bin/python" \
   'pyyaml>=6' \
   'typing-extensions>=4.0' \
   'tomli-w>=1.0' \
-  'lit>=18'
+  'lit>=18,<23'
 
 if [[ -n "${GITHUB_PATH:-}" ]]; then
   printf '%s\n%s\n' "$bin_dir" "$venv/bin" >> "$GITHUB_PATH"

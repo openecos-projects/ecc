@@ -28,7 +28,14 @@ def test_deterministic_stream_roundtrip_and_magic(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "bad", [b"", b"plain", gzip.compress(b"{}")[:-2], gzip.compress(b"{}")[:-8] + bytes(8)]
+    "bad",
+    [
+        b"",
+        b"plain",
+        gzip.compress(b"{}", mtime=0)[:-2],
+        gzip.compress(b"{}", mtime=0)[:-8] + bytes(8),
+    ],
+    ids=["empty", "plain", "truncated", "corrupted_trailer"],
 )
 def test_gzip_integrity(tmp_path, bad):
     path = tmp_path / "report.json.gz"
