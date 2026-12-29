@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 import gzip
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -21,8 +22,10 @@ from chipcompiler.data import (
     YosysStep,
 )
 from chipcompiler.engine.flow.runner import EngineFlow
+from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner
 from chipcompiler.utility import json_write
 from test.flow_fixture import step_fields
+from test.tools.managed import completed
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 GCD_RTL = REPO_ROOT / "test" / "fixtures" / "gcd" / "gcd.v"
@@ -224,9 +227,9 @@ def test_the_synthesis_lec_reads_the_sec_verdict(
     builder.build_step_space(step)
     builder.build_step_config(workspace=workspace, step=step)
 
-    def fake_run(cmd, cwd, env, stdout, stderr, _text=stdout):
-        stdout.write(_text)
-        return SimpleNamespace(returncode=returncode)
+    def fake_run(self, spec):
+        os.write(self.stdout_fd, stdout.encode())
+        return completed(spec, returncode)
 
     monkeypatch.setattr(
         runner,
@@ -236,7 +239,7 @@ def test_the_synthesis_lec_reads_the_sec_verdict(
     monkeypatch.setattr(
         runner, "get_kepler_formal_runtime", lambda: (["kepler-formal"], {"PATH": "/tmp"})
     )
-    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", fake_run)
 
     assert runner.run_step(workspace=workspace, step=step) is proven
     # The RTL is read as is: no prepared compare copy of the golden.
@@ -279,11 +282,11 @@ def test_kepler_formal_runner_marks_success_from_proven_marker(tmp_path, monkeyp
 
     recorded = {}
 
-    def fake_run(cmd, cwd, env, stdout, stderr):
-        recorded["cmd"] = cmd
-        recorded["env"] = env
-        stdout.write("kepler-formal run\nNo difference was found.\n")
-        return SimpleNamespace(returncode=0)
+    def fake_run(self, spec):
+        assert self.merge_stderr and not spec.inherit_env
+        recorded.update(cmd=list(spec.argv), env=spec.env)
+        os.write(self.stdout_fd, b"kepler-formal run\nNo difference was found.\n")
+        return completed(spec)
 
     monkeypatch.setattr(runner, "KeplerFormalSubFlow", FakeSubFlow)
     monkeypatch.setattr(
@@ -291,7 +294,7 @@ def test_kepler_formal_runner_marks_success_from_proven_marker(tmp_path, monkeyp
         "get_kepler_formal_runtime",
         lambda: (["kepler-formal"], {"PATH": "/tmp", "ECC_REPLAY_EXTERNAL": "inherited"}),
     )
-    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", fake_run)
 
     assert runner.run_step(workspace=workspace, step=step) is True
     assert ("run lec", StateEnum.Success) in updates
@@ -339,15 +342,15 @@ def test_kepler_formal_runner_writes_incomplete_on_difference(tmp_path, monkeypa
         def update_step(self, step_name, state, info=None):
             return None
 
-    def fake_run(cmd, cwd, env, stdout, stderr):
-        stdout.write("Difference was found. Please refer to the log for details.\n")
-        return SimpleNamespace(returncode=0)
+    def fake_run(self, spec):
+        os.write(self.stdout_fd, b"Difference was found. Please refer to the log for details.\n")
+        return completed(spec)
 
     monkeypatch.setattr(runner, "KeplerFormalSubFlow", FakeSubFlow)
     monkeypatch.setattr(
         runner, "get_kepler_formal_runtime", lambda: (["kepler-formal"], {"PATH": "/tmp"})
     )
-    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", fake_run)
 
     # kepler-formal exits 0 even for a definitive mismatch; only the stdout
     # evidence decides, so this must be a failed proof.
@@ -380,14 +383,14 @@ def test_kepler_formal_runner_writes_incomplete_on_error_or_missing_tool(tmp_pat
         def update_step(self, step_name, state, info=None):
             return None
 
-    def raising_run(cmd, cwd, env, stdout, stderr):
+    def raising_run(self, spec):
         raise OSError("kepler-formal exec format error")
 
     monkeypatch.setattr(runner, "KeplerFormalSubFlow", FakeSubFlow)
     monkeypatch.setattr(
         runner, "get_kepler_formal_runtime", lambda: (["kepler-formal"], {"PATH": "/tmp"})
     )
-    monkeypatch.setattr(runner.subprocess, "run", raising_run)
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", raising_run)
 
     assert runner.run_step(workspace=workspace, step=step) is False
     payload = json.loads(step.output.json.read_text())
@@ -431,7 +434,7 @@ def test_the_synthesis_lec_fails_when_the_files_its_rtl_reads_cannot_be_identifi
     monkeypatch.setattr(
         runner, "get_kepler_formal_runtime", lambda: (["kepler-formal"], {"PATH": "/tmp"})
     )
-    monkeypatch.setattr(runner.subprocess, "run", unexpected_run)
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", unexpected_run)
 
     assert runner.run_step(workspace=workspace, step=step) is False
     assert (

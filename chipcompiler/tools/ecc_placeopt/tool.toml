@@ -1,0 +1,37 @@
+schema_version = 1
+tool_id = "placeopt"
+distribution = "ecc_placeopt"
+ownership = "first_party"
+adapter_api = 1
+entry = "chipcompiler.tools.ecc_placeopt.adapter:PlaceOptToolAdapter"
+deferred = true
+skip_dependency_check = true
+db_lifetime = "per_step"
+
+[[provides]]
+capability = "placement.global"
+major = 1
+transport = "exec"
+result_protocol = "adapter_log"
+extractor = "chipcompiler.tools.ecc_placeopt.extractor:PlaceOptDiagnosticExtractor"
+
+[[provides]]
+capability = "clock.tree"
+major = 1
+transport = "exec"
+result_protocol = "adapter_log"
+extractor = "chipcompiler.tools.ecc_placeopt.extractor:PlaceOptDiagnosticExtractor"
+
+[[provides]]
+capability = "routing.detailed"
+major = 1
+transport = "exec"
+result_protocol = "adapter_log"
+extractor = "chipcompiler.tools.ecc_placeopt.extractor:PlaceOptDiagnosticExtractor"
+
+[[provides]]
+capability = "timing.repair"
+major = 1
+transport = "exec"
+result_protocol = "adapter_log"
+extractor = "chipcompiler.tools.ecc_placeopt.extractor:PlaceOptDiagnosticExtractor"

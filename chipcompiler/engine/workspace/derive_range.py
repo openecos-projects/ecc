@@ -4,18 +4,25 @@ import shutil
 from contextlib import suppress
 from pathlib import Path
 
-from chipcompiler.data import (
-    StepEnum,
-    Workspace,
-    inserted_step_kind,
-    refresh_workspace_config,
-    save_parameter,
-)
 from chipcompiler.data.flow.document import FlowStepEntry
+from chipcompiler.data.parameter import save_parameter
+from chipcompiler.data.types import StepEnum
 from chipcompiler.data.workspace.config import FLOW_POLICY_KEYS, flow_section_from_flow_config
+from chipcompiler.data.workspace.errors import WorkspaceLifecycleError
 from chipcompiler.data.workspace.inputs import origin_timing_parameters, persist_origin_inputs
+from chipcompiler.data.workspace.models import Workspace
+from chipcompiler.data.workspace.range import (
+    _step_index as _step_index,
+)
+from chipcompiler.data.workspace.range import (
+    bounded_indices as bounded_indices,
+)
+from chipcompiler.data.workspace.range import (
+    validate_entry_outputs as validate_entry_outputs,
+)
+from chipcompiler.data.workspace.refresh import refresh_workspace_config
 from chipcompiler.engine.flow.runner import EngineFlow
-from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
+from chipcompiler.engine.workspace.clone import remove_workspace_copy
 from chipcompiler.engine.workspace.reset import prepare_steps_for_rerun
 from chipcompiler.utility.path import path_is_within
 
@@ -72,48 +79,11 @@ def bound_derived_flow(
     for directory in pruned_dirs:
         candidate = workspace.directory / directory
         if candidate.is_dir() and path_is_within(candidate, workspace.directory):
-            shutil.rmtree(candidate)
+            remove_workspace_copy(candidate)
     # Minimal staged workspaces may intentionally omit generated configs.
     with suppress(FileNotFoundError):
         refresh_workspace_config(workspace)
     flow.create_step_workspaces(executable_steps=set())
-
-
-def bounded_indices(names: list[str], from_step: str, through_step: str) -> tuple[int, int]:
-    start = _step_index(names, from_step) if from_step else 0
-    end = _step_index(names, through_step)
-    for index in (start, end):
-        if inserted_step_kind(names[index]):
-            raise WorkspaceLifecycleError(
-                "invalid_flow_range",
-                f"{names[index]} is an inserted step and cannot bound a flow range; "
-                "use the step it is inserted after",
-            )
-    # The inserted steps after the last step check it and stay with it.
-    while end + 1 < len(names) and inserted_step_kind(names[end + 1]):
-        end += 1
-    if start > end:
-        raise WorkspaceLifecycleError(
-            "invalid_flow_range", f"Flow range is reversed: {from_step} -> {through_step}"
-        )
-    return start, end
-
-
-def _step_index(names: list[str], name: str) -> int:
-    identity = str(name)
-    for index, candidate in enumerate(names):
-        if str(candidate) == identity:
-            return index
-    raise WorkspaceLifecycleError("flow_step_not_found", f"Flow Step not found: {name}")
-
-
-def validate_entry_outputs(netlist: Path | None, def_path: Path | None, step: str) -> None:
-    for role, path in (("netlist", netlist), ("DEF", def_path)):
-        required = role == "netlist" or step != "pre_floorplan"
-        if required and (path is None or not path.is_file()):
-            raise WorkspaceLifecycleError(
-                "step_input_missing", f"{step} requires an existing source output {role}: {path}"
-            )
 
 
 def _staged_input(path: Path, source: Path, staging: Path) -> Path:

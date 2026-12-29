@@ -494,3 +494,14 @@ def test_placement_single_side_padding_does_not_leak_into_sizing_or_timing_opt(
             "detailed_place_with_padding_flag": 0,
         },
     }
+
+
+def test_skip_display_plots_respects_explicit_placement_plot_flag(tmp_path, make_ics55_parameters):
+    workspace = _workspace(tmp_path, make_ics55_parameters)
+    workspace.parameters.data["skip_display_plots"] = True
+    step = _step(workspace, tmp_path, StepEnum.PLACEMENT.value)
+    path = builder.write_step_config(workspace, step)
+    assert json_read(path)["plot_flag"] == 0
+
+    workspace.parameters.data["step_params"] = {"placement": {"place.plot_flag": 1}}
+    assert json_read(builder.write_step_config(workspace, step))["plot_flag"] == 1

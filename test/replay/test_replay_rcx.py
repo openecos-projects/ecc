@@ -36,3 +36,36 @@ def test_rcx_corners_share_net_names_and_do_not_store_electrical_graphs(tmp_path
     ]
     assert result["analysis_view_count"] == 2
     assert [p.name for p in attempt.rglob("*") if p.is_file()] == ["index.json"]
+
+
+def test_rcx_uses_only_published_corners_when_transports_overlap(tmp_path, monkeypatch):
+    import gzip
+
+    from chipcompiler.data.handshake.messages import ResponseStatus
+    from chipcompiler.data.types import AnalysisData
+    from chipcompiler.storage.artifacts import handshake
+
+    step = SimpleNamespace(name="rcx", directory=tmp_path / "rcx_ecc")
+    output = step.directory / "output"
+    output.mkdir(parents=True)
+    slow = output / "slow.spef.gz"
+    fast = output / "fast.spef"
+    slow.write_bytes(gzip.compress(b"*C_UNIT 1 PF\n*D_NET clk 0.004\n*END\n"))
+    fast.write_text("*C_UNIT 1 FF\n*D_NET clk 2\n*END\n")
+    (output / "slow.spef").write_text("*C_UNIT 1 FF\n*D_NET obsolete 8\n*END\n")
+
+    def verified(directory, *, require_success):
+        assert (directory, require_success) == (step.directory, True)
+        return SimpleNamespace(
+            status=ResponseStatus.SUCCESS, outputs={AnalysisData.PARASITICS: (fast, slow)}
+        )
+
+    monkeypatch.setattr(handshake, "load_verified_response", verified)
+    attempt = tmp_path / "attempt"
+    result = collect_analysis(step, attempt, 0)
+    payload = json.loads((attempt / result["analysis"]).read_text())
+    assert payload["nets"] == ["clk"]
+    assert [(v["label"], v["items"]) for v in payload["views"]] == [
+        ("fast · SPEF extraction", [{"net_ref": 0, "value": 2.0}]),
+        ("slow · SPEF extraction", [{"net_ref": 0, "value": 4.0}]),
+    ]

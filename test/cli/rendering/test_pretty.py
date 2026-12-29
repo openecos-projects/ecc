@@ -346,7 +346,8 @@ class TestPrettyDefaultOutput:
                 return True
 
         monkeypatch.setattr(
-            "chipcompiler.data.create_workspace", lambda **kw: SimpleNamespace(name="ws")
+            "chipcompiler.storage.workspace.create_workspace",
+            lambda **kw: SimpleNamespace(name="ws"),
         )
         monkeypatch.setattr("chipcompiler.engine.EngineFlow", DummyFlow)
         monkeypatch.setattr(

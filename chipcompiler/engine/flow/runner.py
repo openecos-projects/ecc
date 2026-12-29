@@ -3,36 +3,37 @@
 import logging
 import time
 from collections.abc import Callable, Sequence
-from copy import deepcopy
 
-from chipcompiler.data import (
-    ADVISORY_FLOW_STEPS,
-    DEFAULT_MAX_PARALLEL_STEPS,
-    LEC_STEP_TOOLS,
-    FlowStepCategory,
-    StateEnum,
-    ToolName,
-    WorkspaceStep,
-    is_finished_step_state,
-    log_flow,
+from chipcompiler.analysis.diagnostics.failure import (
+    checklist_gate_failure,
+    step_failure,
 )
-from chipcompiler.data.flow.ledger import ledger_lock, validate_transition
+from chipcompiler.analysis.diagnostics.notices import log_notices
 from chipcompiler.data.flow.policy import (
     analysis_wave_end,
     explicit_input_step,
     is_lec_record,
     ledger_category,
 )
-from chipcompiler.data.step.failure import (
-    FailureKind,
-    StepFailure,
-    checklist_gate_failure,
-    step_failure,
+from chipcompiler.data.step.failure_types import FailureKind, StepFailure
+from chipcompiler.data.step.notice_types import TARGET_DENSITY_IGNORED
+from chipcompiler.data.types import (
+    ADVISORY_FLOW_STEPS,
+    DEFAULT_MAX_PARALLEL_STEPS,
+    LEC_STEP_TOOLS,
+    FlowStepCategory,
+    StateEnum,
+    ToolName,
+    is_finished_step_state,
 )
-from chipcompiler.data.step.notices import TARGET_DENSITY_IGNORED, log_notices
-from chipcompiler.engine import EngineDB
+from chipcompiler.data.workspace.logging import log_flow
+from chipcompiler.data.workspace.models import WorkspaceStep
+from chipcompiler.engine.db import EngineDB
 from chipcompiler.engine.flow.completion import (
     finalize_interrupted_subflow as _finalize_interrupted_subflow,
+)
+from chipcompiler.engine.flow.completion import (
+    persist_step_ongoing_start as _persist_step_ongoing_start,
 )
 from chipcompiler.engine.flow.completion import (
     refresh_qor_report as _refresh_qor_report,
@@ -40,13 +41,9 @@ from chipcompiler.engine.flow.completion import (
 from chipcompiler.engine.flow.completion import (
     refresh_signoff_checklist as _refresh_signoff_checklist,
 )
-from chipcompiler.engine.flow.completion import (
-    reset_unfinished_terminal_state as _reset_unfinished_terminal_state,
-)
 from chipcompiler.engine.flow.completion import save_step_qor_facts as _save_step_qor_facts
 from chipcompiler.engine.flow.completion import sync_step_checklist as _sync_step_checklist
 from chipcompiler.engine.flow.workspace import FlowWorkspace
-from chipcompiler.engine.memory import read_memory_status
 from chipcompiler.engine.observers import (
     WaveObserver,
     notify_flow_observer,
@@ -55,13 +52,14 @@ from chipcompiler.engine.observers import (
     raise_if_cancelled,
 )
 from chipcompiler.engine.step.execution import (
-    STEP_WORKER_MODULE,
-    StepExecutionResult,
     execute_tool_step,
     record_tool_failure,
 )
 from chipcompiler.engine.wave import run_wave
 from chipcompiler.params.evidence import is_untouched_default
+from chipcompiler.runtime.protocol.worker import STEP_WORKER_MODULE, StepExecutionResult
+from chipcompiler.runtime.supervisor.memory import read_memory_status
+from chipcompiler.storage.ledger.writer import ledger_lock
 from chipcompiler.utility.tool_log import LogMark
 
 logger = logging.getLogger(__name__)
@@ -311,7 +309,7 @@ class EngineFlow(FlowWorkspace):
         run alone has them.
         """
         workers = 1
-        from chipcompiler.engine.step import process as step_subprocess
+        from chipcompiler.engine.step import launch as step_subprocess
 
         if len(steps) > 1 and step_subprocess.is_enabled(self.workspace):
             workers = self._checker_parallelism(steps)
@@ -398,56 +396,16 @@ class EngineFlow(FlowWorkspace):
             return finished_state
 
         with ledger_lock(ledger):
-            _reset_unfinished_terminal_state(self, workspace_step, step_tag)
-
-            # set state ongoing
-            start_time = time.time()
-            timing_constraints = self.timing_constraint_facts()
-            flow_step = self.get_step(workspace_step.name, workspace_step.tool)
-            execution_marker = getattr(observer, "execution", None)
-            operation_marker = getattr(observer, "runtime_operation", None)
-            if isinstance(execution_marker, dict) or isinstance(operation_marker, dict):
-                if flow_step is None:
-                    raise RuntimeError(f"cannot persist runtime operation marker for {step_tag}")
-                previous_state = flow_step.get("state")
-                validate_transition(
-                    previous_state,
-                    StateEnum.Ongoing.value,
-                    workspace_step.name,
-                    workspace_step.tool,
-                )
-                previous_info = dict(flow_step.get("info", {}))
-                info = flow_step.setdefault("info", {})
-                previous_resources = flow_step.pop("resource_observation", None)
-                if isinstance(execution_marker, dict):
-                    info["execution"] = {**execution_marker, "started_at": start_time}
-                elif isinstance(operation_marker, dict):
-                    info["runtime_operation"] = {
-                        **operation_marker,
-                        "started_at": start_time,
-                    }
-                flow_step["state"] = StateEnum.Ongoing.value
-                if not self.save():
-                    flow_step["state"] = previous_state
-                    flow_step["info"] = previous_info
-                    if previous_resources is not None:
-                        flow_step["resource_observation"] = previous_resources
-                    raise RuntimeError(f"failed to persist runtime operation marker for {step_tag}")
-            else:
-                if flow_step is not None and not self.set_state(
-                    name=workspace_step.name,
-                    tool=workspace_step.tool,
-                    state=StateEnum.Ongoing,
-                ):
-                    raise RuntimeError(f"failed to persist ongoing state for {step_tag}")
-            previous_step = deepcopy(flow_step) if flow_step is not None else None
+            start_time, timing_constraints, previous_step = _persist_step_ongoing_start(
+                self, workspace_step, step_tag, observer
+            )
         notify_flow_observer(observer, "on_step_started", workspace_step)
 
         from chipcompiler.replay.completion import finalize as finalize_replay
         from chipcompiler.replay.completion import prepare as prepare_replay
 
         log_since = LogMark.take(workspace_step.log.file)
-        from chipcompiler.engine.step.artifact_publication import publish_step_artifacts
+        from chipcompiler.storage.artifacts.publication import publish_step_artifacts
 
         from .step_data_cleanup import PublicationReceipt, cleanup_step_data
 
@@ -542,7 +500,7 @@ class EngineFlow(FlowWorkspace):
                             workspace_step, runtime, peak_memory_mb
                         )
 
-                    if flow_step is not None and not self.set_state(
+                    if previous_step is not None and not self.set_state(
                         name=workspace_step.name,
                         tool=workspace_step.tool,
                         state=state,
@@ -560,7 +518,7 @@ class EngineFlow(FlowWorkspace):
                     # QoR facts persist only after the ledger commits: a refresh
                     # failure degrades to a warning, never a state rollback attempt.
                     if state == StateEnum.Success:
-                        receipt.ledger = flow_step is not None
+                        receipt.ledger = previous_step is not None
                         receipt.qor = _save_step_qor_facts(
                             self,
                             workspace_step,
@@ -584,7 +542,7 @@ class EngineFlow(FlowWorkspace):
                     interrupted_stages += _finalize_interrupted_subflow(
                         workspace_step, runtime, peak_memory_mb
                     )
-                    if flow_step is not None and not self.set_state(
+                    if previous_step is not None and not self.set_state(
                         name=workspace_step.name,
                         tool=workspace_step.tool,
                         state=state,
@@ -682,6 +640,12 @@ class EngineFlow(FlowWorkspace):
 
         if workspace_step.tool in LEC_STEP_TOOLS or workspace_step.tool == ToolName.KLAYOUT:
             # LEC and KLayout GDS steps do not use the native ECC iDB.
+            return True
+        from chipcompiler.tools.registry import get_tool_manifest
+
+        plugin_manifest = get_tool_manifest(str(workspace_step.tool or ""))
+        if plugin_manifest is not None and plugin_manifest.distribution == "plugin":
+            # External SPI plugins run out-of-process and do not bind native ECC iDB.
             return True
         if self._uses_openroad_placement_db(workspace_step):
             return True

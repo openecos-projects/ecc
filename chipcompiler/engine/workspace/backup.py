@@ -11,26 +11,20 @@ Workspace.
 
 import logging
 import os
-import shutil
-from collections.abc import Iterable
 from pathlib import Path
 
+from chipcompiler.data.workspace.staging import (
+    refresh_staging_siblings as refresh_staging_siblings,
+)
+from chipcompiler.storage.generation.tree import remove_workspace_tree
+
 logger = logging.getLogger(__name__)
-
-
-def refresh_staging_siblings(target: Path, siblings: Iterable[Path] | None = None) -> list[Path]:
-    prefix = f".{target.name}.staging-"
-    return [
-        sibling
-        for sibling in (target.parent.iterdir() if siblings is None else siblings)
-        if sibling.name.startswith(prefix) and (sibling.is_symlink() or sibling.is_dir())
-    ]
 
 
 def complete_refresh_exchange(replaced: Path, target: Path, *, retain_backup: bool) -> Path | None:
     """Dispose of or archive the old generation after the replacement is committed."""
     if not retain_backup:
-        shutil.rmtree(replaced)
+        remove_workspace_tree(replaced)
         return None
     backup = retain_replaced_tree(replaced, target)
     if backup is None:

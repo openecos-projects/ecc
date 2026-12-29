@@ -6,10 +6,13 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from chipcompiler.data import EccStep, SkippableStepEnum, StepEnum, Workspace
-from chipcompiler.data.handshake.files import load_request, load_response
+from chipcompiler.data.artifacts.names import GEOMETRY_MANIFEST_FILENAME
+from chipcompiler.data.handshake.codec import load_request
 from chipcompiler.data.handshake.messages import ResponseStatus
-from chipcompiler.tools.ecc.builder import GEOMETRY_MANIFEST_FILENAME
+from chipcompiler.data.types import SkippableStepEnum, StepEnum
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
+from chipcompiler.storage.artifacts.handshake import load_verified_response
 from chipcompiler.tools.geometry import (
     AUXILIARY_FILES,
     CORE_FILES,
@@ -64,7 +67,14 @@ def accepted_design(
             or output.resolve() != workspace.directory.resolve() / root.name / "output"
         ):
             return None
-        response = load_response(root)
+        response = load_verified_response(
+            root,
+            expected_attempt_id=link.attempt_id,
+            expected_manifest_sha256=link.manifest_sha256,
+            expected_step=StepEnum.FILLER.value if filler_only else None,
+            require_success=True,
+            require_committed=link.require_committed,
+        )
         if (
             response is None
             or response.status != ResponseStatus.SUCCESS
@@ -127,7 +137,7 @@ def publish_reused_design_files(workspace: Workspace, step: EccStep) -> bool:
         return False
 
 
-def _base_files(geometry: Path) -> tuple[dict[str, str], dict[str, Path]]:
+def base_files(geometry: Path) -> tuple[dict[str, str], dict[str, Path]]:
     manifest = geometry / GEOMETRY_MANIFEST_FILENAME
     if geometry.is_symlink() or manifest.is_symlink():
         raise ValueError("Unexpected geometry symlink")
@@ -188,7 +198,7 @@ def publish_reused_geometry(
             or (geometry / "epochs").is_symlink()
         ):
             return False
-        fields, sources = _base_files(output / "geometry")
+        fields, sources = base_files(output / "geometry")
         generation = str(time.time_ns())
         destination = geometry / "epochs" / generation
         destination.mkdir(parents=True)

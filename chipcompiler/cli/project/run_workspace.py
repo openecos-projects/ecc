@@ -77,8 +77,8 @@ def stale_resume_error(
         return None
 
     from chipcompiler.cli.core.records import error_record
-    from chipcompiler.data import is_finished_step_state
     from chipcompiler.data.flow.document import load_flow_document
+    from chipcompiler.data.types import is_finished_step_state
     from chipcompiler.engine.rerun import _through_name_index
     from chipcompiler.engine.signoff.readiness import evaluate_workspace_freshness
 
@@ -131,7 +131,6 @@ def _execute_workspace_run(
     ctx,
 ) -> CommandResult:
     from chipcompiler.cli.project.config import resolve_max_parallel_steps
-    from chipcompiler.data import load_workspace
     from chipcompiler.data.schema_versions import UnsupportedSchemaVersionError
     from chipcompiler.data.workspace.config import (
         WorkspaceConfigError,
@@ -143,6 +142,7 @@ def _execute_workspace_run(
         proposed_step_names,
         reconcile_workspace_locked,
     )
+    from chipcompiler.storage.workspace import load_workspace
     from chipcompiler.utility.workspace_lock import workspace_lock
 
     warnings: list[dict] = []

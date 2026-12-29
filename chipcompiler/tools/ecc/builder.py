@@ -1,7 +1,15 @@
 #!/usr/bin/env python
 from pathlib import Path
 
-from chipcompiler.data import (
+from chipcompiler.data.artifacts.names import (
+    GEOMETRY_MANIFEST_FILENAME,
+    QOR_SUMMARY_FILENAME,
+    output_verilog_path,
+)
+from chipcompiler.data.flow.controls import geometry_snapshot_requested
+from chipcompiler.data.step import new_step_directory
+from chipcompiler.data.types import SkippableStepEnum, StepEnum
+from chipcompiler.data.workspace.layout import (
     ChecklistState,
     EccAnalysis,
     EccData,
@@ -11,26 +19,20 @@ from chipcompiler.data import (
     EccScript,
     EccStep,
     LogPaths,
-    SkippableStepEnum,
-    StepEnum,
     StepInput,
     SubflowState,
-    Workspace,
-    WorkspaceStep,
-    build_workspace_config_paths,
-    update_step_config,
 )
-from chipcompiler.data.flow.options import geometry_snapshot_requested
-from chipcompiler.data.step import new_step_directory
 from chipcompiler.data.workspace.macro_location import (
     macro_engine,
     macro_placements,
     manual_placement_required,
 )
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
+from chipcompiler.data.workspace.paths import build_workspace_config_paths
+from chipcompiler.data.workspace.refresh import update_step_config
 from chipcompiler.tools.ecc.sta_artifacts import preserve_sta_published_corners
 
-GEOMETRY_MANIFEST_FILENAME = "geometry.manifest"
-QOR_SUMMARY_FILENAME = "qor_summary.json"
+QOR_METRICS_FILENAME = "qor_metrics.json"
 
 
 def build_step(
@@ -63,7 +65,7 @@ def build_step(
     feature_dir = directory / "feature"
     report_dir = directory / "report"
     analysis_dir = directory / "analysis"
-    qor_metrics_path = analysis_dir / "qor_metrics.json"
+    qor_metrics_path = analysis_dir / QOR_METRICS_FILENAME
     capture_geometry = step_name == StepEnum.DEFVIEW.value or geometry_snapshot_requested(workspace)
     output_geometry = output_dir / "geometry" if capture_geometry else None
 
@@ -84,14 +86,16 @@ def build_step(
             verilog=(
                 Path(output_verilog)
                 if output_verilog
-                else output_dir / f"{design}_{step_name}.v.gz"
+                else output_verilog_path(directory, design, step_name)
             ),
             gds=Path(output_gds) if output_gds else output_dir / f"{design}_{step_name}.gds",
             db=output_dir / f"{design}_{step_name}_db",
             image=output_dir / f"{design}_{step_name}.png" if capture_geometry else None,
             json=output_dir / f"{design}_{step_name}.json",
             geometry=output_geometry,
-            geometry_manifest=output_geometry / "geometry.manifest" if output_geometry else None,
+            geometry_manifest=output_geometry / GEOMETRY_MANIFEST_FILENAME
+            if output_geometry
+            else None,
             lef=output_dir / f"{design}_{step_name}.lef",
             lib=output_dir / f"{design}_{step_name}.lib",
             spef=[],
@@ -149,7 +153,7 @@ def build_step(
             dir=analysis_dir,
             metrics=qor_metrics_path,
             qor_metrics=qor_metrics_path,
-            qor_summary=analysis_dir / "qor_summary.json",
+            qor_summary=analysis_dir / QOR_SUMMARY_FILENAME,
             qor_hotspots=analysis_dir / "qor_hotspots.json",
             sta_timing_issues=analysis_dir / "sta_timing_issues.json",
             statis_csv=analysis_dir / f"{step_name}_statis.csv",
@@ -213,7 +217,7 @@ def build_step_config(workspace: Workspace, step: EccStep):
         workspace.config = build_workspace_config_paths(workspace)
 
     # reload parameters
-    from chipcompiler.data import reload_parameter
+    from chipcompiler.data.parameter import reload_parameter
 
     if workspace.parameters.path is not None:
         workspace.parameters = reload_parameter(workspace.parameters.path, workspace.parameters)
@@ -229,7 +233,7 @@ def build_step_config(workspace: Workspace, step: EccStep):
         from chipcompiler.tools.ecc_dreamplace.utility import is_eda_exist
 
         if is_eda_exist():
-            from chipcompiler.tools.ecc_dreamplace.builder import write_step_config
+            from chipcompiler.tools.ecc_dreamplace.config import write_step_config
 
             write_step_config(workspace, step)
 

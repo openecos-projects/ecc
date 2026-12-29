@@ -4,7 +4,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
 
-from chipcompiler.data import EccStep, StateEnum, Workspace
+from chipcompiler.data.types import StateEnum
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.utility.path import PathArg
 
 from .clock_tree import capture_cts_clock_tree, clock_tree_stage_for_step, has_cts_clock_graph_api

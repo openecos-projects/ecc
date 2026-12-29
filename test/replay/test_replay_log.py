@@ -102,7 +102,9 @@ def test_disabled_replay_never_starts_log_observer(tmp_path, monkeypatch):
         raise AssertionError("Disabled Replay must not observe logs")
 
     monkeypatch.setattr(LogCapture, "start", unexpected)
-    workspace = SimpleNamespace(directory=tmp_path, parameters=SimpleNamespace(data={}))
+    workspace = SimpleNamespace(
+        directory=tmp_path, parameters=SimpleNamespace(data={"replay": {"enabled": False}})
+    )
     step = SimpleNamespace(
         name="placement",
         tool="dreamplace",

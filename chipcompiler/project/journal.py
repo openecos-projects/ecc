@@ -1,0 +1,68 @@
+"""Compatibility alias for ``chipcompiler.project.records.journal``."""
+
+import sys
+
+from chipcompiler.project.records import journal as _canonical
+from chipcompiler.project.records.journal import (
+    _BACKUP_NAME_RE,
+    _CONFIG_FILENAME,
+    _IMPORT_METADATA_FILES,
+    _IMPORT_OWNED_SUBTREES,
+    _JOURNAL_ENTRY_KEYS,
+    _JOURNAL_TOP_KEYS,
+    _MANIFEST_FILENAME,
+    _RESERVED_ROOT_FILES,
+    _SCRATCH_NAME_RE,
+    _TIMING_TEMPLATE_FILENAME,
+    IMPORT_JOURNAL_FILENAME,
+    MANIFEST_LOCK_FILENAME,
+    PublishedEntry,
+    _inspection,
+    _is_scratch_component,
+    _lstat_in_dir,
+    _open_and_read_in_dir,
+    _open_rel_dir_nofollow,
+    _parse_and_validate_journal,
+    _require_recovery_allowed,
+    _validated_backup_spec,
+    _validated_raw_rel_path,
+    journal_exists_in_dir,
+    read_without_recovery,
+    recover_incomplete_import_locked,
+    remove_import_journal,
+    validate_import_destination_rel,
+    write_import_journal,
+)
+
+__all__ = [
+    "IMPORT_JOURNAL_FILENAME",
+    "MANIFEST_LOCK_FILENAME",
+    "PublishedEntry",
+    "_BACKUP_NAME_RE",
+    "_CONFIG_FILENAME",
+    "_IMPORT_METADATA_FILES",
+    "_IMPORT_OWNED_SUBTREES",
+    "_JOURNAL_ENTRY_KEYS",
+    "_JOURNAL_TOP_KEYS",
+    "_MANIFEST_FILENAME",
+    "_RESERVED_ROOT_FILES",
+    "_SCRATCH_NAME_RE",
+    "_TIMING_TEMPLATE_FILENAME",
+    "_inspection",
+    "_is_scratch_component",
+    "_lstat_in_dir",
+    "_open_and_read_in_dir",
+    "_open_rel_dir_nofollow",
+    "_parse_and_validate_journal",
+    "_require_recovery_allowed",
+    "_validated_backup_spec",
+    "_validated_raw_rel_path",
+    "journal_exists_in_dir",
+    "read_without_recovery",
+    "recover_incomplete_import_locked",
+    "remove_import_journal",
+    "validate_import_destination_rel",
+    "write_import_journal",
+]
+
+sys.modules[__name__] = _canonical

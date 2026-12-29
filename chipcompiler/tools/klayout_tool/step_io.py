@@ -11,7 +11,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from chipcompiler.data import EccStep, Workspace
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.tools.klayout_tool.cli import run_klayout_batch
 from chipcompiler.utility import json_write
 

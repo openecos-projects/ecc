@@ -6,8 +6,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.data import EccStep, StepMetrics, ToolName, Workspace
-from chipcompiler.data.step.metrics import save_metrics
+from chipcompiler.data.step.metrics import StepMetrics, save_metrics
+from chipcompiler.data.types import ToolName
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.utility import json_read
 
 from .builder import placeopt_telemetry_path

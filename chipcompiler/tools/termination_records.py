@@ -1,0 +1,68 @@
+"""Compatibility alias for ``chipcompiler.runtime.protocol.termination``."""
+
+import sys
+
+from chipcompiler.runtime.protocol import termination as _canonical
+from chipcompiler.runtime.protocol.termination import (
+    _ACTIVE_ATTEMPT_ID,
+    _ACTIVE_CHILD_TERMINATIONS,
+    _ACTIVE_UPSTREAM_GENERATIONS,
+    _CONFIDENCE_RANK,
+    _FATAL_NATIVE_SIGNALS,
+    _IN_STEP_WORKER,
+    _STOP_DISPATCH_RANK,
+    _STOP_REASON_PRIORITY,
+    _TOOL_RESULT_STATUS_RANK,
+    MAX_SAFE_INT,
+    _exit_rc_rank,
+    _merge_stop_events,
+    _pick_stop_reason,
+    active_attempt_id,
+    active_upstream_generations,
+    child_termination_collector,
+    deduplicate_child_terminations,
+    get_active_attempt_id,
+    get_active_upstream_generations,
+    in_step_worker,
+    is_in_step_worker,
+    is_valid_nonneg_safe_int,
+    merge_upstream_generations,
+    normalize_confidence,
+    normalize_termination_exit,
+    record_child_termination,
+    sanitize_termination_record,
+    stop_event_matches_scope,
+)
+
+__all__ = [
+    "MAX_SAFE_INT",
+    "_ACTIVE_ATTEMPT_ID",
+    "_ACTIVE_CHILD_TERMINATIONS",
+    "_ACTIVE_UPSTREAM_GENERATIONS",
+    "_CONFIDENCE_RANK",
+    "_FATAL_NATIVE_SIGNALS",
+    "_IN_STEP_WORKER",
+    "_STOP_DISPATCH_RANK",
+    "_STOP_REASON_PRIORITY",
+    "_TOOL_RESULT_STATUS_RANK",
+    "_exit_rc_rank",
+    "_merge_stop_events",
+    "_pick_stop_reason",
+    "active_attempt_id",
+    "active_upstream_generations",
+    "child_termination_collector",
+    "deduplicate_child_terminations",
+    "get_active_attempt_id",
+    "get_active_upstream_generations",
+    "in_step_worker",
+    "is_in_step_worker",
+    "is_valid_nonneg_safe_int",
+    "merge_upstream_generations",
+    "normalize_confidence",
+    "normalize_termination_exit",
+    "record_child_termination",
+    "sanitize_termination_record",
+    "stop_event_matches_scope",
+]
+
+sys.modules[__name__] = _canonical

@@ -11,7 +11,7 @@ def check_update(command_input, ctx: CommandContext) -> CommandResult:
     if result.latest is not None:
         latest = {
             "tag": result.latest.tag,
-            "date": str(result.latest.date),
+            "date": str(result.latest.date) if result.latest.date else None,
             "ecc_version": result.latest.ecc_version,
             "ecc_commit": result.latest.ecc_commit,
         }

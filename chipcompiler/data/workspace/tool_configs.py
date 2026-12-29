@@ -24,7 +24,7 @@ from chipcompiler.utility.threads import thread_budget
 if TYPE_CHECKING:
     from chipcompiler.data.pdk import PDK
 
-    from . import Workspace
+    from .models import Workspace
 
 
 #: Directory inside a PDK root holding that PDK's own point-tool overrides,

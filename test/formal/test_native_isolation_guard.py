@@ -17,7 +17,7 @@ _TARGETS = frozenset(
 )
 
 _ALLOWLIST = {
-    ("chipcompiler.engine.step.process", "run_step_worker"): "one-shot step handler",
+    ("chipcompiler.engine.step.worker.runner", "run_step_worker"): "one-shot step handler",
     ("chipcompiler.engine.db", "create_db_engine"): "worker-side DB wrapper",
     ("chipcompiler.engine.flow.runner", "init_db_engine_for_step"): "worker rebuilds one step DB",
     (
@@ -155,7 +155,7 @@ def _scan_paths(paths, root=_ROOT):
 
 def _production_sources():
     completed = subprocess.run(
-        ["git", "ls-files", "--", "*.py"],
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "--", "*.py"],
         cwd=_ROOT,
         check=True,
         capture_output=True,
@@ -164,9 +164,9 @@ def _production_sources():
     return [
         _ROOT / relative
         for relative in completed.stdout.splitlines()
-        if not relative.startswith("test/")
+        if (_ROOT / relative).is_file()
+        and not relative.startswith("test/")
         and not relative.startswith("chipcompiler/thirdparty/")
-        and (_ROOT / relative).is_file()
     ]
 
 
@@ -247,7 +247,7 @@ def test_guard_rejects_parent_backtrack_initialization(tmp_path):
 def test_guard_resolves_import_aliases(tmp_path):
     _write(
         tmp_path,
-        "chipcompiler/cli/workspace_api.py",
+        "external_tool/workspace_api.py",
         "from chipcompiler.engine.step.chain import (\n"
         "    init_db_engine_for_workspace_step as _init_db,\n"
         ")\n"
@@ -257,7 +257,7 @@ def test_guard_resolves_import_aliases(tmp_path):
 
     assert _unexpected(_scan(tmp_path)) == [
         NativeCall(
-            "chipcompiler.cli.workspace_api",
+            "external_tool.workspace_api",
             "helper",
             "init_db_engine_for_workspace_step",
             5,

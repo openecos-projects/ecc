@@ -634,7 +634,9 @@ def test_density_check_rejects_invalid_window_step_and_uses_top_module(tmp_path,
 
     def fake_batch(script, rd_vars, log_path, timeout_s=3600):
         seen.update(rd_vars)
-        Path(rd_vars["report"]).write_text(_CLEAN_DENSITY_LYRDB, encoding="utf-8")
+        Path(rd_vars["report"]).write_text(
+            _CLEAN_DENSITY_LYRDB.replace("top_chip", rd_vars["topcell"]), encoding="utf-8"
+        )
         return subprocess.CompletedProcess(["klayout"], 0, "", "")
 
     monkeypatch.setattr(step_io, "run_klayout_batch", fake_batch)

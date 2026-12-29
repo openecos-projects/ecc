@@ -10,7 +10,9 @@ import tempfile
 import zlib
 from pathlib import Path
 
-from chipcompiler.data import EccOutput, EccStep, StateEnum, Workspace
+from chipcompiler.data.types import StateEnum
+from chipcompiler.data.workspace.layout import EccOutput, EccStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context
 from chipcompiler.utility import JsonReadError, json_read
 from chipcompiler.utility.compressed_io import compress_file_atomic, move_file_atomic

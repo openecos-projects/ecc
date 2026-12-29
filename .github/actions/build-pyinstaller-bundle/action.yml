@@ -98,11 +98,16 @@ runs:
         "$SMOKE_DIR/ecc" --show-completion > /dev/null
         version_json="$("$SMOKE_DIR/ecc" version --json)"
         printf '%s\n' "$version_json"
-        grep -q '"cli_contract": 1' <<<"$version_json"
-        if "$SMOKE_DIR/ecc" version --json | grep -q '"build_commit": null'; then
-          echo "::error::PyInstaller bundle is missing the build identity stamp"
-          exit 1
-        fi
+        .venv/bin/python - "$version_json" "$(git rev-parse HEAD)" <<'PY'
+        import json
+        import sys
+
+        version = json.loads(sys.argv[1])
+        if version["cli_protocol_version"] != 2 or version["pdk_schema"] != "ics55-v2":
+            sys.exit("::error::Expected CLI protocol 2 and the ICS55 v2 PDK schema")
+        if version["commit"] != sys.argv[2]:
+            sys.exit("::error::PyInstaller build identity differs from the checked-out commit")
+        PY
         "$SMOKE_DIR/ecc" doc config --plain > /dev/null
         "$SMOKE_DIR/ecc" doc ug --lang cn --plain > /dev/null
         test -x "$SMOKE_DIR/_internal/torch/bin/torch_shm_manager"

@@ -39,6 +39,30 @@ def test_post_route_lec_gate_matches_execution_chain(tmp_path, checker_category,
     assert gate == tmp_path / f"{source}_ecc" / "output" / f"design_{source}.v.gz"
 
 
+def test_post_route_lec_follows_the_netlist_across_a_gds_only_step(tmp_path):
+    from chipcompiler.tools.chain import iter_workspace_steps
+    from test.flow_fixture import current_flow_document
+
+    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="design"))
+    workspace.flow.data = current_flow_document(
+        [
+            {"name": "routing", "tool": "ecc", "state": "Success"},
+            {"name": "harden", "tool": "ecc", "state": "Success", "input_step": "routing"},
+            {
+                "name": "post_route_lec",
+                "tool": "kepler_formal",
+                "state": "Unstart",
+                "input_step": "harden",
+            },
+        ]
+    )
+    routed, _, check = [step for _, step in iter_workspace_steps(workspace)]
+    assert routed and check
+    assert (
+        post_route_lec_netlists(workspace)[1] == check.input.gate_verilog == routed.output.verilog
+    )
+
+
 @pytest.mark.parametrize(
     ("state", "golden", "required"),
     [

@@ -1,4 +1,4 @@
-"""Observe opt-in step log appends without redirecting or slowing tool stdout.
+"""Observe step log appends during Replay capture without redirecting or slowing tool stdout.
 
 Times describe when flushed bytes were observed, not when the tool emitted them.
 The initial offset excludes previous runs because ECC normally appends step logs.

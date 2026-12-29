@@ -91,6 +91,10 @@ class ParamSchema:
     fork: bool = False
     # Step-scoped parameter whose default overrides the shared tool template at its step.
     step_default: bool = False
+    # Optional subjects for read-only review. No target, default or runtime effect.
+    quality_topics: tuple[str, ...] = field(default=(), compare=False, repr=False)
+    # A native logging/export switch is editable but has no physical objective.
+    reporting_only: bool = field(default=False, compare=False, repr=False)
     # ``applies`` parsed once (declaration order); see :attr:`steps`.
     _steps: tuple[str, ...] = field(init=False, repr=False, compare=False)
 
@@ -185,6 +189,9 @@ def config_param(
     type: str | None = None,
     range: tuple[float, float | None] | None = None,
     choices: tuple[str, ...] | None = None,
+    unit: str | None = None,
+    quality_topics: tuple[str, ...] = (),
+    reporting_only: bool = False,
 ) -> ParamSchema:
     if type is None:
         type = _infer_type(default)
@@ -203,6 +210,9 @@ def config_param(
         ),
         range=range,
         choices=choices,
+        unit=unit,
+        quality_topics=quality_topics,
+        reporting_only=reporting_only,
     )
 
 

@@ -1,0 +1,293 @@
+{
+  "manifest_digests": {
+    "dreamplace": "1b2b95895b12b8f98f5b148844dfbece8f2b91f26ccae3754636a6adddfeea72",
+    "ecc": "598ea845c36d008c94c700becc91c7169c2dedf9d7cfce65c2cb30d735a3a50f",
+    "kepler_formal": "9bf56ecb5fae9d072b5f2de914912064af34e801f5e68e4a61f943fd1c6db7ba",
+    "klayout": "d509c78bd4bf4d49f2a680ac4f951b12c07f9dd7572f53d171c97f128cdc9103",
+    "placeopt": "67171f1a98ac7233d99e4b39021a1094cc5d63d4a0edbb8565fe33c8f113450a",
+    "sizer": "72efe5ad10e9a3ba73f0ca6884bcfbc20d6fd3fd7f948271c4b268c2d8e93e9a",
+    "yosys": "dae0ae249850208f3aed56434005caff352393113ba253a4e695ca573f869426"
+  },
+  "schema_version": 1,
+  "tools": [
+    {
+      "adapter_api": 1,
+      "db_lifetime": "shared",
+      "deferred": false,
+      "distribution": "ecc",
+      "entry": "chipcompiler.tools.ecc.adapter:EccToolAdapter",
+      "ownership": "first_party",
+      "provides": [
+        {
+          "capability": "floorplan.init",
+          "extractor": "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "native_exception",
+          "transport": "native"
+        },
+        {
+          "capability": "placement.macro",
+          "extractor": "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "native_exception",
+          "transport": "native"
+        },
+        {
+          "capability": "clock.tree",
+          "extractor": "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "native_exception",
+          "transport": "native"
+        },
+        {
+          "capability": "routing.detailed",
+          "extractor": "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "native_exception",
+          "transport": "native"
+        },
+        {
+          "capability": "physical.filler",
+          "extractor": "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "native_exception",
+          "transport": "native"
+        },
+        {
+          "capability": "extraction.parasitics",
+          "extractor": "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "native_exception",
+          "transport": "native"
+        },
+        {
+          "capability": "timing.signoff",
+          "extractor": "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "tool-result.v1",
+          "transport": "parallel_exec"
+        },
+        {
+          "capability": "verification.drc",
+          "extractor": "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "native_exception",
+          "transport": "native"
+        },
+        {
+          "capability": "verification.lvs",
+          "extractor": "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "native_exception",
+          "transport": "native"
+        },
+        {
+          "capability": "power.analysis",
+          "extractor": "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "tool-result.v1",
+          "transport": "parallel_exec"
+        },
+        {
+          "capability": "power.emir",
+          "extractor": "chipcompiler.tools.ecc.extractor:EccDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "native_exception",
+          "transport": "native"
+        }
+      ],
+      "schema_version": 1,
+      "skip_dependency_check": false,
+      "tool_id": "ecc"
+    },
+    {
+      "adapter_api": 1,
+      "db_lifetime": "shared",
+      "deferred": true,
+      "distribution": "ecc_dreamplace",
+      "entry": "chipcompiler.tools.ecc_dreamplace.adapter:DreamPlaceToolAdapter",
+      "ownership": "first_party",
+      "provides": [
+        {
+          "backends": [
+            "gpu",
+            "cpu"
+          ],
+          "capability": "placement.global",
+          "extractor": "chipcompiler.tools.ecc_dreamplace.extractor:DreamPlaceDiagnosticExtractor",
+          "fallback": "chipcompiler.tools.ecc_dreamplace.fallback:DreamPlaceFallbackPolicy",
+          "major": 1,
+          "result_protocol": "native_exception",
+          "transport": "native"
+        }
+      ],
+      "schema_version": 1,
+      "skip_dependency_check": false,
+      "tool_id": "dreamplace"
+    },
+    {
+      "adapter_api": 1,
+      "db_lifetime": "per_step",
+      "deferred": true,
+      "distribution": "ecc_placeopt",
+      "entry": "chipcompiler.tools.ecc_placeopt.adapter:PlaceOptToolAdapter",
+      "ownership": "first_party",
+      "provides": [
+        {
+          "capability": "placement.global",
+          "extractor": "chipcompiler.tools.ecc_placeopt.extractor:PlaceOptDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "adapter_log",
+          "transport": "exec"
+        },
+        {
+          "capability": "clock.tree",
+          "extractor": "chipcompiler.tools.ecc_placeopt.extractor:PlaceOptDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "adapter_log",
+          "transport": "exec"
+        },
+        {
+          "capability": "routing.detailed",
+          "extractor": "chipcompiler.tools.ecc_placeopt.extractor:PlaceOptDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "adapter_log",
+          "transport": "exec"
+        },
+        {
+          "capability": "timing.repair",
+          "extractor": "chipcompiler.tools.ecc_placeopt.extractor:PlaceOptDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "adapter_log",
+          "transport": "exec"
+        }
+      ],
+      "schema_version": 1,
+      "skip_dependency_check": true,
+      "tool_id": "placeopt"
+    },
+    {
+      "adapter_api": 1,
+      "db_lifetime": "per_step",
+      "deferred": true,
+      "distribution": "ecc_sizer",
+      "entry": "chipcompiler.tools.ecc_sizer.adapter:SizerToolAdapter",
+      "local_rules_path": "diagnostic-rules.v1.json",
+      "ownership": "first_party",
+      "provides": [
+        {
+          "capability": "timing.repair",
+          "extractor": "chipcompiler.tools.ecc_sizer.extractor:SizerDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "tool-result.v1",
+          "transport": "exec"
+        }
+      ],
+      "schema_version": 1,
+      "skip_dependency_check": true,
+      "tool_id": "sizer"
+    },
+    {
+      "adapter_api": 1,
+      "db_lifetime": "none",
+      "deferred": false,
+      "distribution": "kepler_formal",
+      "entry": "chipcompiler.tools.kepler_formal.adapter:KeplerFormalToolAdapter",
+      "ownership": "third_party",
+      "provides": [
+        {
+          "capability": "verification.lec",
+          "extractor": "chipcompiler.tools.kepler_formal.extractor:KeplerFormalDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "adapter_log",
+          "transport": "exec"
+        }
+      ],
+      "schema_version": 1,
+      "skip_dependency_check": true,
+      "tool_id": "kepler_formal"
+    },
+    {
+      "adapter_api": 1,
+      "db_lifetime": "per_step",
+      "deferred": true,
+      "distribution": "klayout_tool",
+      "entry": "chipcompiler.tools.klayout_tool.adapter:KLayoutToolAdapter",
+      "ownership": "third_party",
+      "provides": [
+        {
+          "capability": "layout.render",
+          "extractor": "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "adapter_log",
+          "transport": "exec"
+        },
+        {
+          "capability": "layout.chip_finish",
+          "extractor": "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "native_exception",
+          "transport": "native"
+        },
+        {
+          "capability": "layout.dummy_fill",
+          "extractor": "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "adapter_log",
+          "transport": "exec"
+        },
+        {
+          "capability": "verification.gds_drc",
+          "extractor": "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "adapter_log",
+          "transport": "exec"
+        },
+        {
+          "capability": "verification.density",
+          "extractor": "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "adapter_log",
+          "transport": "exec"
+        },
+        {
+          "capability": "verification.gds_antenna",
+          "extractor": "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "adapter_log",
+          "transport": "exec"
+        },
+        {
+          "capability": "verification.gds_lvs",
+          "extractor": "chipcompiler.tools.klayout_tool.extractor:KLayoutDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "adapter_log",
+          "transport": "exec"
+        }
+      ],
+      "schema_version": 1,
+      "skip_dependency_check": true,
+      "tool_id": "klayout"
+    },
+    {
+      "adapter_api": 1,
+      "db_lifetime": "none",
+      "deferred": false,
+      "distribution": "yosys",
+      "entry": "chipcompiler.tools.yosys.adapter:YosysToolAdapter",
+      "ownership": "third_party",
+      "provides": [
+        {
+          "capability": "synthesis.rtl",
+          "extractor": "chipcompiler.tools.yosys.extractor:YosysDiagnosticExtractor",
+          "major": 1,
+          "result_protocol": "adapter_log",
+          "transport": "exec"
+        }
+      ],
+      "schema_version": 1,
+      "skip_dependency_check": false,
+      "tool_id": "yosys"
+    }
+  ]
+}

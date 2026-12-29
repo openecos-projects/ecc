@@ -4,18 +4,32 @@ The catalog is shared by the headless Engine, CLI, and Studio adapter. CLI
 specific PDK path validation remains in ``chipcompiler.cli.project.params``.
 """
 
-import json
-import math
 from copy import deepcopy
 from dataclasses import dataclass
 
 from chipcompiler.data.config_params import CONFIG_PARAM_SCHEMAS
 from chipcompiler.data.config_params.common import ConfigTarget, ParamSchema, PdkVariant
-from chipcompiler.data.config_params.floorplan import floorplan_mode_defaults
+from chipcompiler.data.config_params.floorplan import CORE_MARGIN, floorplan_mode_defaults
 from chipcompiler.data.config_params.klayout import SCHEMAS as KLAYOUT_SCHEMAS
 from chipcompiler.data.config_params.macro import SCHEMAS as MACRO_SCHEMAS
+from chipcompiler.data.config_params.scope import (
+    STEP_TABLE,
+    ParameterStepError,
+    check_parameter_step,
+    is_step_scoped,
+    split_step_key,
+    step_key,
+)
+from chipcompiler.data.parameter_values import (
+    parse_value as parse_value,
+)
+from chipcompiler.data.parameter_values import (
+    validate_schema_type as validate_schema_type,
+)
+from chipcompiler.data.parameter_values import (
+    validate_value as validate_value,
+)
 from chipcompiler.data.pdk import PDK
-from chipcompiler.data.step_parameters import STEP_TABLE, is_step_scoped, parse_step_key, step_key
 
 # Allowed ABC/Yosys strategies matching yosys_synthesis.tcl script tables.
 DEFAULT_SYNTHESIS_STRATEGY = "DELAY 4"
@@ -52,27 +66,9 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         example="0.45",
         config_target=ConfigTarget("floorplan", ("die_builder", "die_util", "utilization")),
         pdk_variants={"sg13g2": PdkVariant(0.65)},
+        quality_topics=("capacity",),
     ),
-    ParamSchema(
-        "floorplan.core_margin",
-        "floorplan",
-        "core_margin",
-        "list[float]",
-        [2, 2],
-        "pre_floorplan",
-        "Core margin in micrometers [horizontal, vertical]",
-        {"core": "margin"},
-        example="[2, 2]",
-        pdk_variants={"sg13g2": PdkVariant([17.5, 17.5])},
-        config_target=ConfigTarget(
-            "floorplan", ("die_builder", "margin", "left_micron"), element=0
-        ),
-        extra_config_targets=(
-            ConfigTarget("floorplan", ("die_builder", "margin", "right_micron"), element=0),
-            ConfigTarget("floorplan", ("die_builder", "margin", "top_micron"), element=1),
-            ConfigTarget("floorplan", ("die_builder", "margin", "bottom_micron"), element=1),
-        ),
-    ),
+    CORE_MARGIN,
     ParamSchema(
         "floorplan.aspect_ratio",
         "floorplan",
@@ -85,6 +81,7 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         range=(0.1, 10.0),
         example="1.0",
         config_target=ConfigTarget("floorplan", ("die_builder", "die_util", "aspect_ratio")),
+        quality_topics=("capacity",),
     ),
     ParamSchema(
         "cts.max_fanout",
@@ -98,6 +95,7 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         example="16",
         config_target=ConfigTarget("cts", ("max_fanout",)),
         fork=True,
+        quality_topics=("drv",),
     ),
     ParamSchema(
         "place.target_density",
@@ -112,6 +110,7 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         config_target=ConfigTarget("dreamplace", ("target_density",)),
         pdk_variants={"sg13g2": PdkVariant(0.65)},
         fork=True,
+        quality_topics=("capacity",),
     ),
     ParamSchema(
         "place.cell_padding_sites",
@@ -126,6 +125,7 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         config_target=ConfigTarget("dreamplace", ("cell_padding_sites",)),
         pdk_variants={"sg13g2": PdkVariant(0)},
         fork=True,
+        quality_topics=("capacity",),
     ),
     ParamSchema(
         "route.bottom_layer",
@@ -146,6 +146,7 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
             "sg13g2": PdkVariant("Metal2", ("Metal1", "Metal2", "Metal3", "Metal4", "Metal5"))
         },
         fork=True,
+        quality_topics=("routing",),
     ),
     ParamSchema(
         "route.top_layer",
@@ -161,6 +162,7 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         extra_config_targets=(ConfigTarget("dreamplace", ("gpugr_top_routing_layer",)),),
         pdk_variants={"sg13g2": PdkVariant("Metal5", ("Metal2", "Metal3", "Metal4", "Metal5"))},
         fork=True,
+        quality_topics=("routing",),
     ),
     ParamSchema(
         "sta.max_paths",
@@ -197,6 +199,21 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         example="false",
     ),
     ParamSchema(
+        param="flow.skip_display_plots",
+        group="flow",
+        name="skip_display_plots",
+        type="bool",
+        default=False,
+        applies="all",
+        description=(
+            "Skip display-only layout thumbnails and plot generation while keeping "
+            "QoR metrics and checklists"
+        ),
+        maps_to="skip_display_plots",
+        example="true",
+        output_only=True,
+    ),
+    ParamSchema(
         param="geometry.snapshot",
         group="geometry",
         name="snapshot",
@@ -213,14 +230,14 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         group="geometry",
         name="clock_tree",
         type="bool",
-        default=False,
+        default=True,
         applies="all",
         description=(
             "Generate clock-tree visualization data for post_floorplan, CTS, and filler; "
             "filler uses TYPICAL RC when available"
         ),
         maps_to={"geometry": "clock_tree"},
-        example="true",
+        example="false",
         output_only=True,
     ),
     ParamSchema(
@@ -253,11 +270,11 @@ _REPLAY_SCHEMA = ParamSchema(
     group="replay",
     name="enabled",
     type="bool",
-    default=False,
+    default=True,
     applies="all",
     description="Capture offline layout Replay data for supported steps on the next execution",
     maps_to={"replay": "enabled"},
-    example="true",
+    example="false",
     output_only=True,
 )
 
@@ -327,152 +344,6 @@ def validate_schema_record(schema: ParamSchema) -> list[str]:
     ]
 
 
-def validate_schema_type(value: object, schema: ParamSchema) -> tuple[object, str | None]:
-    # An unset default is also valid in exported, resolved workspace parameters.
-    if value is None and schema.default is None:
-        return None, None
-    key, ptype = schema.param, schema.type
-    if ptype == "int":
-        return (
-            (value, None)
-            if isinstance(value, int) and not isinstance(value, bool)
-            else (value, f"expected int for {key}, got {type(value).__name__}")
-        )
-    if ptype == "float":
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return value, f"expected float for {key}, got {type(value).__name__}"
-        try:
-            return float(value), None
-        except OverflowError:
-            return value, f"expected float for {key}, value too large to represent"
-    if ptype == "bool":
-        if isinstance(value, bool):
-            return value, None
-        if isinstance(value, str) and value.lower() in {"true", "1", "yes", "false", "0", "no"}:
-            return value.lower() in {"true", "1", "yes"}, None
-        return value, f"expected bool for {key}, got {type(value).__name__}"
-    if ptype == "str":
-        return (
-            (value, None)
-            if isinstance(value, str)
-            else (value, f"expected str for {key}, got {type(value).__name__}")
-        )
-    if ptype.startswith("list["):
-        if not isinstance(value, list):
-            return value, f"expected list for {key}, got {type(value).__name__}"
-        element_type = ptype[5:-1]
-        for index, item in enumerate(value):
-            if element_type == "str":
-                valid = isinstance(item, str)
-            elif element_type == "int":
-                valid = isinstance(item, int) and not isinstance(item, bool)
-            else:
-                valid = isinstance(item, (int, float)) and not isinstance(item, bool)
-            if not valid:
-                return (
-                    value,
-                    f"expected {ptype} for {key}, element {index} is {type(item).__name__}",
-                )
-        if element_type == "float":
-            try:
-                return [float(item) for item in value], None
-            except OverflowError:
-                return value, f"expected list[float] for {key}, value too large to represent"
-        return value, None
-    if ptype == "json":
-        return (
-            (value, None)
-            if isinstance(value, (dict, list))
-            else (value, f"expected JSON object or array for {key}, got {type(value).__name__}")
-        )
-    return value, None
-
-
-def parse_value(raw: str, schema: ParamSchema) -> object:
-    if schema.type in {"int", "float"}:
-        try:
-            return int(raw) if schema.type == "int" else float(raw)
-        except ValueError as exc:
-            raise ValueError(f"expected {schema.type} for {schema.param}, got '{raw}'") from exc
-    if schema.type == "bool":
-        low = raw.lower()
-        if low in {"true", "1", "yes"}:
-            return True
-        if low in {"false", "0", "no"}:
-            return False
-        raise ValueError(f"expected bool for {schema.param}, got '{raw}'")
-    if schema.type == "str":
-        return raw
-    if schema.type.startswith("list["):
-        try:
-            parsed = json.loads(raw)
-        except json.JSONDecodeError:
-            parts = [part.strip() for part in raw.strip("[]() ").split(",") if part.strip()]
-            element_type = schema.type[5:-1]
-            try:
-                parsed = (
-                    [int(part) for part in parts]
-                    if element_type == "int"
-                    else [float(part) for part in parts]
-                    if element_type == "float"
-                    else parts
-                )
-            except ValueError as exc:
-                raise ValueError(f"expected {schema.type} for {schema.param}, got '{raw}'") from exc
-        value, error = validate_schema_type(parsed, schema)
-        if error:
-            raise ValueError(error)
-        return value
-    if schema.type == "json":
-        try:
-            return json.loads(raw)
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"expected JSON for {schema.param}, got '{raw}'") from exc
-    raise ValueError(f"unsupported type '{schema.type}' for {schema.param}")
-
-
-def validate_value(value: object, schema: ParamSchema, pdk: str | None = None) -> list[str]:
-    if value is None and schema.default is None:
-        return []
-    errors = []
-    if schema.range is not None:
-        lo, hi = schema.range
-        if schema.type in {"list[int]", "list[float]"}:
-            if not isinstance(value, list):
-                errors.append(f"value {value!r} is not a numeric list for {schema.param}")
-            else:
-                for index, item in enumerate(value):
-                    if not isinstance(item, (int, float)) or isinstance(item, bool):
-                        errors.append(
-                            f"element {index} ({item!r}) is not numeric for {schema.param}"
-                        )
-                    elif item < lo or (hi is not None and item > hi):
-                        errors.append(
-                            f"element {index} ({item}) out of range [{lo}, {hi}] for {schema.param}"
-                        )
-        elif not isinstance(value, (int, float)) or isinstance(value, bool):
-            errors.append(f"value {value!r} is not numeric for {schema.param}")
-        elif value < lo or (hi is not None and value > hi):
-            errors.append(f"value {value} out of range [{lo}, {hi}] for {schema.param}")
-    if not errors and _has_non_finite_number(value):
-        # NaN compares false with both bounds, and a parameter without a range
-        # has no bound to fail: neither NaN nor an infinity is a usable value.
-        problem = (
-            "contains a non-finite number" if isinstance(value, list) else "is not a finite number"
-        )
-        errors.append(f"value {value} {problem} for {schema.param}")
-    choices = schema.choices_for(pdk)
-    if choices is not None and str(value) not in choices:
-        errors.append(f"value '{value}' not in allowed choices {choices} for {schema.param}")
-    return errors
-
-
-def _has_non_finite_number(value: object) -> bool:
-    """True for a NaN or infinite float, also as an element of a list value."""
-    items = value if isinstance(value, (list, tuple)) else (value,)
-    return any(isinstance(item, float) and not math.isfinite(item) for item in items)
-
-
 @dataclass
 class ResolvedParam:
     param: str
@@ -502,7 +373,8 @@ def resolve_parameters(
         (manifest_overrides or {}, "project.json"),
     )
     pdk_name = pdk.name if isinstance(pdk, PDK) else pdk
-    resolved, errors = [], []
+    resolved: list[ResolvedParam] = []
+    errors: list[str] = []
     for schema in PARAM_REGISTRY:
         default = schema.default_for(pdk_name)
         found = _resolve_key(schema.param, schema, layers, pdk_name, errors)
@@ -539,7 +411,9 @@ def _resolve_key(key, schema, layers, pdk, errors):
             value, type_error = validate_schema_type(value, schema)
             if type_error:
                 errors.append(type_error)
-        errors.extend(validate_value(value, schema, pdk))
+        # CLI and TOML inputs were validated when parsed. A resolved projection
+        # can also carry the catalog's unset placeholder for a direct target.
+        errors.extend(validate_value(value, schema, pdk, resolved=True))
         return value, source
     return None
 
@@ -598,6 +472,22 @@ def build_pdk_overrides(resolved):
         for item in resolved
         if item.schema.pdk_target and item.is_explicit
     }
+
+
+def parse_step_key(key: str) -> tuple[str | None, ParamSchema | None, str | None]:
+    """``(step, schema, error)`` for a possibly step-qualified parameter *key*."""
+
+    step, param = split_step_key(key)
+    schema = lookup_schema(param)
+    if schema is None:
+        return step, None, f"unknown parameter: '{param}'"
+    try:
+        check_parameter_step(schema, step)
+    except ParameterStepError as exc:
+        return step, schema, str(exc)
+    if step is not None and not is_step_scoped(schema):
+        return step, schema, f"{param} is workspace-wide; drop the '{step}:' step prefix"
+    return step, schema, None
 
 
 def parse_cli_overrides(pairs, pdk: str | None = None):

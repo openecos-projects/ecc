@@ -248,6 +248,8 @@ def test_power_analysis_runs_multicorner_signoff_deduplicating_nominal(tmp_path,
 def test_power_analysis_dispatches_extra_corners_to_the_shared_runner(
     tmp_path, monkeypatch, capsys
 ):
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setenv("ECC_THREADS", "8")
     case = _Case(tmp_path, monkeypatch)
     dispatched: list[dict] = []
     inline = inline_corner_runner(case.module)
@@ -256,7 +258,7 @@ def test_power_analysis_dispatches_extra_corners_to_the_shared_runner(
         assert target is power_multicorner._power_corner_worker
         assert (completed_offset, total_corners) == (1, 5)
         check()
-        assert workers == 1
+        assert workers == 5
         for db_config, snapshot, job, log_path in tasks:
             assert job["corner_label"] == "/".join(job["output_dir"].parts[-2:])
             dispatched.append(
@@ -415,6 +417,7 @@ def test_discard_power_artifacts_clears_per_corner_trees_but_keeps_other_files(t
 def _worker_module(monkeypatch, *, run_ok: bool) -> list[str]:
     events: list[str] = []
     module = SimpleNamespace(
+        install_crash_handler=lambda *_: True,
         init_config=lambda *_: events.append("init_config"),
         load_data=lambda *_: True,
         init_pw=lambda **kwargs: events.append(f"init_pw:{kwargs['output_dir']}") or True,

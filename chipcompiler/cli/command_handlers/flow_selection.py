@@ -17,8 +17,8 @@ from chipcompiler.cli.core.inputs import FlowEditInput, FlowStatusInput
 from chipcompiler.cli.core.output import disclosure_cmd
 from chipcompiler.cli.core.records import error_record, manifest_error_record, warning_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult, OutputMode
-from chipcompiler.project.manifest import CONFIG_FILENAME
 from chipcompiler.project.manifest_write import manifest_lock
+from chipcompiler.project.records.manifest import CONFIG_FILENAME
 
 if TYPE_CHECKING:
     from rich.console import Console
@@ -44,7 +44,6 @@ class Selection:
 
 
 def flow_status(args: FlowStatusInput, ctx: CommandContext) -> CommandResult:
-    from chipcompiler.cli.project.design_inputs import validate_entry_inputs
     from chipcompiler.cli.project.flow_selection import (
         changed_insert_steps,
         effective_insert_steps,
@@ -53,6 +52,7 @@ def flow_status(args: FlowStatusInput, ctx: CommandContext) -> CommandResult:
         toggled_skip_steps,
     )
     from chipcompiler.cli.project.flow_status_view import status_view, view_records
+    from chipcompiler.project.inputs import validate_entry_inputs
 
     selection = project_selection(ctx, "ecc flow status")
     if isinstance(selection, CommandResult):
@@ -279,6 +279,18 @@ def _checked_plan(
     )
 
 
+def _flow_fields(cfg: "ProjectConfig") -> tuple[object, ...]:
+    return (
+        cfg.flow_preset,
+        cfg.flow_lec_engine,
+        cfg.flow_skip_steps,
+        cfg.flow_insert_steps,
+        cfg.flow_max_parallel_steps,
+        cfg.flow_no_clock,
+        cfg.flow_klayout_signoff,
+    )
+
+
 def _write(
     ctx: CommandContext,
     cfg: "ProjectConfig",
@@ -291,6 +303,7 @@ def _write(
     confirm: Confirm | None,
 ) -> CommandResult:
     """Ask *confirm* (None: ``--yes``), then write *plan* of *chosen* to ecc.toml [flow]."""
+    from chipcompiler.cli.project.config import load_project_config_in_dir
     from chipcompiler.cli.project.flow_selection import write_flow_selection
 
     config_path = os.path.join(ctx.project_dir, CONFIG_FILENAME)
@@ -308,7 +321,17 @@ def _write(
         return _cancelled()
     # The selection was planned from an earlier ecc.toml; write it under the
     # project lock so the read-modify-write cannot clobber a concurrent edit.
-    with manifest_lock(ctx.project_dir):
+    with manifest_lock(ctx.project_dir) as root_fd:
+        try:
+            fresh = load_project_config_in_dir(config_path, root_fd)
+        except (OSError, UnicodeDecodeError) as exc:
+            return _invalid_selection(ValueError(f"Cannot re-read ecc.toml: {exc}"))
+        if not fresh.flow_preset or _flow_fields(fresh) != _flow_fields(ctx.config or cfg):
+            return _invalid_selection(
+                ValueError(
+                    "The flow in ecc.toml changed during selection. Run ecc flow edit again."
+                )
+            )
         write_flow_selection(
             config_path,
             preset=cfg.flow_preset,
@@ -339,12 +362,12 @@ def _selection_records(
     config_path: str,
 ) -> tuple[Record, list[Record]]:
     """What writing *plan* changes in ecc.toml [flow], and its warnings."""
-    from chipcompiler.cli.project.design_inputs import validate_entry_inputs
     from chipcompiler.cli.project.flow_selection import (
         degraded_step_warnings,
         effective_no_clock,
         mismatched_workspaces,
     )
+    from chipcompiler.project.inputs import validate_entry_inputs
 
     order = [step.name for step in plan.steps]
     was_skipped, now_skipped = set(previous.skip_steps), set(plan.skip_steps)
@@ -415,8 +438,8 @@ def _edit_interactively(
     read_key: "KeyReader",
 ) -> "EditedSelection | None":
     from chipcompiler.cli.interactive.flow_edit import edit_selection
-    from chipcompiler.cli.project.design_inputs import validate_entry_inputs
     from chipcompiler.cli.project.flow_status_view import StatusView, status_view
+    from chipcompiler.project.inputs import validate_entry_inputs
 
     def view_of(skip: tuple[str, ...], insert: tuple[str, ...]) -> StatusView:
         plan = _preset_plan(cfg, lec_engine, Selection(skip, insert))
@@ -503,7 +526,7 @@ def _cancelled() -> CommandResult:
 
 
 def _flow_label(cfg: "ProjectConfig", flow_config: "FlowConfig | None") -> str:
-    from chipcompiler.data import StepEnum
+    from chipcompiler.data.types import StepEnum
 
     start = flow_config.get("start_step") if flow_config is not None else None
     if isinstance(start, str) and start:

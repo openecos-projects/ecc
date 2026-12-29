@@ -18,14 +18,11 @@ def matrix_project(tmp_path, manifest_stubs, write_workspace_qor):
     ):
         root = (tmp_path if external else project) / workspace_id
         (root / "home").mkdir(parents=True)
-        steps = (
-            steps
-            if steps is not None
-            else [
+        if steps is None:
+            steps = [
                 {"name": "placement", "tool": "dreamplace", "state": "Success"},
                 {"name": "drc", "tool": "ecc", "state": "Success"},
             ]
-        )
         flow = current_flow_document(steps)
         (root / "home" / "flow.json").write_text(json.dumps(flow))
         report = write_workspace_qor(root, flow, score, profile=profile)
@@ -414,7 +411,7 @@ def test_all_output_modes_are_read_only(
     def unexpected(*args, **kwargs):
         pytest.fail("project report must only read saved data")
 
-    monkeypatch.setattr("chipcompiler.data.load_workspace", unexpected)
+    monkeypatch.setattr("chipcompiler.storage.workspace.load_workspace", unexpected)
     monkeypatch.setattr("chipcompiler.analysis.qor.refresh_workspace_qor_report", unexpected)
     monkeypatch.setattr("chipcompiler.engine.flow.runner.EngineFlow.run_steps", unexpected)
     assert cli_main.run(["report", "project", "--project", str(project), *options]) == 0
@@ -620,8 +617,14 @@ def test_unregistered_step_fails_the_project_matrix(matrix_project, capsys):
         steps=[{"name": "custom", "tool": "ecc", "state": "Success", "category": "CHECKER"}],
     )
 
-    with pytest.raises(ValueError, match="no flow policy registered"):
-        _run(project, capsys)
+    assert cli_main.run(["report", "project", "--project", str(project), "--json"]) == 1
+    captured = capsys.readouterr()
+    assert not captured.err
+    payload = json.loads(captured.out)
+    assert set(payload) == {"ecos_error"}
+    error = payload["ecos_error"]
+    assert error["code"] == "engine.unhandled_exception"
+    assert error["message"] == "ValueError: no flow policy registered for step: 'custom'"
 
 
 def test_project_compares_persisted_v3_and_v4_without_promoting_interim_score(

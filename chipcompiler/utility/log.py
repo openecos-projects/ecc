@@ -144,6 +144,15 @@ def _logger_key(name: str, log_dir: str | Path | None) -> str:
     return f"{name}:{workspace_dir}"
 
 
+def close_workspace_logger(name: str, directory: Path) -> None:
+    """Release generation-bound files before rename or removal, including on NFS."""
+    logger = logging.getLogger(_logger_key(name, directory / "log"))
+    # Append-mode handlers reopen on the next write to this workspace path.
+    for handler in logger.handlers:
+        if isinstance(handler, RotatingFileHandler):
+            handler.close()
+
+
 class Logger:
     def __init__(
         self,

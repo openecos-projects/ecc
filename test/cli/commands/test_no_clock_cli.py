@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-import chipcompiler.data as data_api
+import chipcompiler.storage.workspace as workspace_store
 from chipcompiler.cli import main as cli_main
 from chipcompiler.cli.command_handlers.project import (
     _preflight_environment,
@@ -328,7 +328,7 @@ def test_virgin_project_persists_inferred_policy_and_filters_initial_ledger(
     from chipcompiler.rtl2gds import build_rtl2gds_flow
 
     monkeypatch.setattr("chipcompiler.rtl2gds.builder.build_rtl2gds_flow", build_rtl2gds_flow)
-    fake_create = data_api.create_workspace
+    fake_create = workspace_store.create_workspace
 
     def create_with_parameters(**kwargs):
         workspace = fake_create(**kwargs)
@@ -336,7 +336,7 @@ def test_virgin_project_persists_inferred_policy_and_filters_initial_ledger(
         workspace.parameters = Parameters(data={})
         return workspace
 
-    monkeypatch.setattr(data_api, "create_workspace", create_with_parameters)
+    monkeypatch.setattr(workspace_store, "create_workspace", create_with_parameters)
     monkeypatch.setattr("chipcompiler.data.parameter.save_parameter", lambda _parameters: True)
     project_dir = create_cli_project(freq=0)
     config_path = Path(project_dir, "ecc.toml")
@@ -466,7 +466,13 @@ def test_no_clock_cli_range_rejects_skipped_boundaries_before_creation(
 
 
 def test_existing_no_clock_workspace_reloads_without_resurrecting_clock_steps(
-    tmp_path, create_cli_project, minimal_ics55_pdk_factory, monkeypatch, capsys, plain_records
+    tmp_path,
+    create_cli_project,
+    minimal_ics55_pdk_factory,
+    monkeypatch,
+    capsys,
+    plain_records,
+    forbid_step_rebuild,
 ):
     from chipcompiler.data.workspace.config import (
         flow_section_from_flow_config,
@@ -506,14 +512,6 @@ def test_existing_no_clock_workspace_reloads_without_resurrecting_clock_steps(
         flow_section,
     )
 
-    class Flow:
-        def __init__(self, workspace):
-            self.workspace = workspace
-
-        def create_step_workspaces(self, **_kwargs):
-            raise AssertionError("a no-op reload must not rebuild step workspaces")
-
-    monkeypatch.setattr("chipcompiler.engine.EngineFlow", Flow)
     before_names = [
         step["name"] for step in json.loads(Path(run_dir, "home", "flow.json").read_text())["steps"]
     ]

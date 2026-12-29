@@ -56,21 +56,25 @@ def create_minimal_ics55_pdk(root):
     tech_path = root / "prtech" / "techLEF" / "N551P6M_ecos.lef"
     tech_path.parent.mkdir(parents=True, exist_ok=True)
     tech_path.write_text("VERSION 5.8 ;\n")
-    (root / "VERSION").write_text("ics55-v2\n")
-    stdcell_root = root / "IP" / "STD_cell"
-    for vt in ("SVT", "LVT", "HVT"):
-        flavor_dir = stdcell_root / f"ICsprout55_SC9T_BASIC_{vt}"
-        lef_path = flavor_dir / "lef" / f"ICsprout55_9T{vt}_basic.lef"
-        lef_path.parent.mkdir(parents=True, exist_ok=True)
-        lef_path.write_text("VERSION 5.8 ;\n")
-
-        lib_path = flavor_dir / "liberty" / f"ICsprout55_9T{vt}_ss_v1p08_125c_basic_nldm.lib"
-        lib_path.parent.mkdir(parents=True, exist_ok=True)
-        lib_path.write_text("library(test) { }\n")
 
     from chipcompiler.data.pdk import PDK_ICS55
+    from chipcompiler.data.pdk.profiles import rcx_paths
+    from chipcompiler.data.workspace.tool_configs import tool_config
 
-    for path in PDK_ICS55(root).gds:
+    (root / "VERSION").write_text("ics55-v2\n")
+    pdk = PDK_ICS55(root)
+    for path in pdk.lefs:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("VERSION 5.8 ;\n")
+
+    sta = tool_config(TEST_DIR.parent / "chipcompiler/tools/ecc/configs", "sta_ecc.json", pdk)
+    for group in sta["liberty"]:
+        for path in group["path"]:
+            library = root / path.lstrip("/")
+            library.parent.mkdir(parents=True, exist_ok=True)
+            library.write_text("library(test) { }\n")
+
+    for path in [*pdk.gds, *(root / path for path in rcx_paths(pdk))]:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
 

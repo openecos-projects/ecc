@@ -2,7 +2,8 @@
 import copy
 import csv
 
-from chipcompiler.data import EccStep, Workspace
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.utility import json_read
 
 

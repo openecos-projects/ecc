@@ -108,20 +108,20 @@ def preset_chain(
     klayout_signoff: bool = False,
 ) -> tuple[ChainStep, ...]:
     """The full step chain of *preset*, LEC steps bound to *lec_engine*."""
-    from chipcompiler import rtl2gds as rtl2gds_api
+    from chipcompiler.data.flow import selection
 
-    steps = rtl2gds_api.preset_flow(preset, klayout_signoff=klayout_signoff)
+    steps = selection.preset_flow(preset, klayout_signoff=klayout_signoff)
     if steps is None:
         raise ValueError(f"unknown flow preset: {preset!r}")
     return tuple(
         (str(step), str(tool))
-        for step, tool, _state in rtl2gds_api.substitute_lec_engine(steps, lec_engine)
+        for step, tool, _state in selection.substitute_lec_engine(steps, lec_engine)
     )
 
 
 def flow_target(chain: Sequence[ChainStep]) -> str:
     """The step *chain* ends with: its last required step that is not an inserted check."""
-    from chipcompiler.rtl2gds import parse_inserted_step
+    from chipcompiler.data.flow.insertion import parse_inserted_step
 
     plain = [name for name, _tool in chain if parse_inserted_step(name) is None]
     return next((name for name in reversed(plain) if name not in _OPTIONAL_STEPS), plain[-1])
@@ -174,18 +174,22 @@ def plan_flow(
     if start is not None and start in skipped:
         raise ValueError(f"{start!r} starts the flow range and cannot be skipped")
     steps = _with_inserted(_chain_steps(chain[first : last + 1], skipped), inserted)
+    step_tools = {name: tool for name, tool in chain}
+    for step in steps:
+        step_tools[step.name] = step.tool
     enabled = [step.name for step in steps if step.enabled]
     return FlowPlan(
         steps=steps,
-        available=_available_before(names, enabled[0]),
+        available=_available_before(names, enabled[0], tools=step_tools),
         violations=tuple(
-            _with_fixes(violation, steps, names) for violation in _check(enabled, names)
+            _with_fixes(violation, steps, names, tools=step_tools)
+            for violation in _check(enabled, names, tools=step_tools)
         ),
     )
 
 
 def _chain_steps(chain: Sequence[ChainStep], skipped: set[str]) -> tuple[PlannedStep, ...]:
-    from chipcompiler.rtl2gds import parse_inserted_step
+    from chipcompiler.data.flow.insertion import parse_inserted_step
 
     steps: list[PlannedStep] = []
     for name, tool in chain:
@@ -205,7 +209,7 @@ def _chain_steps(chain: Sequence[ChainStep], skipped: set[str]) -> tuple[Planned
 def _with_inserted(
     steps: tuple[PlannedStep, ...], inserted: Sequence[ChainStep]
 ) -> tuple[PlannedStep, ...]:
-    from chipcompiler.rtl2gds import parse_inserted_step
+    from chipcompiler.data.flow.insertion import parse_inserted_step
 
     following: dict[str, ChainStep] = {}
     for name, tool in inserted:
@@ -224,8 +228,17 @@ def _with_inserted(
     return tuple(result)
 
 
-def _available_before(chain_names: Sequence[str], entry: str) -> frozenset[DesignData]:
-    return design_data_after(chain_names[: chain_names.index(entry)], available=_CHAIN_INPUT)
+def _available_before(
+    chain_names: Sequence[str],
+    entry: str,
+    *,
+    tools: dict[str, str] | None = None,
+) -> frozenset[DesignData]:
+    return design_data_after(
+        chain_names[: chain_names.index(entry)],
+        available=_CHAIN_INPUT,
+        tools=tools,
+    )
 
 
 def entry_design_states(entry: str) -> frozenset[DesignState]:
@@ -234,7 +247,7 @@ def entry_design_states(entry: str) -> frozenset[DesignState]:
     As the plan assumes, they are the states the chain builds before *entry*;
     none for a step outside the chain.
     """
-    from chipcompiler.rtl2gds.builder import rtl2gds_step_names
+    from chipcompiler.data.flow.definition import rtl2gds_step_names
 
     names = rtl2gds_step_names()
     if entry not in names:
@@ -244,12 +257,25 @@ def entry_design_states(entry: str) -> frozenset[DesignState]:
     )
 
 
-def _check(enabled: Sequence[str], chain_names: Sequence[str]) -> tuple[FlowViolation, ...]:
-    return check_flow(enabled, available=_available_before(chain_names, enabled[0]))
+def _check(
+    enabled: Sequence[str],
+    chain_names: Sequence[str],
+    *,
+    tools: dict[str, str] | None = None,
+) -> tuple[FlowViolation, ...]:
+    return check_flow(
+        enabled,
+        available=_available_before(chain_names, enabled[0], tools=tools),
+        tools=tools,
+    )
 
 
 def _with_fixes(
-    violation: FlowViolation, steps: Sequence[PlannedStep], chain_names: Sequence[str]
+    violation: FlowViolation,
+    steps: Sequence[PlannedStep],
+    chain_names: Sequence[str],
+    *,
+    tools: dict[str, str] | None = None,
 ) -> PlanViolation:
     position = next(index for index, step in enumerate(steps) if step.name == violation.step)
     fixes: list[str] = []
@@ -260,7 +286,7 @@ def _with_fixes(
         remaining = next(
             (
                 item.missing
-                for item in _check(trial, chain_names)
+                for item in _check(trial, chain_names, tools=tools)
                 if item.step == violation.step and item.severity is violation.severity
             ),
             frozenset[DesignData](),

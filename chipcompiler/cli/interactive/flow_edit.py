@@ -27,7 +27,7 @@ from chipcompiler.cli.interactive.terminal import (
 )
 from chipcompiler.cli.project.flow_status_view import StatusView
 from chipcompiler.cli.rendering.flow_selection_view import flow_selection_view
-from chipcompiler.data import DEFAULT_MAX_PARALLEL_STEPS, StepEnum
+from chipcompiler.data.types import DEFAULT_MAX_PARALLEL_STEPS, StepEnum
 from chipcompiler.rtl2gds import inserted_step_name, lec_insert_anchors, resolve_insert_steps
 
 #: The view of the flow without the given (canonical) skipped steps and with

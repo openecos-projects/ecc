@@ -4,7 +4,7 @@ requires = [ "uv-build>=0.8.5" ]
 
 [project]
 name = "ecc"
-version = "0.1.0-alpha.12"
+version = "0.2.0-alpha.1"
 readme = "README.md"
 authors = [
   { name = "Emin", email = "me@emin.chat" },
@@ -22,8 +22,8 @@ classifiers = [
 dependencies = [
   # Legacy Python placement engine (superseded by standalone C++20 ecc-placeopt
   # resolved via ECC_PLACEOPT_BINARY / CHIPCOMPILER_ECC_PLACEOPT_ROOT / PATH).
-  "ecc-dreamplace==0.1.0a7",
-  "ecc-tools-bin==0.1.0a13",
+  "ecc-dreamplace==0.2.0a1",
+  "ecc-tools-bin==0.2.0a1",
   "fastapi>=0.109",
   "klayout>=0.30.2",
   "matplotlib>=3.4",
@@ -50,6 +50,7 @@ dev = [
   "auditwheel>=6",
   "basedpyright==1.40.2",
   "black>=23",
+  "jsonschema>=4.18",
   "mypy>=1",
   "prek>=0.2.20",
   "pyinstaller==6.22.3",
@@ -70,6 +71,7 @@ constraint-dependencies = [
   "numba>=0.57.0",
 ]
 build-backend.module-name = [ "chipcompiler" ]
+build-backend.data = { data = "docs" }
 build-backend.module-root = ""
 build-backend.source-exclude = [
   "/scripts/**",

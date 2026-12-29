@@ -69,6 +69,38 @@ def _entry_names(entries: list[tuple[str, str]]) -> tuple[str, ...]:
     return tuple(name for name, _tool in entries)
 
 
+def _all_steps_finished_and_eligible(
+    workspace_dir: Path,
+    flow_data: dict,
+    target: list[tuple[str, str]] | None = None,
+) -> bool:
+    """Single dependency-aware finished + generation-integrity check for reconcile (R10-06)."""
+    from chipcompiler.data.types import FINISHED_STEP_STATES
+    from chipcompiler.engine.rerun import evaluate_steps_resume_eligibility
+
+    steps = [step for step in flow_data.get("steps", []) if isinstance(step, dict)]
+    if target is not None:
+        target_states = _target_step_states(flow_data, target)
+        if not (target_states <= FINISHED_STEP_STATES):
+            return False
+        target_names = {name for name, _tool in target}
+        end_index = 0
+        for idx, step in enumerate(steps):
+            if step.get("name") in target_names:
+                end_index = idx + 1
+        eligibility = evaluate_steps_resume_eligibility(workspace_dir, steps, end_index=end_index)
+        return all(
+            eligible
+            for step, (eligible, _gen_id) in zip(steps[:end_index], eligibility, strict=True)
+            if step.get("name") in target_names
+        )
+    states = {str(step.get("state", "")) for step in steps}
+    if not (states <= FINISHED_STEP_STATES):
+        return False
+    eligibility = evaluate_steps_resume_eligibility(workspace_dir, steps)
+    return all(eligible for eligible, _gen_id in eligibility)
+
+
 def _target_step_states(flow_data: dict, target: list[tuple[str, str]]) -> set[str]:
     """States of the ledger steps the target names, matched by step name.
 
@@ -109,8 +141,8 @@ def _relation_with_skipped_steps(
     Returns "" when the ledger is not compatible even after ignoring
     skipped steps.
     """
-    from chipcompiler.data import LEC_STEP_TOOLS
-    from chipcompiler.data.workspace import _canonical_rtl2gds_flow_entries
+    from chipcompiler.data.flow.selection import _canonical_rtl2gds_flow_entries
+    from chipcompiler.data.types import LEC_STEP_TOOLS
     from chipcompiler.rtl2gds import parse_inserted_step
 
     # A corrupted (right name, foreign tool) entry is never silently ignored.
@@ -221,7 +253,7 @@ def _target_entries(flow_section: dict) -> list[tuple[str, str]]:
     range, run by the section's LEC engine.
     """
     from chipcompiler.data.flow.build import _flow_entries_for_config
-    from chipcompiler.data.workspace import _canonical_rtl2gds_flow_entries
+    from chipcompiler.data.flow.selection import _canonical_rtl2gds_flow_entries
     from chipcompiler.data.workspace.config import flow_range_of
     from chipcompiler.rtl2gds import (
         filter_flow_steps,
@@ -285,7 +317,7 @@ def _extended_flow_target(flow_section: dict, extend_to: str | None) -> dict | N
     """Extend a bounded ``[flow]`` start/end target up to a later non-skipped step."""
     if extend_to is None or "start" not in flow_section or "end" not in flow_section:
         return None
-    from chipcompiler.rtl2gds.builder import rtl2gds_step_names
+    from chipcompiler.data.flow.selection import rtl2gds_step_names
 
     chain = rtl2gds_step_names()
     if flow_section["end"] not in chain or extend_to not in chain:
@@ -415,27 +447,20 @@ def _probe_workspace(
 
     if relation == "target_prefix":
         # The persisted flow already covers the target: no-op only when
-        # every step WITHIN the requested target range finished; an
-        # unfinished one resumes. Steps beyond the target are never the
-        # run's business.
-        from chipcompiler.data.types import FINISHED_STEP_STATES
-
-        target_states = _target_step_states(flow_data, target)
+        # every step WITHIN the requested target range finished AND passes
+        # verified dependency-aware generation eligibility (F06 / R10-06).
+        all_finished = _all_steps_finished_and_eligible(workspace_dir, flow_data, target)
         return (
             ReconcileResult(
-                outcome="no_op" if target_states <= FINISHED_STEP_STATES else "resume",
+                outcome="no_op" if all_finished else "resume",
                 persisted=_entry_names(persisted),
                 target=_entry_names(target),
             ),
             {},
         )
 
-    from chipcompiler.data.types import FINISHED_STEP_STATES
-
-    states = {
-        str(step.get("state", "")) for step in flow_data.get("steps", []) if isinstance(step, dict)
-    }
-    outcome = "no_op" if states <= FINISHED_STEP_STATES else "resume"
+    all_finished = _all_steps_finished_and_eligible(workspace_dir, flow_data)
+    outcome = "no_op" if all_finished else "resume"
     return (
         ReconcileResult(
             outcome=outcome,
@@ -525,7 +550,7 @@ def reconcile_workspace(
 def _apply_mutation(workspace_dir: Path, probe: ReconcileResult, context: dict) -> ReconcileResult:
     """Append/adopt under the workspace lock for a pending classification."""
     from chipcompiler.data.workspace.config import save_workspace_config
-    from chipcompiler.utility import json_write
+    from chipcompiler.storage.ledger.writer import write_recovered_ledger
 
     persisted = context["persisted"]
     target = context["target"]
@@ -544,9 +569,9 @@ def _apply_mutation(workspace_dir: Path, probe: ReconcileResult, context: dict) 
         # against what the ledger actually holds.
         import copy
 
+        from chipcompiler.data.flow.build import _flow_step_template
         from chipcompiler.data.flow.topology import stamp_flow_topology
         from chipcompiler.data.step import next_step_index
-        from chipcompiler.data.workspace import _flow_step_template
 
         context["flow_data_original"] = copy.deepcopy(flow_data)
         steps = flow_data.setdefault("steps", [])
@@ -557,7 +582,7 @@ def _apply_mutation(workspace_dir: Path, probe: ReconcileResult, context: dict) 
             steps.append(_flow_step_template(name, tool, "Unstart", index=next_step_index(steps)))
             appended.append(name)
         stamp_flow_topology(flow_data)
-        if not json_write(workspace_dir / "home" / "flow.json", flow_data):
+        if not write_recovered_ledger(workspace_dir / "home" / "flow.json", flow_data):
             return ReconcileResult(
                 outcome="mismatch",
                 error=f"failed to append flow steps to {workspace_dir / 'home' / 'flow.json'}",
@@ -581,7 +606,9 @@ def _apply_mutation(workspace_dir: Path, probe: ReconcileResult, context: dict) 
         # ledger back too — leaving the appended suffix behind would
         # report failure while the persisted flow is wider than the target.
         if "flow_data_original" in context:
-            json_write(workspace_dir / "home" / "flow.json", context["flow_data_original"])
+            write_recovered_ledger(
+                workspace_dir / "home" / "flow.json", context["flow_data_original"]
+            )
         return ReconcileResult(
             outcome="mismatch",
             persisted=probe.persisted,
@@ -593,22 +620,16 @@ def _apply_mutation(workspace_dir: Path, probe: ReconcileResult, context: dict) 
         )
 
     if outcome is None:
-        from chipcompiler.data.types import FINISHED_STEP_STATES
-
+        flow_data = _persisted_flow_data(workspace_dir)
         if relation == "target_prefix":
             # The persisted flow already covers the target: no-op only
-            # when every step within the requested target range finished.
-            flow_data = _persisted_flow_data(workspace_dir)
-            target_states = _target_step_states(flow_data, target)
-            outcome = "no_op" if target_states <= FINISHED_STEP_STATES else "resume"
+            # when every step within the requested target range finished AND passes
+            # verified dependency-aware generation eligibility (R10-06).
+            all_finished = _all_steps_finished_and_eligible(workspace_dir, flow_data, target)
+            outcome = "no_op" if all_finished else "resume"
         else:
-            flow_data = _persisted_flow_data(workspace_dir)
-            states = {
-                str(step.get("state", ""))
-                for step in flow_data.get("steps", [])
-                if isinstance(step, dict)
-            }
-            outcome = "repaired" if states <= FINISHED_STEP_STATES else "resume"
+            all_finished = _all_steps_finished_and_eligible(workspace_dir, flow_data)
+            outcome = "repaired" if all_finished else "resume"
 
     return ReconcileResult(
         outcome=outcome,

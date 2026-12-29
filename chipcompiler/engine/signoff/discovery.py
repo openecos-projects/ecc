@@ -10,15 +10,10 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from chipcompiler.data import (
-    SkippableStepEnum,
-    StepEnum,
-    Workspace,
-    WorkspaceStep,
-    default_flow_step_category,
-)
 from chipcompiler.data.flow.document import FlowStepEntry
 from chipcompiler.data.step import StepDirectories
+from chipcompiler.data.types import SkippableStepEnum, StepEnum, default_flow_step_category
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 
 
 def filler_netlist_path(step_dir: Path, design: str) -> Path:
@@ -71,25 +66,6 @@ class CollectorDiscoveryMixin:
         if not path.is_absolute():
             path = workspace_dir / path
         return path if path.is_file() else None
-
-    def _source_path(self, workspace_dir: Path, source: Path) -> str:
-        try:
-            return source.relative_to(workspace_dir).as_posix()
-        except ValueError:
-            return str(source)
-
-    def _review_source_path(
-        self,
-        workspace_dir: Path,
-        source: Path | None,
-        fallback: str,
-    ) -> str:
-        if source is None:
-            return fallback
-        try:
-            return source.relative_to(workspace_dir).as_posix()
-        except ValueError:
-            return source.name
 
     def _find_one(
         self,

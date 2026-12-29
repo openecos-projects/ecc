@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from chipcompiler.data import SkippableStepEnum, StepEnum, ToolName
-from chipcompiler.data.step_config_reads import ConfigRead
+from chipcompiler.data.tool.config_reads import PLACEOPT_READS as STEP_CONFIG_READS
 
 from .builder import (
     PlaceOptModeSpec,
@@ -44,72 +43,6 @@ from .utility import (
     parse_placeopt_version,
     query_placeopt_version,
 )
-
-_UNIFIED_READS = (
-    ConfigRead("db"),
-    ConfigRead("dreamplace"),
-    ConfigRead("sizer"),
-    ConfigRead("cts"),
-    ConfigRead("routing"),
-    ConfigRead("sta", ("liberty",)),
-)
-_PREPLACE_READS = (
-    ConfigRead("db"),
-    ConfigRead("sizer", ("vt_suffixes",)),
-    ConfigRead("sizer", ("setup_stage",)),
-    ConfigRead("sizer", ("captbl",)),
-    ConfigRead("sizer", ("late_temp_c",)),
-    ConfigRead("sizer", ("max_fanout",)),
-    ConfigRead("sizer", ("max_utilization",)),
-    ConfigRead("sizer", ("dont_use",)),
-    ConfigRead("sta", ("liberty",)),
-    ConfigRead("routing", ("RT", "-bottom_routing_layer")),
-    ConfigRead("routing", ("RT", "-top_routing_layer")),
-)
-_PLACEMENT_READS = (
-    ConfigRead("db"),
-    ConfigRead("dreamplace"),
-    ConfigRead("sizer", ("vt_suffixes",)),
-    ConfigRead("sizer", ("setup_stage",)),
-    ConfigRead("sizer", ("captbl",)),
-    ConfigRead("sizer", ("late_temp_c",)),
-    ConfigRead("sizer", ("max_fanout",)),
-    ConfigRead("sizer", ("max_utilization",)),
-    ConfigRead("sizer", ("dont_use",)),
-    ConfigRead("sta", ("liberty",)),
-    ConfigRead("routing", ("RT", "-bottom_routing_layer")),
-    ConfigRead("routing", ("RT", "-top_routing_layer")),
-)
-_LEGALIZATION_READS = (
-    ConfigRead("db"),
-    ConfigRead("dreamplace"),
-)
-_TIMING_OPT_READS = (
-    ConfigRead("db"),
-    ConfigRead("sizer"),
-    ConfigRead("sta", ("liberty",)),
-    ConfigRead("routing"),
-)
-
-STEP_CONFIG_READS = {
-    ToolName.PLACEOPT.value: _UNIFIED_READS,
-    StepEnum.MACRO_PLACEMENT: _LEGALIZATION_READS,
-    StepEnum.PREPLACE: _PREPLACE_READS,
-    StepEnum.PLACEMENT: _PLACEMENT_READS,
-    StepEnum.DIFF_SIZING: _PLACEMENT_READS,
-    SkippableStepEnum.DIFF_OPT: _PLACEMENT_READS,
-    StepEnum.CTS: (
-        ConfigRead("db"),
-        ConfigRead("cts"),
-        ConfigRead("sizer"),
-        ConfigRead("sta", ("liberty",)),
-        ConfigRead("routing", ("RT", "-bottom_routing_layer")),
-        ConfigRead("routing", ("RT", "-top_routing_layer")),
-    ),
-    StepEnum.LEGALIZATION: _LEGALIZATION_READS,
-    SkippableStepEnum.TIMING_OPT: _TIMING_OPT_READS,
-    StepEnum.ROUTING: _TIMING_OPT_READS,
-}
 
 __all__ = [
     "ECC_PLACEOPT_BINARY_ENV",

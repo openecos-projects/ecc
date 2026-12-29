@@ -121,11 +121,53 @@ def test_robustness_uses_skew_and_emir_with_independent_weights():
     inputs.clock_skew = ClockSkewFacts(0.6, "cts")
     inputs.emir = EmirFacts(max_ir_drop_pct=0.06, em_violations=3)
     bundle = compute_features(inputs)
+    q_cts = 100 * (0.12 - 0.06) / (0.12 - 0.05)
     q_ir = 50 * (1 - 0.15 * log1p(3))
     assert bundle.clock_skew_ratio == pytest.approx(0.06)
     assert evaluate_dimensions(bundle, inputs)["robustness"].value == pytest.approx(
-        (0.3 * 50 + 0.25 * q_ir) / 0.55
+        (0.3 * q_cts + 0.25 * q_ir) / 0.55
     )
+
+
+@pytest.mark.parametrize(
+    "qualification",
+    [{}, {"is_synthetic": True}, {"exploratory": True}, {"supply_power_coverage": 0.94}],
+)
+def test_worst_rail_drives_one_qualified_penalty(tmp_path, qualification):
+    from dataclasses import replace
+
+    from chipcompiler.analysis.qor.emir import read_emir_report
+
+    (tmp_path / "ir.rpt").write_text("0.98 1 VDD pin\n0.07 0 VSS pin\n")
+    inputs = _inputs(clock_path_min_buffer=1, clock_path_max_buffer=2)
+    inputs.emir = replace(read_emir_report(tmp_path, tmp_path), **qualification)
+    bundle = compute_features(inputs)
+    assert (
+        bundle.emir_vdd_worst_drop_pct,
+        bundle.emir_vss_worst_bounce_pct,
+        bundle.emir_ir_drop_pct,
+    ) == (0.02, 0.07, 0.07)
+    dimensions = evaluate_dimensions(bundle, inputs)
+    robustness = dimensions["robustness"]
+    diagnoses = build_diagnoses(Feasibility("NOT_VERIFIED", []), dimensions, bundle, inputs)
+    messages = [
+        d.interpretation for d in diagnoses if d.diagnosis_id == "diag.emir.ir_drop_elevated"
+    ]
+    if qualification:
+        assert robustness.value == 100
+        assert not messages
+        note = _robustness_note(SimpleNamespace(qor_record=dimensions), inputs)
+        assert note.count("(advisory only)") == 3
+        assert all(
+            "Advisory" in f.interpretation
+            for f in robustness.features
+            if f.feature_id.startswith("F_EMIR_") and f.value is not None
+        )
+    else:
+        assert messages == ["VSS ground bounce exceeds 5%."]
+        cfg = inputs.calibration
+        ir = 100 * (cfg.tau_ir_drop_fail - 0.07) / (cfg.tau_ir_drop_fail - cfg.tau_ir_drop_pref)
+        assert robustness.value == pytest.approx((0.30 * 100 + 0.25 * ir) / 0.55)
 
 
 def test_emir_rail_specific_metrics_exposed_as_features():
@@ -215,7 +257,7 @@ def test_emir_rail_split_reaches_metrics_and_rendering(tmp_path):
         ({"timing": 39, "interconnect": 100, "area": 100, "power": 100, "robustness": 100}, "RED"),
         (
             {"timing": 100, "interconnect": 100, "area": 55, "power": 100, "robustness": 100},
-            "ORANGE",
+            "YELLOW",
         ),
     ],
 )

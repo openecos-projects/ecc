@@ -8,7 +8,17 @@ from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from chipcompiler.data import EccStep, StateEnum, StepEnum, Workspace
+from chipcompiler.analysis.qor.power import (
+    aggregate_worst_case_power,
+    parse_power_summary,
+    parse_power_summary_payload,
+    power_details,
+)
+from chipcompiler.analysis.qor.sta import sta_artifact_directory
+from chipcompiler.data.artifacts.names import STA_POWER_REPORT_FILENAME, temperature_token
+from chipcompiler.data.types import StateEnum, StepEnum
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.tools.ecc.corner_runner import (
     check_cancelled,
     corner_workers,
@@ -16,27 +26,19 @@ from chipcompiler.tools.ecc.corner_runner import (
     isolated_corner_module,
     run_corner_processes,
 )
+from chipcompiler.tools.ecc.corner_supervisor import Corner
+from chipcompiler.tools.ecc.execution.constraints import step_tcl_path
 from chipcompiler.tools.ecc.lifecycle import finalize_save_stage
 from chipcompiler.tools.ecc.metrics import build_metrics_power
 from chipcompiler.tools.ecc.module import ECCToolsModule
-from chipcompiler.tools.ecc.power_artifacts import (
-    aggregate_worst_case_power,
+from chipcompiler.tools.ecc.power.publication import (
     discard_power_artifacts,
-    parse_power_summary,
-    parse_power_summary_payload,
-    power_details,
     publish_power_dataset,
     publish_power_report,
     write_power_step_artifact,
     write_power_summary,
 )
-from chipcompiler.tools.ecc.sta_qor import (
-    STA_POWER_REPORT_FILENAME,
-    sta_artifact_directory,
-    temperature_token,
-)
 from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
-from chipcompiler.tools.ecc.timing_constraints import step_tcl_path
 from chipcompiler.utility.compressed_io import link_or_copy_atomic
 
 CornerRunner = Callable[[list[tuple], int, Callable[[], None]], None]
@@ -109,6 +111,30 @@ def _run_ipw_once(
         ecc_module.destroy_pw()
 
 
+def run_synthesis_power(
+    workspace: Workspace,
+    ecc_module: ECCToolsModule,
+    data_dir: Path,
+    sdc_path: Path,
+    report_dir: Path,
+    feature_dir: Path,
+) -> None:
+    """Estimate power on the mapped netlist already loaded for synthesis STA."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    dataset = _run_ipw_once(
+        workspace.logger.warning,
+        ecc_module,
+        output_dir=data_dir,
+        lib_paths=[str(path) for path in workspace.pdk.libs],
+        sdc_path=sdc_path,
+        spef_path="",
+    )
+    if dataset is not None:
+        payload = parse_power_summary_payload(data_dir)
+        publish_power_report(data_dir, report_dir / STA_POWER_REPORT_FILENAME)
+        write_power_summary(feature_dir, payload)
+
+
 def _power_corner_worker(db_config: str, snapshot: Path, job: dict, log_path: Path) -> None:
     """Run one non-nominal iPW corner in a spawned process so the OS reclaims C++ state."""
     with isolated_corner_module(
@@ -177,6 +203,7 @@ def _corner_job(
         directory.mkdir(parents=True, exist_ok=True)
     job = {
         "corner_label": _corner_label(item),
+        "supervision": Corner("power", str(corner), str(rc), str(item["temperature"])),
         "work_dir": work_dir,
         "feature_dir": feature_dir,
         "output_dir": data_dir,

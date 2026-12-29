@@ -9,7 +9,7 @@ effective configuration, and the module applies them again at run time.
 from enum import Enum
 from typing import Final
 
-from chipcompiler.data import SkippableStepEnum, StepEnum
+from chipcompiler.data.types import SkippableStepEnum, StepEnum
 
 
 class DreamplaceRunMode(Enum):

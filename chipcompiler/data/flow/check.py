@@ -4,7 +4,7 @@ Each step adds the design data it provides, and its placement legality decides
 whether the placement is legal afterwards; nothing else is ever taken away.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -26,7 +26,10 @@ class FlowViolation:
 
 
 def check_flow(
-    steps: Iterable[str], *, available: Iterable[DesignData]
+    steps: Iterable[str],
+    *,
+    available: Iterable[DesignData],
+    tools: Mapping[str, str] | None = None,
 ) -> tuple[FlowViolation, ...]:
     """Every violation along *steps*, in flow order.
 
@@ -37,25 +40,30 @@ def check_flow(
     present: set[DesignData] = set(available)
     violations: list[FlowViolation] = []
     for step in steps:
-        policy = flow_step_policy(step)
+        step_tool = tools.get(step) if tools is not None else None
+        policy = flow_step_policy(step, tool=step_tool)
         if missing := policy.requires - present:
             violations.append(FlowViolation(step, Severity.ERROR, missing))
         if missing_optional := policy.uses - present:
             violations.append(FlowViolation(step, Severity.WARNING, missing_optional))
-        _advance(step, present)
+        _advance(step, present, tool=step_tool)
     return tuple(violations)
 
 
-def step_provides(step: str, item: DesignData) -> bool:
+def step_provides(step: str, item: DesignData, *, tool: str | None = None) -> bool:
     """Whether running *step* makes *item* present; ``LEGAL`` follows its legality."""
-    policy = flow_step_policy(step)
+    policy = flow_step_policy(step, tool=tool)
     if item is DesignState.LEGAL:
         return policy.legality is PlacementLegality.LEGALIZED
     return item in policy.provides
 
 
 def design_data_after(
-    steps: Iterable[str], *, available: Iterable[DesignData]
+    steps: Iterable[str],
+    *,
+    available: Iterable[DesignData],
+    tool: str | None = None,
+    tools: Mapping[str, str] | None = None,
 ) -> frozenset[DesignData]:
     """The design data present after running *steps* in order from *available*.
 
@@ -64,22 +72,25 @@ def design_data_after(
     """
     present: set[DesignData] = set(available)
     for step in steps:
-        _advance(step, present)
+        step_tool = tools.get(step, tool) if tools is not None else tool
+        _advance(step, present, tool=step_tool)
     return frozenset(present)
 
 
-def design_states_after(step: str, states: Iterable[DesignState]) -> frozenset[DesignState]:
+def design_states_after(
+    step: str, states: Iterable[DesignState], *, tool: str | None = None
+) -> frozenset[DesignState]:
     """The design states the output design of *step* carries.
 
     *states* are the states of the design the step read. An unknown step name
     raises ``ValueError``.
     """
-    present = design_data_after([step], available=states)
+    present = design_data_after([step], available=states, tool=tool)
     return frozenset(item for item in present if isinstance(item, DesignState))
 
 
-def _advance(step: str, present: set[DesignData]) -> None:
-    policy = flow_step_policy(step)
+def _advance(step: str, present: set[DesignData], *, tool: str | None = None) -> None:
+    policy = flow_step_policy(step, tool=tool)
     present |= policy.provides
     match policy.legality:
         case PlacementLegality.LEGALIZED:

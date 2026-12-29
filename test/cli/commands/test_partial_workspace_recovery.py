@@ -22,7 +22,9 @@ class TestPartialWorkspaceRecovery:
         mock_pdk_validation()
         project_dir = create_cli_project()
         run_dir = os.path.join(project_dir, "exp1")
-        monkeypatch.setattr("chipcompiler.data.create_workspace", _failing_create_workspace)
+        monkeypatch.setattr(
+            "chipcompiler.storage.workspace.create_workspace", _failing_create_workspace
+        )
 
         rc = cli_main.run(["run", "--project", project_dir, "--workspace", "exp1", "--plain"])
 
@@ -94,7 +96,9 @@ class TestPartialWorkspaceRecovery:
         create_flow_json(run_dir)
         with open(os.path.join(run_dir, "home", "flow.json")) as f:
             previous_ledger = f.read()
-        monkeypatch.setattr("chipcompiler.data.create_workspace", _failing_create_workspace)
+        monkeypatch.setattr(
+            "chipcompiler.storage.workspace.create_workspace", _failing_create_workspace
+        )
 
         rc = cli_main.run(
             ["run", "--project", project_dir, "--workspace", "exp1", "--overwrite", "--plain"]

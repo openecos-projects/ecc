@@ -259,7 +259,7 @@ def view_from_records(records: Sequence[Mapping[str, object]]) -> StatusView:
 def _step_row(
     position: int, step: PlannedStep, stage: StepStage, needs: StepNeeds, *, final: bool
 ) -> StepRow:
-    policy = flow_step_policy(step.name)
+    policy = flow_step_policy(step.name, tool=step.tool)
     provides: set[str] = {str(item) for item in policy.provides}
     if policy.legality is PlacementLegality.LEGALIZED:
         provides.add(DesignState.LEGAL.value)

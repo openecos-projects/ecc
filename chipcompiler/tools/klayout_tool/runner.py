@@ -2,7 +2,9 @@
 
 import importlib
 
-from chipcompiler.data import EccStep, SkippableStepEnum, Workspace, WorkspaceStep
+from chipcompiler.data.types import SkippableStepEnum
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.tools.klayout_tool.module import KlayoutModule
 from chipcompiler.tools.klayout_tool.utility import is_eda_exist
 

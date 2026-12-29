@@ -9,12 +9,12 @@ sha256 = "a6ccc6b96b2d985336a1061c78b2fd2bdd73e0f68690da17db88e00457881a11"
 [sizer]
 repo = "openecos-projects/ecc-sizer"
 workflow = "ci.yml"
-run_id = 46617818164
-git_commit = "0103e5a9bcdc9b2ecf0e5eb648d07dd1ae055729"
+run_id = 52285212495
+git_commit = "ddf3f829dab121eded8e18426c763e2c06d7b3d4"
 artifact = "ecc-sizer-linux-x64"
 archive = "ecc-sizer-linux-x64.tar.gz"
 root_marker = "src/sizer_os.tcl"
-sha256 = "c2951a9edec4fce4aecbb6e893c9f30777ef6e506d6dbb20581c7251cf9501b2"
+sha256 = "bf0ab7980302199a36778cb89b8c39bc2f6c7cf9c4632ce3574b0163bf3de24a"
 
 [placeopt]
 repo = "openecos-projects/ecc-placeopt"
@@ -36,7 +36,7 @@ sha256 = "1e8ed98e1a635bc21497b63a89cf96410a7a5489d016ea29e7da69c96d9673ae"
 # Public source commit and matching supplemental assets.
 repo = "openecos-projects/icsprout55-pdk"
 release = "v2-2026.10.28"
-git_commit = "525ac37736bc43223259d853e20314f5bf60fe33"
+git_commit = "c8af27462417697b366abfd0d438295e0a8517e6"
 
 [e2e-designs]
 repo = "openecos-projects/ecc-ci-designs"

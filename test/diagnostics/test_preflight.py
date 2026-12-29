@@ -41,39 +41,51 @@ def test_snapshot_changes(project, inspect_project, set_flow):
     rc, report = inspect_project("workspace", "check")
     assert rc == 0
     [drift] = report["diagnostics"]
-    assert drift["facts"] == {"changed_files": ["gcd.v"], "removed_files": [], "added_files": []}
+    assert drift["facts"] == {
+        "changed_files": '["gcd.v"]',
+        "removed_files": "[]",
+        "added_files": "[]",
+        "changed_count": 1,
+        "removed_count": 0,
+        "added_count": 0,
+    }
     assert [a["id"] for a in drift["actions"]] == ["refresh_workspace", "create_new_workspace"]
     (project / "rtl/new.v").touch()
     toml = project / "ecc.toml"
     toml.write_text(toml.read_text().replace("rtl/gcd.v", "rtl/new.v"))
     _, report = inspect_project("workspace", "check")
     assert report["diagnostics"][0]["facts"] == {
-        "changed_files": [],
-        "removed_files": ["gcd.v"],
-        "added_files": ["new.v"],
+        "changed_files": "[]",
+        "removed_files": '["gcd.v"]',
+        "added_files": '["new.v"]',
+        "changed_count": 0,
+        "removed_count": 1,
+        "added_count": 1,
     }
 
 
 @pytest.mark.parametrize("timeout", [True, False])
 def test_deep_only_runs_yosys_in_scratch(monkeypatch, project, set_flow, inspect_project, timeout):
-    from pathlib import Path
+    from types import SimpleNamespace
 
     from chipcompiler.diagnostics import semantics
+    from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner
 
     set_flow(["synthesis"])
     cwd = []
     monkeypatch.setattr(semantics, "get_yosys_runtime", lambda: (["yosys"], {}))
 
-    def yosys(command, **opts):
-        cwd.append(Path(opts["cwd"]))
-        assert not cwd[0].is_relative_to(project)
-        assert opts["timeout"] == 30
-        assert str(project / "source/origin/gcd.v") in command
-        if timeout:
-            raise subprocess.TimeoutExpired(command, 30)
-        return subprocess.CompletedProcess(command, 1, stderr="Unknown module missing")
+    def yosys(self, spec):
+        cwd.append(spec.cwd)
+        assert not spec.cwd.is_relative_to(project)
+        assert spec.timeout_sec == 30
+        assert not spec.inherit_env and spec.env == {}
+        assert str(project / "source/origin/gcd.v") in spec.argv
+        stderr = spec.cwd / "stderr.log"
+        stderr.write_text("Unknown module missing")
+        return SimpleNamespace(timed_out=timeout, raw_returncode=1, stderr_log_path=stderr)
 
-    monkeypatch.setattr(subprocess, "run", yosys)
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", yosys)
     assert inspect_project("workspace", "check")[0] == 0 and not cwd
     rc, report = inspect_project("workspace", "check", "--mode", "deep")
     assert not cwd[0].exists()
@@ -112,7 +124,7 @@ def test_check_reports_held_lock_and_corrupt_derived_config(project, set_flow, i
     assert {d["code"] for d in report["diagnostics"]} >= {"workspace_busy", "config"}
 
 
-def test_single_to_multiple_rtl_reports_only_added_source(project, set_flow, inspect_project):
+def test_single_to_multiple_rtl_reports_only_added_source(project, inspect_project, set_flow):
     set_flow(["synthesis"])
     (project / "rtl/extra.sv").write_text("module extra; endmodule")
     toml = project / "ecc.toml"
@@ -121,17 +133,43 @@ def test_single_to_multiple_rtl_reports_only_added_source(project, set_flow, ins
     assert rc == 0
     [drift] = report["diagnostics"]
     assert drift["facts"] == {
-        "changed_files": [],
-        "added_files": ["rtl/extra.sv"],
-        "removed_files": [],
+        "changed_files": "[]",
+        "added_files": '["rtl/extra.sv"]',
+        "removed_files": "[]",
+        "changed_count": 0,
+        "added_count": 1,
+        "removed_count": 0,
     }
+
+
+def test_snapshot_filename_with_comma_roundtrips_unambiguously(project, inspect_project, set_flow):
+    import json
+
+    set_flow(["synthesis"])
+    comma_rtl = project / "rtl/alu,rev2.v"
+    comma_rtl.write_text("module alu; endmodule")
+    toml = project / "ecc.toml"
+    toml.write_text(toml.read_text().replace('["rtl/gcd.v"]', '["rtl/gcd.v", "rtl/alu,rev2.v"]'))
+    rc, report = inspect_project("workspace", "check")
+    assert rc == 0
+    [drift] = report["diagnostics"]
+    assert drift["facts"]["added_count"] == 1
+    assert json.loads(drift["facts"]["added_files"]) == ["rtl/alu,rev2.v"]
+    rc, refresh = inspect_project("workspace", "repair", "source", "--action", "refresh_workspace")
+    assert rc == 0
+    added_targets = [c["target"] for c in refresh["changes"] if c["change"] == "added_files"]
+    assert added_targets == ["rtl/alu,rev2.v"]
 
 
 def test_real_yosys_elaboration_uses_frozen_design(project, set_flow, inspect_project):
     from chipcompiler.tools.yosys.utility import get_yosys_command
 
-    if not get_yosys_command():
+    yosys_cmd = get_yosys_command()
+    if not yosys_cmd:
         pytest.skip("Yosys is unavailable")
+    probe = subprocess.run([*yosys_cmd, "-V"], capture_output=True, check=False)
+    if probe.returncode != 0:
+        pytest.skip("Yosys executable is not runnable in this environment")
     set_flow(["synthesis"])
     assert inspect_project("workspace", "check", "--mode", "deep")[0] == 0
     (project / "source/origin/gcd.v").write_text("module gcd; missing_submodule inst(); endmodule")

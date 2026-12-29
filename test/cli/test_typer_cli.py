@@ -53,6 +53,8 @@ def test_root_help_lists_doc_right_after_version(capsys):
         if (match := re.match(r"^│ (\w[\w-]*)  +\S", line))
     ]
     assert order[:5] == ["version", "doc", "defview", "chipview", "gdsview"]
+    assert order[-1] == "diagnose"
+    assert "mcp" not in order
 
 
 def test_root_version_returns_single_line(capsys):
@@ -85,39 +87,31 @@ def test_version_command_returns_stable_text_lines(monkeypatch, capsys):
     assert lines[6] == "klayout 0.30.2"
 
 
-def test_version_command_returns_json_payload(monkeypatch, capsys):
-    monkeypatch.setattr(
-        "chipcompiler.cli.app.tool_versions",
-        lambda: {"yosys": "0.68", "sizer": "unknown", "klayout": "not installed"},
-    )
+def test_version_command_returns_json_payload(capsys):
+    from chipcompiler.data.pdk.profiles import PROFILES
 
     rc = cli_main.run(["version", "--json"])
 
     data = json.loads(capsys.readouterr().out)
     assert rc == 0
+    # ADR-D7 strict 7-field version probe contract (no legacy aliases, no tools map).
     assert set(data) == {
         "schema_version",
-        "runtime",
-        "ecc",
-        "dreamplace",
-        "ecc_tools",
-        "cli_contract",
-        "workspace_execution_config",
-        "build_commit",
-        "build_date",
-        "tools",
+        "version",
+        "commit",
+        "cli_protocol_version",
+        "workspace_schema_version",
+        "pdk_schema",
+        "supported_pdk_profiles",
     }
     assert data["schema_version"] == 2
-    assert data["cli_contract"] == 1
-    assert data["runtime"] == "ECC CLI"
-    assert data["tools"] == {"yosys": "0.68", "sizer": "unknown", "klayout": "not installed"}
+    assert data["cli_protocol_version"] == 2
+    assert data["workspace_schema_version"] == 3
+    assert data["pdk_schema"] == "ics55-v2"
+    assert data["supported_pdk_profiles"] == list(PROFILES)
 
 
 def test_version_payload_reports_stamped_build_identity(monkeypatch, capsys):
-    monkeypatch.setattr(
-        "chipcompiler.cli.app.tool_versions",
-        lambda: {"yosys": "0.68", "sizer": "unknown", "klayout": "not installed"},
-    )
     import types
 
     stamp = types.ModuleType("chipcompiler._build_info")
@@ -131,8 +125,15 @@ def test_version_payload_reports_stamped_build_identity(monkeypatch, capsys):
 
     data = json.loads(capsys.readouterr().out)
     assert rc == 0
-    assert data["build_commit"] == "27084f4779d7e8ddb69ea9c25f9c116aaaab29c7"
-    assert data["build_date"] == "20261012"
+    assert data["commit"] == "27084f4779d7e8ddb69ea9c25f9c116aaaab29c7"
+
+
+def test_version_uses_checkout_commit_without_stamp(monkeypatch, capsys):
+    monkeypatch.setattr("chipcompiler.cli.core.version_info.build_identity", lambda: (None, None))
+    monkeypatch.setattr("chipcompiler.utility.version._source_commit", lambda: "a" * 40)
+
+    assert cli_main.run(["version", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["commit"] == "a" * 40
 
 
 def test_version_metadata_missing_uses_unknown(monkeypatch, capsys):
@@ -145,10 +146,7 @@ def test_version_metadata_missing_uses_unknown(monkeypatch, capsys):
         lambda: (None, None),
     )
     monkeypatch.setattr("chipcompiler.__version__", "source-fallback")
-    monkeypatch.setattr(
-        "chipcompiler.cli.app.tool_versions",
-        lambda: {"yosys": "0.68", "sizer": "unknown", "klayout": "not installed"},
-    )
+    monkeypatch.setattr("chipcompiler.utility.version._source_commit", lambda: None)
 
     rc = cli_main.run(["version", "--json"])
 
@@ -156,15 +154,12 @@ def test_version_metadata_missing_uses_unknown(monkeypatch, capsys):
     assert rc == 0
     assert data == {
         "schema_version": 2,
-        "runtime": "ECC CLI",
-        "ecc": "source-fallback",
-        "dreamplace": "unknown",
-        "ecc_tools": "unknown",
-        "cli_contract": 1,
-        "workspace_execution_config": 1,
-        "build_commit": None,
-        "build_date": None,
-        "tools": {"yosys": "0.68", "sizer": "unknown", "klayout": "not installed"},
+        "version": "source-fallback",
+        "commit": "unknown",
+        "cli_protocol_version": 2,
+        "workspace_schema_version": 3,
+        "pdk_schema": "ics55-v2",
+        "supported_pdk_profiles": ["ics55-9t-lite", "ics55-9t-standard", "ics55-9t-full"],
     }
 
 
@@ -510,3 +505,29 @@ def test_signoff_check_help_documents_exit_codes():
 
     assert "6 = a required gate failed" in " ".join(result.output.split())
     assert "7 = a required gate is unknown" in " ".join(result.output.split())
+
+
+def test_mcp_subcommand_is_removed(capsys):
+    assert cli_main.run(["mcp", "--help"]) == 2
+    assert "No such command" in capsys.readouterr().err
+
+
+def test_param_catalog_json_has_typed_metadata(tmp_path, capsys):
+    assert cli_main.run(["param", "list", "--all", "--json", "--project", str(tmp_path)]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    fanout = next(row for row in rows if row["param"] == "cts.max_fanout")
+    assert {
+        "param",
+        "group",
+        "type",
+        "default",
+        "range",
+        "choices",
+        "unit",
+        "applies",
+        "step_scoped",
+        "description",
+        "current_value",
+        "source",
+    } <= fanout.keys()
+    assert isinstance(fanout["range"], list)

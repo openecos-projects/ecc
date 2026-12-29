@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
 import typer
 
@@ -70,12 +70,17 @@ def show_cmd(
 def verify_cmd(
     *,
     root: Annotated[str | None, typer.Option(help="Verify this PDK directory directly")] = None,
+    profile: Annotated[
+        Literal["auto", "lite", "standard", "full"],
+        typer.Option(help="Required ICS55 9T profile (auto requires at least lite)"),
+    ] = "standard",
     pdk: Annotated[str | None, typer.Option(help="PDK family name")] = None,
     project: ProjectOption = None,
     plain: PlainOption = False,
     json_output: JsonOption = False,
 ) -> None:
     command_input = PdkShowInput(
+        profile=profile,
         root=root,
         pdk=pdk,
         output=output_options(plain=plain, json_output=json_output),
@@ -84,7 +89,7 @@ def verify_cmd(
     _finish("verify", command_input, pdk_handlers.verify)
 
 
-@pdk_app.command("unset", help="Clear [pdk] root (fall back to env vars / repo default)")
+@pdk_app.command("unset", help="Clear [pdk] root and use the PDK environment variables")
 def unset_cmd(
     *,
     project: ProjectOption = None,
@@ -95,3 +100,26 @@ def unset_cmd(
         project=project_options(project),
     )
     _finish("unset", command_input, pdk_handlers.unset)
+
+
+@pdk_app.command("inspect", help="Read geometry and mapping references from the active PDK")
+def inspect_cmd(
+    *,
+    pdk: Annotated[str | None, typer.Option(help="PDK family name")] = None,
+    json_output: JsonOption = False,
+) -> None:
+    import json
+
+    from chipcompiler.cli.command_handlers.area import project_inputs
+    from chipcompiler.tools.yosys.area.library import inspect_geometry
+
+    try:
+        _, profile = project_inputs(None, pdk)
+        geometry = inspect_geometry(profile)
+    except (OSError, ValueError, KeyError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(
+        json.dumps(geometry, indent=2)
+        if json_output
+        else "\n".join(f"{k}  {v}" for k, v in geometry.items())
+    )

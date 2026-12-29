@@ -6,7 +6,9 @@ The ``dummy_fill`` and ``density_check`` post-harden step handlers dispatched by
 
 from pathlib import Path
 
-from chipcompiler.data import EccStep, SkippableStepEnum, Workspace
+from chipcompiler.data.types import SkippableStepEnum
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.tools.klayout_tool import step_io
 from chipcompiler.tools.klayout_tool.rule_check import run_rule_check
 

@@ -9,6 +9,16 @@ from typing import Any
 import pytest
 
 
+@pytest.fixture
+def forbid_step_rebuild(monkeypatch):
+    """Use real ledger loading and resume checks while guarding a completed run."""
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("no-op run must not rebuild step workspaces")
+
+    monkeypatch.setattr("chipcompiler.engine.EngineFlow.create_step_workspaces", unexpected)
+
+
 class DummyFlow:
     has_init_value = False
     run_steps_value = True
@@ -79,7 +89,7 @@ def flow_mocks(monkeypatch):
         capture["create_kwargs"] = kwargs
         return workspace_obj
 
-    monkeypatch.setattr("chipcompiler.data.create_workspace", fake_create_workspace)
+    monkeypatch.setattr("chipcompiler.storage.workspace.create_workspace", fake_create_workspace)
     monkeypatch.setattr("chipcompiler.engine.EngineFlow", DummyFlow)
     monkeypatch.setattr(
         "chipcompiler.rtl2gds.builder.build_rtl2gds_flow",
