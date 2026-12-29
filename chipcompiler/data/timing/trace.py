@@ -20,16 +20,33 @@ from typing import TypeAlias
 JsonScalar: TypeAlias = str | int | float | bool | None
 Json: TypeAlias = JsonScalar | list["Json"] | dict[str, "Json"]
 
-#: Execution Status - axis 1 (plan Appendix C).
+#: Execution Status - axis 1 (plan Appendix C). UNKNOWN is not a fourth outcome
+#: so much as the admission that iSTA's loader cannot show what happened: a whole
+#: file is evaluated by one Tcl call, so control flow - `return`, a false branch,
+#: a nested `source`, or two commands sharing a line - can hide the truth. A
+#: consumer must never read UNKNOWN as APPLIED.
 APPLIED = "APPLIED"
 REJECTED = "REJECTED"
 NOT_EXECUTED = "NOT_EXECUTED"
+UNKNOWN = "UNKNOWN"
 
 #: Reason - axis 2. Empty when the command applied.
 NO_HANDLER = "NO_HANDLER"
 EMPTY_MATCH = "EMPTY_MATCH"
 PARSE_ERROR = "PARSE_ERROR"
 OPTION_UNSUPPORTED = "OPTION_UNSUPPORTED"
+
+#: Why a command's outcome could not be established. Set only for UNKNOWN.
+SAME_LINE_AMBIGUITY = "SAME_LINE_AMBIGUITY"
+POSSIBLE_EARLY_STOP = "POSSIBLE_EARLY_STOP"
+NESTED_SOURCE = "NESTED_SOURCE"
+PARSE_ERROR_UNCERTAINTY = "PARSE_ERROR"
+UNCERTAINTIES = (
+    SAME_LINE_AMBIGUITY,
+    POSSIBLE_EARLY_STOP,
+    NESTED_SOURCE,
+    PARSE_ERROR_UNCERTAINTY,
+)
 
 #: The only evaluation mode fidelity may run under (plan §4.1).
 NORMAL_MODE = "normal"
@@ -39,11 +56,21 @@ NORMAL_MODE = "normal"
 class TraceRecord:
     """One top-level command and what iSTA did with it."""
 
+    #: Position within its own source file, 1-based. Together with
+    #: `source_offset` this identifies a command instance even when several share
+    #: a line - which is exactly when a line number cannot.
+    ordinal: int
+    #: Byte offset of the command within its source file, 0-based.
+    source_offset: int
+    #: File the command was read from. A nested `source` keeps its own name here,
+    #: so its line numbers stay meaningful.
+    source_file: str
     line: int
     command: str
     raw: str
     execution_status: str
     reason: str
+    uncertainty: str
     error: str
     #: Selector objects the command resolved, or ``None`` when never captured.
     #: A captured ``0`` is the EMPTY_MATCH fact and must not be confused with
@@ -99,11 +126,15 @@ def load_trace(document: str) -> ExecutionTrace:
         count = raw_record.get("resolved_count")
         records.append(
             TraceRecord(
+                ordinal=_integer(raw_record, "ordinal", index),
+                source_offset=_integer(raw_record, "source_offset", index),
+                source_file=_text(raw_record, "source_file", index),
                 line=_integer(raw_record, "line", index),
                 command=_text(raw_record, "command", index),
                 raw=_text(raw_record, "raw", index),
                 execution_status=_text(raw_record, "execution_status", index),
                 reason=_text(raw_record, "reason", index),
+                uncertainty=_text(raw_record, "uncertainty", index),
                 error=_text(raw_record, "error", index),
                 resolved_count=None if count is None else _positive(count, index),
             )

@@ -38,6 +38,7 @@ from chipcompiler.data.timing.trace import (
     EMPTY_MATCH,
     NO_HANDLER,
     REJECTED,
+    UNKNOWN,
     ExecutionTrace,
     Json,
     TraceRecord,
@@ -102,6 +103,27 @@ def compare(trace: ExecutionTrace, model: dict[str, Json], oracle: Oracle) -> Co
     per-constraint losses.
     """
     load = LOAD_REJECTED if trace.aborted else LOAD_READY
+
+    # Every record must be described by exactly one expectation, and every
+    # expectation must describe exactly one record. An unclaimed row is evidence
+    # the oracle does not cover; two expectations on one row is a contradiction.
+    # Either way the comparison is not meaningful and must not pass silently.
+    claimed: dict[int, str] = {}
+    for expectation in oracle.expectations:
+        previous = claimed.get(expectation.line)
+        if previous is not None:
+            raise ValueError(
+                f"{oracle.fixture}: expectations {previous!r} and {expectation.id!r} "
+                f"both describe line {expectation.line}"
+            )
+        claimed[expectation.line] = expectation.id
+    for record in trace.records:
+        if record.line not in claimed:
+            raise ValueError(
+                f"{oracle.fixture}: line {record.line} ({record.command!r}) is not "
+                f"described by any expectation"
+            )
+
     findings = tuple(
         _judge(expectation, trace.record_at(expectation.line), model, load)
         for expectation in oracle.expectations
@@ -169,7 +191,11 @@ def _judge(
     # that is both altered and partly gone is LOST, with the altered values still
     # listed below. A rejected load drops everything by design (plan §2.5), so an
     # absence there is the load's doing and is never a per-constraint failure.
-    if absent:
+    if record.execution_status == UNKNOWN:
+        # The loader cannot show whether the command ran, so nothing about the
+        # constraint can be certified either. UNKNOWN is never a fidelity pass.
+        verdict = NOT_CHECKED
+    elif absent:
         if load == LOAD_REJECTED:
             verdict = NOT_CHECKED
         elif altered:
@@ -193,6 +219,7 @@ def _judge(
             "normalized: " + ", ".join(reformed) if reformed else "",
             "all facts present" if not (absent or altered or reformed) else "",
             f"iSTA error: {record.error}" if record.error else "",
+            f"uncertainty: {record.uncertainty}" if record.uncertainty else "",
         )
         if part
     )

@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 
 from chipcompiler.data.timing.compare import compare_documents
+from chipcompiler.data.timing.oracle import LOAD_READY
 from chipcompiler.data.timing.timing_assert import (
     CASE_CLOCK,
     CASE_CONSTRAINTS,
@@ -103,27 +104,34 @@ def micro_design(tmp_path_factory):
     assert ecc_py.verilog_init(str(MICRO / "micro.v"), TOP) is True
     assert ecc_py.lib_init([max_lib, min_lib]) is True
 
-    def _start(sdc_text: str) -> None:
+    def _start(sdc_text: str) -> bool:
+        """Evaluate one SDC; returns whether iSTA accepted the load."""
         sdc = work / "case.sdc"
         sdc.write_text(sdc_text)
         assert ecc_py.sdc_init(str(sdc)) is True
-        ecc_py.init_sta(
+        loaded = ecc_py.init_sta(
             "",
             {"-temp_directory_path": str(work / "output" / "sta"), "-thread_number": "2"},
             [min_lib],
         )
+        return loaded is True
 
-    def evaluate(sdc_text: str) -> tuple[str, str]:
-        _start(sdc_text)
+    def evaluate(sdc_text: str) -> tuple[str, str, bool]:
+        loaded = _start(sdc_text)
         try:
-            return str(ecc_py.sdc_trace_json()), str(ecc_py.sdc_model_json())
+            return str(ecc_py.sdc_trace_json()), str(ecc_py.sdc_model_json()), loaded
         finally:
             ecc_py.destroy_sta()
 
     def measure(sdc_text: str) -> list[dict]:
-        _start(sdc_text)
+        loaded = _start(sdc_text)
         try:
+            # A timing run needs a session that actually became ready. A load the
+            # engine refused is a real failure here, not something to read slack
+            # out of.
+            assert loaded, "init_sta must accept a fixture before its slack can be checked"
             assert ecc_py.run_sta() is True
+            assert ecc_py.is_timing_ready() is True, "run_sta must leave the session ready"
             return [dict(row) for row in ecc_py.sta_slack()]
         finally:
             ecc_py.destroy_sta()
@@ -135,9 +143,15 @@ def micro_design(tmp_path_factory):
 def test_live_evidence_meets_the_hand_oracle(micro_design, case: Case):
     """iSTA must reach what a human wrote down, on evidence produced just now."""
     evaluate, _ = micro_design
-    trace_document, model_document = evaluate(case.sdc)
+    trace_document, model_document, loaded = evaluate(case.sdc)
     comparison = compare_documents(trace_document, model_document, case.oracle)
 
+    # The engine's own answer must agree with what the evidence shows: a ready
+    # load and an accepted init go together, and so do their opposites.
+    expected_loaded = case.oracle.load_status == LOAD_READY
+    assert loaded == expected_loaded, (
+        f"{case.name}: init_sta returned {loaded}, expected {expected_loaded}"
+    )
     assert comparison.load == case.oracle.load_status, (
         f"{case.name}: load outcome {comparison.load}, expected {case.oracle.load_status}"
     )

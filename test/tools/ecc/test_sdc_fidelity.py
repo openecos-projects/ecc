@@ -108,13 +108,21 @@ def _trace(records: list[dict], *, aborted: bool = False) -> str:
     return json.dumps({"mode": "normal", "aborted": aborted, "records": records})
 
 
+_ORDINAL = [0]
+
+
 def _record(line: int, command: str, status: str, reason: str = "", error: str = "") -> dict:
+    _ORDINAL[0] += 1
     return {
+        "ordinal": _ORDINAL[0],
+        "source_offset": 0,
+        "source_file": "<sdc>",
         "line": line,
         "command": command,
         "raw": command,
         "execution_status": status,
         "reason": reason,
+        "uncertainty": "",
         "error": error,
         "resolved_count": None,
     }

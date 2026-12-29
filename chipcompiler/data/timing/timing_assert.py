@@ -61,12 +61,29 @@ class TimingExpectation:
 def check_timing(paths: list[dict], expectation: TimingExpectation) -> tuple[str, ...]:
     """Compare iSTA's slack rows against a hand-computed case; empty means green.
 
+    Every row must be described: an unexpected path is not a pass, and a check
+    described twice is a contradiction. Silently picking one would hide a
+    regression behind the row that happened to match.
+
     ``paths`` is what ``ecc_py.sta_slack()`` returns. Every check in the
     expectation must be present and match, and each must decompose into exactly
     the arcs the hand computation assumed - a correct total reached through the
     wrong arcs is a failure, not a pass.
     """
     problems = []
+    seen: set[str] = set()
+    for row in paths:
+        key = f"{row['endpoint']}/{row['check']}"
+        if key in seen:
+            problems.append(f"{expectation.name}: duplicate row {key}")
+        seen.add(key)
+    for row in paths:
+        wanted = [c for c in expectation.checks if c.check == row["check"]]
+        if row["endpoint"] != expectation.endpoint or not wanted:
+            problems.append(
+                f"{expectation.name}: unexpected row {row['endpoint']}/{row['check']} "
+                f"(slack {row['slack_ns']})"
+            )
     by_check = {row["check"]: row for row in paths if row["endpoint"] == expectation.endpoint}
     for wanted in expectation.checks:
         label = f"{expectation.name}/{wanted.check}"
