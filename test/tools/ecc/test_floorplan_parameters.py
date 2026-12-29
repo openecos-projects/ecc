@@ -103,9 +103,15 @@ def test_io_cell_parameters_reach_both_floorplan_stages(floorplan_workspace, nat
         "floorplan.io_placer.mode": "io_cell",
         "floorplan.io_placer.io_cell.definition_file_path": str(definition_path),
         "floorplan.io_placer.io_cell.power.target_group_spacing": 750.0,
+        "floorplan.io_placer.io_cell.power.max_signals_per_group": 12,
+        "floorplan.io_placer.io_cell.power.min_groups_per_side": 2,
+        "floorplan.io_placer.io_cell.power.groups_per_side": {"bottom": 3, "top": 3},
+        "floorplan.io_placer.io_cell.vss_filler.enable": True,
+        "floorplan.io_placer.io_cell.vss_filler.master": "PVSS1",
+        "floorplan.io_placer.io_cell.vss_filler.connect_to_core": False,
         "floorplan.io_placer.io_cell.auto_resize.enable": False,
         "floorplan.io_placer.io_cell.bond_pad.enable": True,
-        "floorplan.io_placer.io_cell.bond_pad.spread_for_single_row": False,
+        "floorplan.io_placer.io_cell.bond_pad.spread_for_single_row": True,
         "floorplan.io_placer.io_cell.bond_pad.exclude_instances": ["u_vss_dummy_0"],
         "floorplan.pdn_generator.core_power_net": "VDD_CORE",
         "floorplan.pdn_generator.core_ground_net": "VSS_CORE",
@@ -119,6 +125,7 @@ def test_io_cell_parameters_reach_both_floorplan_stages(floorplan_workspace, nat
     expected_pdn = json_read(workspace.config[StepEnum.FLOORPLAN.value])["pdn_generator"]
     expected_pdn.update(pdn_defaults(workspace.pdk, "io_cell"))
     mode_defaults = floorplan_mode_defaults(workspace.pdk, "io_cell")
+    expected_pdn["ring"] = mode_defaults["floorplan.pdn_generator.ring"]
     expected_pdn["global_connect"] = mode_defaults["floorplan.pdn_generator.global_connect"]
     expected_pdn["source_mode"] = mode_defaults["floorplan.pdn_generator.source_mode"]
     expected_pdn.update({"core_power_net": "VDD_CORE", "core_ground_net": "VSS_CORE"})
@@ -131,11 +138,22 @@ def test_io_cell_parameters_reach_both_floorplan_stages(floorplan_workspace, nat
                 "mode": "auto",
                 "file_path": "",
                 "definition_file_path": str(definition_path),
-                "power": {"target_group_spacing": 750.0},
+                "definition": {},
+                "power": {
+                    "target_group_spacing": 750.0,
+                    "max_signals_per_group": 12,
+                    "min_groups_per_side": 2,
+                    "groups_per_side": {"bottom": 3, "top": 3},
+                },
+                "vss_filler": {
+                    "enable": True,
+                    "master": "PVSS1",
+                    "connect_to_core": False,
+                },
                 "auto_resize": {"enable": False},
                 "bond_pad": {
                     "enable": True,
-                    "spread_for_single_row": False,
+                    "spread_for_single_row": True,
                     "exclude_instances": ["u_vss_dummy_0"],
                 },
             },

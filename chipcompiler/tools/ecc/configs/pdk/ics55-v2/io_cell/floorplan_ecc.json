@@ -9,7 +9,450 @@
     },
     "io_placer": {
         "io_cell": {
-            "definition_file_path": "io_cell_definition.json"
+            "definition": {
+                "corner": {
+                    "master": "PCORNER"
+                },
+                "signal_masters": [
+                    "PDBSDU",
+                    "PDISDU",
+                    "POSCX",
+                    "POSCXFR",
+                    "PANA2",
+                    "PANA2C",
+                    "PANA2I",
+                    "PCUT",
+                    "PVDDANA1",
+                    "PVDDANA1C",
+                    "PVDDANA1I",
+                    "PVDDANA2",
+                    "PVDDANA2C",
+                    "PVDDANA2I",
+                    "PVSSANA1",
+                    "PVSSANA1C",
+                    "PVSSANA1I",
+                    "PVSSANA2",
+                    "PVSSANA2C",
+                    "PVSSANA2I",
+                    "PVSSANA3",
+                    "PVSSANA3C",
+                    "PVSS3"
+                ],
+                "power_groups": [
+                    {
+                        "name": "cdg_supply_group",
+                        "min_groups_per_side": 1,
+                        "max_spacing_micron": 1000.0,
+                        "members": [
+                            {
+                                "role": "PVDD1",
+                                "master": "PVDD1",
+                                "pin": "VDD",
+                                "net_pattern": [
+                                    "VDD"
+                                ],
+                                "source": {
+                                    "layer": "MET4",
+                                    "anchor_um": [
+                                        15.0,
+                                        70.508
+                                    ]
+                                }
+                            },
+                            {
+                                "role": "PVSS1",
+                                "master": "PVSS1",
+                                "pin": "VSS",
+                                "net_pattern": [
+                                    "VSS"
+                                ],
+                                "source": {
+                                    "layer": "MET4",
+                                    "anchor_um": [
+                                        15.0,
+                                        70.508
+                                    ]
+                                }
+                            },
+                            {
+                                "role": "PVSS2",
+                                "master": "PVSS2",
+                                "pin": "VSSD",
+                                "net_pattern": [
+                                    "VSSD",
+                                    "VSSIO",
+                                    "*vssio*"
+                                ],
+                                "source": {
+                                    "layer": "MET4",
+                                    "anchor_um": [
+                                        15.0,
+                                        70.508
+                                    ]
+                                }
+                            },
+                            {
+                                "role": "PVDD2",
+                                "master": "PVDD2",
+                                "pin": "VDDD",
+                                "net_pattern": [
+                                    "VDDD",
+                                    "VDDIO",
+                                    "*vddio*"
+                                ],
+                                "source": {
+                                    "layer": "MET4",
+                                    "anchor_um": [
+                                        15.0,
+                                        70.508
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                ],
+                "ring_cells": [
+                    {
+                        "master": "PVDDPOC",
+                        "count": 1
+                    }
+                ],
+                "pad_sources": [
+                    {
+                        "master": "PVDDANA1",
+                        "pin": "AVDDI",
+                        "source": {
+                            "layer": "MET4",
+                            "anchor_um": [
+                                15.0,
+                                70.508
+                            ]
+                        }
+                    },
+                    {
+                        "master": "PVDDANA1C",
+                        "pin": "AVDDIC",
+                        "source": {
+                            "layer": "MET4",
+                            "anchor_um": [
+                                15.0,
+                                70.508
+                            ]
+                        }
+                    },
+                    {
+                        "master": "PVDDANA1I",
+                        "pin": "AVDDI",
+                        "source": {
+                            "layer": "MET4",
+                            "anchor_um": [
+                                15.0,
+                                70.508
+                            ]
+                        }
+                    },
+                    {
+                        "master": "PVDDANA2",
+                        "pin": "AVDDD",
+                        "source": {
+                            "layer": "MET4",
+                            "anchor_um": [
+                                15.0,
+                                70.508
+                            ]
+                        }
+                    },
+                    {
+                        "master": "PVDDANA2C",
+                        "pin": "AVDDDC",
+                        "source": {
+                            "layer": "MET4",
+                            "anchor_um": [
+                                15.0,
+                                70.508
+                            ]
+                        }
+                    },
+                    {
+                        "master": "PVDDANA2I",
+                        "pin": "AVDDDI",
+                        "source": {
+                            "layer": "MET4",
+                            "anchor_um": [
+                                15.0,
+                                70.508
+                            ]
+                        }
+                    },
+                    {
+                        "master": "PVSSANA1",
+                        "pin": "AVSSI",
+                        "source": {
+                            "layer": "MET4",
+                            "anchor_um": [
+                                15.0,
+                                70.508
+                            ]
+                        }
+                    },
+                    {
+                        "master": "PVSSANA1C",
+                        "pin": "AVSSIC",
+                        "source": {
+                            "layer": "MET4",
+                            "anchor_um": [
+                                15.0,
+                                70.508
+                            ]
+                        }
+                    },
+                    {
+                        "master": "PVSSANA1I",
+                        "pin": "AVSSI",
+                        "source": {
+                            "layer": "MET4",
+                            "anchor_um": [
+                                15.0,
+                                70.508
+                            ]
+                        }
+                    },
+                    {
+                        "master": "PVSSANA2",
+                        "pin": "AVSSD",
+                        "source": {
+                            "layer": "MET4",
+                            "anchor_um": [
+                                15.0,
+                                70.508
+                            ]
+                        }
+                    },
+                    {
+                        "master": "PVSSANA2C",
+                        "pin": "AVSSDC",
+                        "source": {
+                            "layer": "MET4",
+                            "anchor_um": [
+                                15.0,
+                                70.508
+                            ]
+                        }
+                    },
+                    {
+                        "master": "PVSSANA2I",
+                        "pin": "AVSSDI",
+                        "source": {
+                            "layer": "MET4",
+                            "anchor_um": [
+                                15.0,
+                                70.508
+                            ]
+                        }
+                    },
+                    {
+                        "master": "PVSSANA3",
+                        "pin": "VSS",
+                        "source": {
+                            "layer": "MET4",
+                            "anchor_um": [
+                                15.0,
+                                70.508
+                            ]
+                        }
+                    },
+                    {
+                        "master": "PVSSANA3C",
+                        "pin": "VSS",
+                        "source": {
+                            "layer": "MET4",
+                            "anchor_um": [
+                                15.0,
+                                70.508
+                            ]
+                        }
+                    },
+                    {
+                        "master": "PVSS3",
+                        "pin": "VSS",
+                        "source": {
+                            "layer": "MET4",
+                            "anchor_um": [
+                                15.0,
+                                70.508
+                            ]
+                        }
+                    }
+                ],
+                "filler_masters": [
+                    {
+                        "master": "PFILL10",
+                        "width_micron": 10.0
+                    },
+                    {
+                        "master": "PFILL5",
+                        "width_micron": 5.0
+                    },
+                    {
+                        "master": "PFILL2",
+                        "width_micron": 2.0
+                    },
+                    {
+                        "master": "PFILL1",
+                        "width_micron": 1.0
+                    },
+                    {
+                        "master": "PFILL01",
+                        "width_micron": 0.1
+                    },
+                    {
+                        "master": "PFILL001",
+                        "width_micron": 0.01
+                    },
+                    {
+                        "master": "PFILL0005",
+                        "width_micron": 0.005
+                    },
+                    {
+                        "master": "PFILL0001",
+                        "width_micron": 0.001
+                    }
+                ],
+                "forbidden_adjacencies": [
+                    {
+                        "left": "PVSS1",
+                        "right": "PVDD2"
+                    },
+                    {
+                        "left": "PVDD2",
+                        "right": "PVSS1"
+                    },
+                    {
+                        "left": "PVSS1",
+                        "right": "PVDDANA1I"
+                    },
+                    {
+                        "left": "PVDDANA1I",
+                        "right": "PVSS1"
+                    }
+                ],
+                "bond_pads": {
+                    "min_spacing_micron": 5.0,
+                    "rdl_spacing_micron": 5.0,
+                    "outer_overhang_micron": 0.4,
+                    "masters": {
+                        "PAD_P50_DUP_LINE_B": {
+                            "footprints_um": [
+                                [
+                                    -7.5,
+                                    -0.4,
+                                    37.5,
+                                    67.6
+                                ]
+                            ]
+                        },
+                        "PAD_P50_OSC_DUP_LINE": {
+                            "footprints_um": [
+                                [
+                                    -17.5,
+                                    -0.4,
+                                    27.5,
+                                    67.6
+                                ],
+                                [
+                                    32.5,
+                                    -0.4,
+                                    77.5,
+                                    67.6
+                                ]
+                            ]
+                        },
+                        "PAD_P55_DUP_LINE_STAG_B": {
+                            "footprints_um": [
+                                [
+                                    -10.0,
+                                    -0.4,
+                                    40.0,
+                                    67.6
+                                ]
+                            ]
+                        },
+                        "PAD_P55_DUP_STAG_T": {
+                            "footprints_um": [
+                                [
+                                    -10.0,
+                                    73.415,
+                                    40.0,
+                                    141.415
+                                ]
+                            ]
+                        },
+                        "PAD_P55_OSC_DUP_LINE": {
+                            "footprints_um": [
+                                [
+                                    -22.5,
+                                    -0.4,
+                                    27.5,
+                                    67.6
+                                ],
+                                [
+                                    32.5,
+                                    -0.4,
+                                    82.5,
+                                    67.6
+                                ]
+                            ]
+                        }
+                    },
+                    "schemes": {
+                        "single_row": {
+                            "standard": [
+                                "PAD_P50_DUP_LINE_B"
+                            ],
+                            "osc": [
+                                "PAD_P50_OSC_DUP_LINE"
+                            ]
+                        },
+                        "staggered": {
+                            "standard": [
+                                "PAD_P55_DUP_LINE_STAG_B",
+                                "PAD_P55_DUP_STAG_T"
+                            ],
+                            "osc": [
+                                "PAD_P55_OSC_DUP_LINE"
+                            ]
+                        }
+                    },
+                    "hosts": {
+                        "PDBSDU": "standard",
+                        "PDISDU": "standard",
+                        "PANA2": "standard",
+                        "PANA2C": "standard",
+                        "PANA2I": "standard",
+                        "PVDD1": "standard",
+                        "PVSS1": "standard",
+                        "PVDD2": "standard",
+                        "PVSS2": "standard",
+                        "PVSS3": "standard",
+                        "PVDDANA1": "standard",
+                        "PVDDANA1C": "standard",
+                        "PVDDANA1I": "standard",
+                        "PVDDANA2": "standard",
+                        "PVDDANA2C": "standard",
+                        "PVDDANA2I": "standard",
+                        "PVSSANA1": "standard",
+                        "PVSSANA1C": "standard",
+                        "PVSSANA1I": "standard",
+                        "PVSSANA2": "standard",
+                        "PVSSANA2C": "standard",
+                        "PVSSANA2I": "standard",
+                        "PVSSANA3": "standard",
+                        "PVSSANA3C": "standard",
+                        "POSCX": "osc",
+                        "POSCXFR": "osc"
+                    }
+                }
+            }
         }
     },
     "pdn_generator": {

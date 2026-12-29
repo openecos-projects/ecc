@@ -133,21 +133,26 @@ def read_library(pdk: PDK) -> Library:
     return Library(masters, nand, area, physical.hexdigest(), logical.hexdigest())
 
 
+def _io_definition(chip: dict, pdk: PDK) -> dict:
+    io_cell = chip["io_placer"]["io_cell"]
+    io_file = io_cell["definition_file_path"]
+    if not io_file:
+        definition = io_cell.get("definition")
+        return definition if isinstance(definition, dict) else {}
+    path = Path(io_file)
+    candidates = (
+        [path] if path.is_absolute() else reversed(override_paths(CONFIGS, io_file, pdk, "io_cell"))
+    )
+    return next((json.loads(p.read_text()) for p in candidates if p.is_file()), {})
+
+
 def inspect_geometry(pdk: PDK) -> dict:
     library = read_library(pdk)
     cells = library.masters
     floor = tool_config(CONFIGS, "floorplan_ecc.json", pdk)
     chip = tool_config(CONFIGS, "floorplan_ecc.json", pdk, mode="io_cell")
     route = tool_config(CONFIGS, "routing_ecc.json", pdk)["RT"]
-    io_file = chip["io_placer"]["io_cell"]["definition_file_path"]
-    io = next(
-        (
-            json.loads(path.read_text())
-            for path in reversed(override_paths(CONFIGS, io_file, pdk, "io_cell"))
-            if path.is_file()
-        ),
-        {},
-    )
+    io = _io_definition(chip, pdk)
     phy = floor["phy_placer"]
     macro = floor["macro_placer"]
     site = cells[pdk.site_core]

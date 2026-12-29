@@ -503,9 +503,19 @@ ICS55 默认加载标准单元。使用 3.3 V GPIO 时，在 `[pdk.overrides]` �
 | `io_layer_list` | `["MET3","MET4"]` | IO 引脚允许的金属层 |
 | `io_cell.mode` | `auto` | `auto` 由 iFP 自动摆放 IO ring；`file` 按 `io_cell.file_path` 摆放每个 ring 单元 |
 | `io_cell.file_path` | `""` | `io_cell.mode=file` 时必填：IO cell 摆放文件（绝对路径） |
-| `io_cell.definition_file_path` | `io_cell_definition.json`（ICS55 的 `io_cell` 模式） | 定义 corner、信号、电源及 filler 单元的 JSON |
-| `io_cell.power.target_group_spacing` | 1000.0 | IO 电源组的目标间距（µm），必须大于 0 |
+| `io_cell.definition` | `{}`（ICS55 的 `io_cell` 模式内置默认定义） | 内联 IO ring 定义（corner、电源组、ring 单元、filler 及 bondpad 规则） |
+| `io_cell.definition_file_path` | `""` | 可选外部 IO 定义 JSON（绝对路径）；非空时覆盖内联 `io_cell.definition` |
+| `io_cell.power.target_group_spacing` | 1000.0 | 沿每条芯片边相邻 IO 电源组的最大物理间距（µm），必须大于 0 |
+| `io_cell.power.max_signals_per_group` | 16 | 单组 IO 电源最多承载的信号 IO 数量（SSO 约束），`0` 表示关闭 |
+| `io_cell.power.min_groups_per_side` | 1 | 每条边最少摆放的 IO 电源组数 |
+| `io_cell.power.groups_per_side` | `{}` | 可选显式覆写每边电源组数（`{"all": N}` 或 `{"bottom"/"right"/"top"/"left": N}`） |
+| `io_cell.vss_filler.enable` | `false` | 使用未打线的 VSS 接地 IO 单元替代宽 IO filler 间隙（禁邻边界与零头保留常规 filler） |
+| `io_cell.vss_filler.master` | `""` | `vss_filler` 使用的接地 IO 单元名；留空时自动取当前 IO 定义中的核心地单元 |
+| `io_cell.vss_filler.connect_to_core` | `true` | 将落在 Core / Power Ring 投影范围内的 VSS filler 单元自动连入核心 `VSS` Ring 或 Mesh |
 | `io_cell.auto_resize.enable` | `true` | IO ring 放不下时，允许 iFP 扩大 die |
+| `io_cell.bond_pad.enable` | `false` | 在 `pre_floorplan` 原生摆放 wirebond 焊盘单元（开启时自动补齐 PDK bondpad LEF 并适配边距） |
+| `io_cell.bond_pad.spread_for_single_row` | `false` | 为 `true` 时在周长允许下插入 filler 以适配单排焊盘；默认 `false` 保持功能 IO 紧邻并使用交错双排焊盘 |
+| `io_cell.bond_pad.exclude_instances` | `[]` | 原生摆放焊盘时跳过打线的 IO 实例名列表 |
 
 通过 CLI 为项目配置自动 IO-cell 摆放：
 
@@ -518,8 +528,9 @@ ecc param apply --project "$PROJECT_DIR" \
 
 这些参数由 `pre_floorplan` 和 `post_floorplan` 共享。修改已有 workspace 时，
 追加 `--workspace <名称>`，再从 `pre_floorplan` 重跑。ICS55 的 `io_cell` 模式
-默认将 9T 定义文件复制到工作区的 `config/io_cell_definition.json`，四侧核心边距
-均为 140 µm。自定义定义文件时，请将
+直接在 `floorplan_ecc.json` 的 `io_placer.io_cell.definition` 中内置了完整 9T IO
+与焊盘定义，四侧核心边距默认 140 µm（开启 `io_cell.bond_pad.enable` 时自动提升为
+150 µm，同时配置 `pdn_generator.ring` 时提升为 165 µm）。使用外部定义文件时，请将
 `floorplan.io_placer.io_cell.definition_file_path` 设为绝对路径，并核对
 `floorplan.pdn_generator.global_connect` 中的电源网络和引脚。请加载配套的
 IO LEF 和 Liberty（§3），并在 RTL 中实例化信号 IO 单元。
@@ -608,7 +619,8 @@ T4M2（线宽 6、周期 16、偏移 0.5 µm）和 RDL（线宽 35、周期 90�
 |---|---|---|
 | `global_connect` | VDD → VDD、VNW，VSS → VSS、VPW | 电源/地网络与单元引脚的全局连接声明（`is_power` 区分电源/地） |
 | `rail`（MET1, 0.3 µm） | 见默认 | 标准单元行电源轨的层和宽度 |
-| `stripe`（MET4/MET5） | 宽 1.0、间距 16.0、偏移 0.5 | 电源条带：层/宽度/间距（pitch）/偏移（µm） |
+| `ring` | `[]` | 核心电源环列表（`layers`、`core_offset_micron` 或 `pad_offset_micron`、可选 `name` / `nets` / `extend_to_boundary`） |
+| `stripe`（MET4/MET5） | 宽 1.0、间距 16.0、偏移 0.5 | 电源条带：层/宽度/间距（pitch）/偏移（µm），配置 `ring` 时可通过 `extend_to_ring`（单环填 `true`，多环填环名）延伸至电源环 |
 | `connect_layers` | MET1–MET4、MET4–MET5 | 相邻层电源过孔连接对 |
 
 ## 5. DreamPlace 配置（placement、diff_sizing、legalization 和可选的宏摆放）

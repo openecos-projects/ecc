@@ -31,12 +31,14 @@ CORE_MARGIN = ParamSchema(
 FLOORPLAN_MODE_PARAMS = (
     "floorplan.core_margin",
     "floorplan.io_placer.io_cell.definition_file_path",
+    "floorplan.io_placer.io_cell.definition",
     "floorplan.pdn_generator.core_power_net",
     "floorplan.pdn_generator.core_ground_net",
     "floorplan.pdn_generator.source_mode",
     "floorplan.pdn_generator.io_core_connect",
     "floorplan.pdn_generator.global_connect",
     "floorplan.pdn_generator.stripe",
+    "floorplan.pdn_generator.ring",
     "floorplan.pdn_generator.connect_layers",
 )
 
@@ -92,12 +94,16 @@ def floorplan_mode_defaults(pdk: PDK | str | None, io_mode: object) -> dict[str,
         "floorplan.io_placer.io_cell.definition_file_path": (
             config["io_placer"]["io_cell"]["definition_file_path"]
         ),
+        "floorplan.io_placer.io_cell.definition": (
+            config["io_placer"]["io_cell"].get("definition", {})
+        ),
         "floorplan.pdn_generator.core_power_net": pdn["core_power_net"],
         "floorplan.pdn_generator.core_ground_net": pdn["core_ground_net"],
         "floorplan.pdn_generator.source_mode": pdn.get("source_mode", "mesh"),
         "floorplan.pdn_generator.io_core_connect": pdn["io_core_connect"],
         "floorplan.pdn_generator.global_connect": pdn["global_connect"],
         "floorplan.pdn_generator.stripe": pdn["stripe"],
+        "floorplan.pdn_generator.ring": pdn.get("ring", []),
         "floorplan.pdn_generator.connect_layers": pdn["connect_layers"],
     }
 
@@ -210,9 +216,22 @@ SCHEMAS = (
         "",
         applies="pre_floorplan",
         description=(
-            "IO cell definition JSON in io_cell mode. ICS55 ships a release-matched "
-            "io_cell_definition.json by default; override with an absolute path when custom."
+            "Optional external IO cell definition JSON path in io_cell mode. ICS55 embeds its "
+            "default definition directly in floorplan.io_placer.io_cell.definition; set an "
+            "absolute path here to load an external definition file."
         ),
+    ),
+    config_param(
+        "floorplan.io_placer.io_cell.definition",
+        "floorplan",
+        ("io_placer", "io_cell", "definition"),
+        {},
+        applies="pre_floorplan",
+        description=(
+            "Inline IO cell ring definition (corner, power groups, ring cells, fillers, and "
+            "bondpads). ICS55 populates this automatically in io_cell mode."
+        ),
+        type="json",
     ),
     config_param(
         "floorplan.io_placer.io_cell.power.target_group_spacing",
@@ -221,7 +240,72 @@ SCHEMAS = (
         1000.0,
         applies="pre_floorplan",
         unit="um",
-        description="Target spacing between IO power groups in micrometers; must be positive.",
+        description=(
+            "Maximum edge spacing between IO power groups in micrometers; must be positive."
+        ),
+    ),
+    config_param(
+        "floorplan.io_placer.io_cell.power.max_signals_per_group",
+        "floorplan",
+        ("io_placer", "io_cell", "power", "max_signals_per_group"),
+        16,
+        applies="pre_floorplan",
+        description=("Maximum signal IO cells per power group (SSO constraint); set 0 to disable."),
+        range=(0, None),
+    ),
+    config_param(
+        "floorplan.io_placer.io_cell.power.min_groups_per_side",
+        "floorplan",
+        ("io_placer", "io_cell", "power", "min_groups_per_side"),
+        1,
+        applies="pre_floorplan",
+        description="Minimum IO power groups placed on each die edge.",
+        range=(1, None),
+    ),
+    config_param(
+        "floorplan.io_placer.io_cell.power.groups_per_side",
+        "floorplan",
+        ("io_placer", "io_cell", "power", "groups_per_side"),
+        {},
+        applies="pre_floorplan",
+        description=(
+            "Explicit IO power group count override as an edge map "
+            "({'all': N} or {'bottom'/'right'/'top'/'left': N}); empty enables automatic sizing."
+        ),
+        type="json",
+    ),
+    config_param(
+        "floorplan.io_placer.io_cell.vss_filler.enable",
+        "floorplan",
+        ("io_placer", "io_cell", "vss_filler", "enable"),
+        default=False,
+        applies="pre_floorplan",
+        description=(
+            "Replace wide IO ring filler spans with unbonded VSS ground IO cells "
+            "(preserving standard filler buffers at forbidden adjacencies and remainders)."
+        ),
+    ),
+    config_param(
+        "floorplan.io_placer.io_cell.vss_filler.master",
+        "floorplan",
+        ("io_placer", "io_cell", "vss_filler", "master"),
+        default="",
+        applies="pre_floorplan",
+        description=(
+            "IO ground cell master used when vss_filler is enabled; empty automatically "
+            "selects the core ground IO cell from the active IO cell definition."
+        ),
+    ),
+    config_param(
+        "floorplan.io_placer.io_cell.vss_filler.connect_to_core",
+        "floorplan",
+        ("io_placer", "io_cell", "vss_filler", "connect_to_core"),
+        default=True,
+        applies="pre_floorplan",
+        description=(
+            "Opportunistically connect in-projection VSS filler cells to the core ground "
+            "power ring or mesh during post_floorplan."
+        ),
     ),
     config_param(
         "floorplan.io_placer.io_cell.auto_resize.enable",
@@ -239,18 +323,18 @@ SCHEMAS = (
         applies="pre_floorplan",
         description=(
             "Place wirebond pad overlays on bondable IO cells during pre_floorplan "
-            "using the bond_pads section of io_cell_definition.json."
+            "using the bond_pads section of the active IO cell definition."
         ),
     ),
     config_param(
         "floorplan.io_placer.io_cell.bond_pad.spread_for_single_row",
         "floorplan",
         ("io_placer", "io_cell", "bond_pad", "spread_for_single_row"),
-        default=True,
+        default=False,
         applies="pre_floorplan",
         description=(
-            "In auto io_cell mode, insert fillers between bondable IO cells when the die "
-            "perimeter allows single-row bondpads before falling back to staggered bondpads."
+            "In auto io_cell mode, insert fillers between bondable IO cells to fit single-row "
+            "bondpads; false (default) keeps active IO cells abutted and uses staggered bondpads."
         ),
     ),
     config_param(
@@ -320,7 +404,7 @@ SCHEMAS = (
         description=(
             "Power-source export mode for power.ploc: mesh exports top-stripe mesh intersections "
             "(core-only blocks), io_pads exports designated external IO pad landings from "
-            "io_cell_definition.json, and external skips native power.ploc generation."
+            "the active IO cell definition, and external skips native power.ploc generation."
         ),
         choices=("mesh", "io_pads", "external"),
     ),
@@ -369,6 +453,18 @@ SCHEMAS = (
         description=(
             "Power-stripe layers, widths, pitches, and offsets in micrometers. "
             "ICS55 io_cell mode adds T4M2/RDL by default; an explicit list replaces the default."
+        ),
+        type="json",
+    ),
+    config_param(
+        "floorplan.pdn_generator.ring",
+        "floorplan",
+        ("pdn_generator", "ring"),
+        [],
+        applies="pre_floorplan",
+        description=(
+            "Core power-ring groups (layers, widths, spacings, core/pad offsets, and nets). "
+            "Defaults to empty; an explicit list replaces the default."
         ),
         type="json",
     ),
