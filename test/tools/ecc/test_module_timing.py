@@ -45,7 +45,7 @@ class FakeStaEcc:
             self.spef_payloads.append((resolved, resolved.read_text(encoding="utf-8")))
         return True
 
-    def init_sta(self, **kwargs):
+    def init_sta(self, **kwargs) -> bool:
         self.calls.append(("init_sta", kwargs))
         # iSTA wipes the temp directory on init, like DataManager::input does.
         shutil.rmtree(kwargs["config_dict"]["-temp_directory_path"], ignore_errors=True)
@@ -86,6 +86,49 @@ def make_module() -> ECCToolsModule:
     module = ECCToolsModule.__new__(ECCToolsModule)
     module.ecc = FakeStaEcc()
     return module
+
+
+class RejectingStaEcc(FakeStaEcc):
+    """Model iSTA rejecting the SDC load before a session becomes ready."""
+
+    def sdc_init(self, sdc_path):
+        self.calls.append(("sdc_init", sdc_path))
+        self.sdc_text = Path(sdc_path).read_text(encoding="utf-8")
+        return True
+
+    def init_sta(self, **kwargs) -> bool:
+        self.calls.append(("init_sta", kwargs))
+        return "unknown_sdc_command" not in self.sdc_text
+
+
+@pytest.mark.parametrize("method", ["run_timing", "write_timing_model"])
+def test_rejected_sdc_makes_initialization_raise(tmp_path, method):
+    """A rejected SDC must not be reported as a successful STA run."""
+    sdc = tmp_path / "design.sdc"
+    sdc.write_text("set_load 0.4 [get_ports out]\nunknown_sdc_command\n", encoding="utf-8")
+
+    module = ECCToolsModule.__new__(ECCToolsModule)
+    module.ecc = RejectingStaEcc()
+    arguments = {
+        "sdc_path": sdc,
+        "lib_paths": ["/pdk/lib.lib"],
+        "config": Path("/ws/config/sta_ecc.json"),
+    }
+    if method == "run_timing":
+        arguments.update(
+            work_dir=tmp_path / "work",
+            report_dir=tmp_path / "report",
+            feature_dir=tmp_path / "feature",
+        )
+    else:
+        arguments["output_lib_path"] = tmp_path / "out" / "gcd.lib"
+
+    with pytest.raises(RuntimeError, match="initialization failed"):
+        getattr(module, method)(**arguments)
+
+    calls = [call[0] for call in module.ecc.calls]
+    assert calls[-1] == "init_sta", calls
+    assert "run_sta" not in calls and "extract_lib" not in calls, calls
 
 
 def test_run_timing_splits_text_reports_and_structured_artifacts(tmp_path):
