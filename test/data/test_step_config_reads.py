@@ -48,6 +48,12 @@ def test_a_parameter_invalidates_from_the_first_step_reading_its_field():
         "timing_opt.placement_wire_rc_corner",
         "timing_opt.placement_wire_resistance_ohm_per_um",
         "timing_opt.placement_wire_capacitance_pf_per_um",
+        "placeopt.phase2_engine",
+        "placeopt.phase2_max_cones",
+        "placeopt.enable_two_tier_hfn",
+        "placeopt.cone_opt_windows",
+        "placeopt.cone_opt_area_budget",
+        "placeopt.dr_mode",
     )
 
     assert {param: workspace_param_step(lookup_schema(param), workspace) for param in params} == {
@@ -67,4 +73,11 @@ def test_a_parameter_invalidates_from_the_first_step_reading_its_field():
         "timing_opt.placement_wire_rc_corner": "placement",
         "timing_opt.placement_wire_resistance_ohm_per_um": "placement",
         "timing_opt.placement_wire_capacitance_pf_per_um": "placement",
+        "placeopt.phase2_engine": "placement",
+        "placeopt.phase2_max_cones": "placement",
+        "placeopt.enable_two_tier_hfn": "placement",
+        "placeopt.cone_opt_windows": "placement",
+        "placeopt.cone_opt_area_budget": "placement",
+        # DR mode is read only by routing.
+        "placeopt.dr_mode": "routing",
     }

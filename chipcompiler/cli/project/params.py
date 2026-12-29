@@ -4,6 +4,8 @@ from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 
+from chipcompiler.data.config_params.capabilities import native_support
+from chipcompiler.data.config_params.common import ParamSchema
 from chipcompiler.data.step_parameters import STEP_PARAMS_KEY
 from chipcompiler.data.types import StepEnum
 from chipcompiler.project.config import ProjectConfig, resolve_pdk_overrides, resolve_pdk_root
@@ -13,6 +15,16 @@ from chipcompiler.project.config.parameters import (
 from chipcompiler.project.config.parameters import (
     project_parameter_pdk as project_parameter_pdk,
 )
+
+
+def unsupported_native_parameter(schema: ParamSchema | None) -> bool:
+    """Reject writes to unsupported PlaceOpt fields while allowing their removal."""
+    return (
+        schema is not None
+        and schema.config_target is not None
+        and schema.config_target.config_key == "optimization"
+        and native_support(schema) == "unsupported"
+    )
 
 
 def project_placement_parameters(cfg: ProjectConfig, overrides: Mapping[str, object]) -> dict:

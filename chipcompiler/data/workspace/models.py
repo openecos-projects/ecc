@@ -78,6 +78,11 @@ class Workspace:
     # logger
     logger: Logger = field(default_factory=Logger)  # logger for this workspace
 
+    # Direct config values to restore once, inside the next refresh transaction.
+    pending_config_resets: dict[str, object] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+
     # Transient observer installed while a step runs; not part of the
     # persisted workspace document.
     _runtime_publication_degraded: bool = field(default=False, repr=False, compare=False)

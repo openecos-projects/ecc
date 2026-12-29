@@ -29,6 +29,7 @@ def _workspace(workspace_dir):
     db_config.write_text('{"INPUT": {"thread_number": 4, "spef_path": "", "vcd_path": ""}}')
     return SimpleNamespace(
         directory=workspace_dir,
+        pending_config_resets={},
         pdk=PDK(name="ics55", version="v2"),
         parameters=Parameters(
             path=parameters_path,

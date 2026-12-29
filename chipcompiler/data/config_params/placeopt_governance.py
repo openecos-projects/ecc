@@ -166,32 +166,9 @@ _UNSUPPORTED_PLACE: Final[dict[str, str]] = {
     ),
 }
 
-_TRANSLATED_LEGALIZATION: Final[dict[str, tuple[str, str]]] = {
-    "legalization.cell_padding_sites": (
-        "optimization.json:cts_legalization.cell_padding_sites",
-        "Scoped to CTS post-CTS legalization policy (never injected into placement)",
-    ),
-    "legalization.single_side_cell_padding_flag": (
-        "optimization.json:cts_legalization.single_side_cell_padding_flag",
-        "Scoped to CTS post-CTS legalization policy",
-    ),
-    "legalization.bndry_padding_x": (
-        "optimization.json:cts_legalization.bndry_padding_x",
-        "Scoped to CTS post-CTS legalization policy",
-    ),
-    "legalization.bndry_padding_y": (
-        "optimization.json:cts_legalization.bndry_padding_y",
-        "Scoped to CTS post-CTS legalization policy",
-    ),
-    "legalization.num_threads": (
-        "optimization.json:cts_legalization.num_threads",
-        "Scoped to CTS post-CTS thread budget",
-    ),
-    "legalization.deterministic_flag": (
-        "optimization.json:cts_legalization.deterministic_flag",
-        "Scoped to CTS post-CTS determinism flag",
-    ),
-}
+_UNSUPPORTED_LEGALIZATION: Final = (
+    "Post-CTS Abacus legalization parameters in cts_legalization are not consumed by ecc-placeopt"
+)
 
 _TRANSLATED_TIMING_OPT: Final[dict[str, tuple[str, str, str]]] = {
     "timing_opt.vt_suffixes": (
@@ -254,9 +231,8 @@ def build_legacy_governance(all_legacy_params: tuple[str, ...]) -> dict[str, Par
             )
         elif param in _UNSUPPORTED_PLACE:
             table[param] = ParamGovernance(param, "unsupported", "none", _UNSUPPORTED_PLACE[param])
-        elif param in _TRANSLATED_LEGALIZATION:
-            target, reason = _TRANSLATED_LEGALIZATION[param]
-            table[param] = ParamGovernance(param, "translated", target, reason)
+        elif param.startswith("legalization."):
+            table[param] = ParamGovernance(param, "unsupported", "none", _UNSUPPORTED_LEGALIZATION)
         elif param in _TRANSLATED_TIMING_OPT:
             target, reason, cli_flag = _TRANSLATED_TIMING_OPT[param]
             table[param] = ParamGovernance(param, "translated", target, reason, cli_flag)

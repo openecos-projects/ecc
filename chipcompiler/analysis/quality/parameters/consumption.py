@@ -5,12 +5,12 @@ import json
 import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import NamedTuple
 
 from chipcompiler.data.artifacts.manifest import MANIFEST_NAME
 from chipcompiler.data.config_params import irt, placeopt_native
 from chipcompiler.data.config_params.capabilities import native_source, native_support
 from chipcompiler.data.config_params.common import ParamSchema
+from chipcompiler.data.config_params.placeopt_options import PLACEOPT_OPTIONS
 from chipcompiler.data.config_params.scope import is_step_scoped, step_key
 from chipcompiler.data.parameter_schema import list_schemas, lookup_schema
 from chipcompiler.data.types import StepEnum, ToolName
@@ -22,18 +22,6 @@ from ..reader import EVIDENCE_FILE, Workspace, identifier, mapping, records
 RECEIPT = Path("analysis/parameter-consumption.v1.json")
 _EFFECTIVE = Path("analysis/effective-config.json")
 
-
-class _Option(NamedTuple):
-    flag: str
-    field: str
-
-
-_OPTIONS = {
-    "timing_opt.hold_margin": _Option("--hold-margin", "hold_margin_effective_ns"),
-    "route.bottom_layer": _Option("--min-route-layer", "gpugr_bottom_routing_layer"),
-    "route.top_layer": _Option("--max-route-layer", "gpugr_top_routing_layer"),
-    "place.target_density": _Option("--set", "target_density"),
-}
 
 _CONFIG = re.compile(
     rb"^\[RT [^\]\r\n]{1,150} DataManager\.cpp:\d+ Info printConfig\] ([^\r\n]*)\r?$", re.M
@@ -75,20 +63,39 @@ def _object(raw: bytes) -> dict:
         return {}
 
 
-def _requested_value(schema: ParamSchema, rows: list[dict], configs: dict) -> str | float | None:
+def _requested_value(
+    schema: ParamSchema, rows: list[dict], configs: dict
+) -> str | int | float | bool | None:
     """Require a single parameter record matching its rendered config field."""
     target = schema.config_target
     if not target:
         return None
     config = mapping(configs.get(target.config_key))
     value = config.get(".".join(target.json_path))
+    if schema.type == "bool":
+        if not isinstance(value, bool):
+            return None
+        recorded = [row.get("value") for row in rows if row.get("param") == schema.param]
+        return value if len(recorded) == 1 and recorded[0] is value else None
+    if schema.type == "int":
+        if isinstance(value, bool) or not isinstance(value, int):
+            return None
+        recorded = [row.get("value") for row in rows if row.get("param") == schema.param]
+        return (
+            value
+            if len(recorded) == 1
+            and not isinstance(recorded[0], bool)
+            and isinstance(recorded[0], int)
+            and recorded[0] == value
+            else None
+        )
     if schema.type == "float":
         value = finite_number(value)
         if value is None or value < 0:
             return None
     elif not isinstance(value, str) or not value:
         return None
-    recorded = [row.get("value") for row in rows if row.get("param") == schema.param]
+    recorded = [target.render(row.get("value")) for row in rows if row.get("param") == schema.param]
     return value if recorded == [value] and not isinstance(recorded[0], bool) else None
 
 
@@ -135,7 +142,7 @@ def build_receipt(attempt: str, params: bytes, output: bytes) -> bytes | None:
 
 def _placeopt_values(
     step: str, attempt: str, params: bytes, receipt: dict, effective: dict
-) -> dict[str, str | float]:
+) -> dict[str, str | int | float | bool]:
     """Cross-check native observations against both the request and the effective values."""
     for document in (receipt, effective):
         if (
@@ -164,35 +171,46 @@ def _placeopt_values(
     configs = mapping(document.get("config"))
     applied = mapping(effective.get("effective_params"))
     observations = records(receipt.get("records"))
-    result: dict[str, str | float] = {}
-    for name, option in _OPTIONS.items():
+    result: dict[str, str | int | float | bool] = {}
+    for option in PLACEOPT_OPTIONS:
+        name = option.param
         schema = lookup_schema(name)
         if not schema or not schema.applies_to(step) or not schema.config_target:
             continue
         target = schema.config_target
+        if (target.config_key, target.json_path) != (option.config_key, option.json_path):
+            continue
         matches = [row for row in observations if row.get("param") == name]
         if (
             len(matches) != 1
-            or matches[0].get("cli_flag") != option.flag
-            or option.flag not in placeopt_native.CLI_OPTIONS
+            or matches[0].get("cli_flag") != option.cli_flag
+            or option.cli_flag not in placeopt_native.CLI_OPTIONS
         ):
             continue
         value = _requested_value(schema, rows, configs)
         if value is None:
             continue
-        evidence = [matches[0].get("value"), applied.get(option.field)]
+        evidence = [matches[0].get("value"), applied.get(option.effective_field)]
         if target.config_key == "optimization":
             if native_source(schema) != ("supported", placeopt_native.SOURCE_VERSION):
                 continue
-            evidence.extend(
-                (effective.get("hold_margin_requested_ns"), effective.get(option.field))
-            )
-        if all(item == value and not isinstance(item, bool) for item in evidence):
+            if name == "timing_opt.hold_margin":
+                evidence.extend(
+                    (
+                        effective.get("hold_margin_requested_ns"),
+                        effective.get(option.effective_field),
+                    )
+                )
+        if schema.type == "bool":
+            matched = all(item is value for item in evidence)
+        else:
+            matched = all(item == value and not isinstance(item, bool) for item in evidence)
+        if matched:
             result[step_key(step, name) if is_step_scoped(schema) else name] = value
     return result
 
 
-def _observed(ws: Workspace, step: dict) -> Mapping[str, str | float]:
+def _observed(ws: Workspace, step: dict) -> Mapping[str, str | int | float | bool]:
     name = step["name"]
     tool = step.get("tool")
     attempt = step.get("active_generation_id")
@@ -244,8 +262,8 @@ def _observed(ws: Workspace, step: dict) -> Mapping[str, str | float]:
     return values if _irt_receipt(attempt, params, list(values)) == raw else {}
 
 
-def observed_parameters(ws: Workspace) -> dict[str, str | float]:
-    result: dict[str, str | float] = {}
+def observed_parameters(ws: Workspace) -> dict[str, str | int | float | bool]:
+    result: dict[str, str | int | float | bool] = {}
     for step in ws.steps:
         if (
             step["name"] in (StepEnum.PLACEMENT, StepEnum.CTS, StepEnum.ROUTING)

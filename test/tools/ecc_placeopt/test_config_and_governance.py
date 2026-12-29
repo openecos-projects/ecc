@@ -135,3 +135,21 @@ def test_config_and_consumption_receipts(step):
         "source_version": "2.4",
         "records": records,
     }
+
+
+@pytest.mark.parametrize("key", ["place.openroad_vt_suffixes", "timing_opt.vt_suffixes"])
+def test_unconfigured_sg13g2_omits_vt_suffixes_and_validates_edits(workspace, step, key):
+    # SG13G2 uses the unversioned default templates provided by the fixture.
+    workspace.pdk.name = "sg13g2"
+    assert "openroad_vt_suffixes" not in json.loads(
+        config.write_step_config(workspace, step).read_text()
+    )
+    for invalid in ([], [""], ["_HVT", " "], [None], "_LVT"):
+        workspace.parameters.data = {key: invalid}
+        with pytest.raises(
+            ValueError, match="openroad_vt_suffixes must contain at least one non-empty suffix"
+        ):
+            config.write_step_config(workspace, step)
+    workspace.parameters.data = {key: ["_HVT", "_LVT"]}
+    path = config.write_step_config(workspace, step)
+    assert json.loads(path.read_text())["openroad_vt_suffixes"] == ["_HVT", "_LVT"]

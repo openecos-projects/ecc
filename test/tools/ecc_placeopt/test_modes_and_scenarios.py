@@ -71,6 +71,8 @@ def test_stage_intervals_and_config_files(
             placement,
             "--set",
             "target_density=0.73",
+            "--rt-config",
+            str(workspace.config["routing"]),
         ),
         "cts": (
             "--resume-from",
@@ -90,7 +92,7 @@ def test_stage_intervals_and_config_files(
             "--enable-detailed-route",
             "1",
             "--dr-mode",
-            "fresh",
+            "resident",
             "--rt-config",
             str(workspace.config["routing"]),
         ),
@@ -167,13 +169,15 @@ def test_ics55_min_corner_matches_both_rails_family_and_temperature(workspace, i
     extra = cell.with_name("macro.lib")
     group = {"corner": "MIN", "path": [str(cell)], "min_path": [str(extra)]}
     assert hold_libraries(workspace.pdk, group) == [cell, match, extra]
-    setup_cell = cell.with_name("slow.lib")
+    setup_cell = cell.with_name("cell_ss_v1p08_125c_basic_nldm.lib")
+    setup_io = cell.with_name("pad_ss_v1p08_v2p70_125c_nldm.lib")
+    setup_io.touch()
     setup_cell.touch()
     setup = {"corner": "MAX", "path": [str(setup_cell)]}
     workspace.config["sta"].write_text(json.dumps({"liberty": [setup, group]}))
     inputs = build_scenario_inputs(workspace, step)
     assert inputs.min_libs == (cell, match, extra)
-    assert inputs.setup_libs == (setup_cell, *workspace.pdk.libs)
+    assert inputs.setup_libs == (setup_cell, setup_io)
 
 
 def test_ambiguous_ff_view_requires_explicit_min_path(workspace, io_views):
@@ -203,11 +207,32 @@ def _receipt(path, mode):
 
 
 def test_auto_captables_and_ordered_scenario_flags(workspace, step, plan_for):
+    signoff_dir = workspace.pdk.root / "techfile/signoff"
     folder = workspace.pdk.root / "techfile/preRoute"
+    signoff_dir.mkdir(parents=True)
     folder.mkdir(parents=True)
-    late, early = folder / "ICsprout55_Cworst.captab", folder / "ICsprout55_Cbest.captab"
-    late.write_bytes(b"late table")
-    early.write_bytes(b"early table")
+    late, early = folder / "demo_Cworst.captab", folder / "demo_Cbest.captab"
+    for name, target in (("Cworst", late), ("Cbest", early)):
+        (signoff_dir / f"demo_{name}.captab").write_text("SIGNOFF_2P5D_PATTERN_TABLE\n")
+        target.write_text("# OpenCapTab 1.0\nFORMAT   OPEN_CAPTAB 1.0\nTEMP_C   25.0\n")
+    workspace.config["rcx"].write_text(
+        json.dumps(
+            {
+                "corners": [
+                    {
+                        "name": "Cworst",
+                        "temperature": [-40, 125],
+                        "captab_file": "techfile/signoff/demo_Cworst.captab",
+                    },
+                    {
+                        "name": "Cbest",
+                        "temperature": [-40, 125],
+                        "captab_file": "techfile/signoff/demo_Cbest.captab",
+                    },
+                ]
+            }
+        )
+    )
     workspace.pdk.dont_use = ["A", "B"]
     config = {
         "placeopt": {"auto_captbl": True, "dont_use": ["B", "C", "A"], "hold_margin_ns": 0},
@@ -353,3 +378,16 @@ def test_sta_backend_selection_prefers_opensta_and_validates_capabilities(worksp
             scenarios=ScenarioInputs(),
             capabilities=ista_caps,
         )
+
+
+@pytest.mark.parametrize(("count", "expected"), [("5", "5"), (2, "2"), (None, "8")])
+def test_only_routing_uses_rt_thread_number(workspace, plan_for, monkeypatch, count, expected):
+    monkeypatch.delenv("ECC_THREADS")
+    monkeypatch.setattr("chipcompiler.utility.threads._available_cpus", lambda: 12)
+    workspace.config["routing"].write_text(json.dumps({"RT": {"-thread_number": count}}))
+    assert _options(plan_for("placement"), "--rt-threads") == ["8"]
+    routing = plan_for("routing")
+    assert _options(routing, "--sta-threads") == ["8"]
+    assert _options(routing, "--rt-threads") == [expected]
+    monkeypatch.setenv("ECC_THREADS", "3")
+    assert _options(plan_for("routing"), "--rt-threads") == ["3"]

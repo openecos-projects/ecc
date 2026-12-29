@@ -1,5 +1,6 @@
 """Translate a workspace step into a private native CLI invocation."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -14,9 +15,16 @@ from chipcompiler.utility.json import json_read_strict
 from chipcompiler.utility.path import require_path
 from chipcompiler.utility.threads import thread_budget
 
-from .config import step_config_path, step_optimization_config_path
+from .config import (
+    read_routing_config,
+    step_config_path,
+    step_optimization_config_path,
+    step_routing_config_path,
+    validate_rt_thread_number,
+)
 from .scenarios import ScenarioInputs
 from .utility import PlaceOptCapabilities
+from .values import UINT32_MAX, bool_flag, finite_float, positive_int
 
 
 class PlaceOptRunMode(StrEnum):
@@ -27,12 +35,26 @@ class PlaceOptRunMode(StrEnum):
     MACRO_PLACEMENT = "macro_placement"
 
 
+UNIFIED_MODES = frozenset(
+    {
+        PlaceOptRunMode.PLACE_OPT_UNIFIED,
+        PlaceOptRunMode.CCOPT_UNIFIED,
+        PlaceOptRunMode.ROUTE_OPT_UNIFIED,
+    }
+)
+
 CAPABILITIES = {
     StepEnum.PLACEMENT.value: "placement.global@1",
     StepEnum.MACRO_PLACEMENT.value: "placement.macro@1",
     StepEnum.CTS.value: "clock.tree@1",
     StepEnum.ROUTING.value: "routing.detailed@1",
 }
+
+
+def uses_timing_scenarios(step_name: str, *, no_clock: bool) -> bool:
+    return step_name in (StepEnum.CTS, StepEnum.ROUTING) or (
+        step_name == StepEnum.PLACEMENT and not no_clock
+    )
 
 
 def is_no_clock_workspace(workspace: Workspace) -> bool:
@@ -84,6 +106,91 @@ def _scenario_args(inputs: ScenarioInputs) -> list[str]:
     return args
 
 
+_VALID_PHASE2_ENGINES = frozenset({"physyn", "abc", "skip", "legacy"})
+_VALID_DR_MODES = frozenset({"fresh", "resident", "verified-native-gr"})
+_DR_MODE_ALIASES = {"verified_native_gr": "verified-native-gr"}
+
+
+def _resolve_dr_mode(native: Mapping[str, Any]) -> str:
+    raw = native.get("dr_mode")
+    token = "resident" if raw in (None, "") else str(raw).strip().lower()
+    resolved = _DR_MODE_ALIASES.get(token, token)
+    if resolved not in _VALID_DR_MODES:
+        raise ValueError(
+            f"invalid ecc-placeopt dr_mode {resolved!r}; expected one of {sorted(_VALID_DR_MODES)}"
+        )
+    return resolved
+
+
+def _placement_qor_args(native: Mapping[str, Any], sta: str) -> tuple[list[str], dict[str, Any]]:
+    args: list[str] = []
+    effective: dict[str, Any] = {}
+    if sta == "opensta":
+        raw_engine = native.get("phase2_engine", "physyn")
+        if raw_engine not in (None, ""):
+            engine = str(raw_engine).strip().lower()
+            if engine not in _VALID_PHASE2_ENGINES:
+                raise ValueError(
+                    f"invalid ecc-placeopt phase2_engine {engine!r}; expected one of "
+                    f"{sorted(_VALID_PHASE2_ENGINES)}"
+                )
+            if engine != "legacy":
+                args.extend(("--phase2-engine", engine))
+                effective["phase2_engine"] = engine
+                max_cones = positive_int(
+                    native.get("phase2_max_cones", 10),
+                    field_name="phase2_max_cones",
+                    maximum=UINT32_MAX,
+                )
+                if max_cones is not None:
+                    args.extend(("--phase2-max-cones", str(max_cones)))
+                    effective["phase2_max_cones"] = max_cones
+    two_tier_hfn = bool_flag(
+        native.get("enable_two_tier_hfn", True), field_name="enable_two_tier_hfn"
+    )
+    args.extend(("--enable-two-tier-hfn", "1" if two_tier_hfn else "0"))
+    effective["enable_two_tier_hfn"] = two_tier_hfn
+    windows = positive_int(native.get("cone_opt_windows", 2), field_name="cone_opt_windows")
+    if windows is not None:
+        args.extend(("--cone-opt-windows", str(windows)))
+        effective["cone_opt_windows"] = windows
+    budget = finite_float(
+        native.get("cone_opt_area_budget", 0.03), field_name="cone_opt_area_budget"
+    )
+    if budget is not None:
+        if not (0.0 <= budget <= 0.25):
+            raise ValueError(
+                f"ecc-placeopt cone_opt_area_budget must be in [0, 0.25], got {budget}"
+            )
+        args.extend(("--cone-opt-area-budget", str(budget)))
+        effective["cone_opt_area_budget"] = budget
+    return args, effective
+
+
+def _limit_args(
+    optimization: Mapping[str, Any], native: Mapping[str, Any]
+) -> tuple[list[str], dict[str, Any]]:
+    args: list[str] = []
+    effective: dict[str, Any] = {}
+    raw_fanout = native["max_fanout"] if "max_fanout" in native else optimization.get("max_fanout")
+    max_fanout = positive_int(raw_fanout, field_name="max_fanout")
+    if max_fanout is not None:
+        args.extend(("--max-fanout", str(max_fanout)))
+        effective["max_fanout"] = max_fanout
+    raw_util = (
+        native["max_utilization"]
+        if "max_utilization" in native
+        else optimization.get("max_utilization")
+    )
+    max_util = finite_float(raw_util, field_name="max_utilization")
+    if max_util is not None:
+        if not (0.0 < max_util <= 1.0):
+            raise ValueError(f"ecc-placeopt max_utilization must be in (0, 1], got {max_util}")
+        args.extend(("--max-utilization", str(max_util)))
+        effective["max_utilization"] = max_util
+    return args, effective
+
+
 def _stage_args(
     workspace: Workspace,
     name: str,
@@ -92,13 +199,14 @@ def _stage_args(
     macro_tcl: Path | None,
     *,
     no_clock: bool,
-) -> tuple[PlaceOptRunMode, str, list[str]]:
+    native: Mapping[str, Any],
+) -> tuple[PlaceOptRunMode, str, list[str], dict[str, Any]]:
     if name == StepEnum.PLACEMENT:
         mode = PlaceOptRunMode.PLACEMENT if no_clock else PlaceOptRunMode.PLACE_OPT_UNIFIED
         args = [] if no_clock else ["--stop-after", "legalize"]
         density = placement["target_density"]
         args.extend(("--config", str(config), "--set", f"target_density={density}"))
-        return mode, "placement" if no_clock else "legalize", args
+        return mode, "placement" if no_clock else "legalize", args, {}
     if name == StepEnum.CTS:
         return (
             PlaceOptRunMode.CCOPT_UNIFIED,
@@ -113,8 +221,10 @@ def _stage_args(
                 "--cts-config",
                 str(workspace.config[name]),
             ],
+            {},
         )
     if name == StepEnum.ROUTING:
+        dr_mode = _resolve_dr_mode(native)
         return (
             PlaceOptRunMode.ROUTE_OPT_UNIFIED,
             "detailed_route",
@@ -126,10 +236,9 @@ def _stage_args(
                 "--enable-detailed-route",
                 "1",
                 "--dr-mode",
-                "fresh",
-                "--rt-config",
-                str(workspace.config[name]),
+                dr_mode,
             ],
+            {"dr_mode": dr_mode},
         )
     if name == StepEnum.MACRO_PLACEMENT:
         location = macro_tcl or workspace.config["macro_location"]
@@ -137,8 +246,16 @@ def _stage_args(
         for key in ("macro_halo_x", "macro_halo_y"):
             if placement.get(key) is not None:
                 args.extend(("--set", f"{key}={placement[key]}"))
-        return PlaceOptRunMode.MACRO_PLACEMENT, "macro_placement", args
+        return PlaceOptRunMode.MACRO_PLACEMENT, "macro_placement", args, {}
     raise ValueError(f"Unsupported PlaceOpt step {name}")
+
+
+def _rt_config_path(workspace: Workspace, step: EccStep) -> Path | None:
+    if step.directory is not None:
+        path = step_routing_config_path(workspace, step)
+        if path.is_file():
+            return path
+    return workspace.config.get(StepEnum.ROUTING.value)
 
 
 def build_invocation_plan(
@@ -166,11 +283,14 @@ def build_invocation_plan(
     optimization = (
         json_read_strict(opt) if isinstance(optimization_config, Path) else optimization_config
     )
-    native = optimization.get("placeopt", {})
+    raw_native = optimization.get("placeopt")
+    if raw_native is not None and not isinstance(raw_native, Mapping):
+        raise ValueError("optimization placeopt section must be an object")
+    native: Mapping[str, Any] = raw_native or {}
     no_clock = is_no_clock_workspace(workspace)
     name = step.name
-    mode, terminal, stage_args = _stage_args(
-        workspace, name, placement, config, macro_tcl, no_clock=no_clock
+    mode, terminal, stage_args, stage_effective = _stage_args(
+        workspace, name, placement, config, macro_tcl, no_clock=no_clock, native=native
     )
     native_router = name == StepEnum.ROUTING and no_clock and not capabilities.supports_clock_policy
     gpu = name in (StepEnum.PLACEMENT, StepEnum.MACRO_PLACEMENT) and placement.get("gpu") == 1
@@ -188,6 +308,18 @@ def build_invocation_plan(
         if clock_tree_stage_for_step(workspace, name) is not None:
             clock_tree_out_dir = scratch / "clock_tree"
     threads = thread_budget(default=int(placement.get("num_threads", 8)))
+    rt_threads = threads
+    if mode in (PlaceOptRunMode.PLACE_OPT_UNIFIED, PlaceOptRunMode.ROUTE_OPT_UNIFIED):
+        rt_config = _rt_config_path(workspace, step)
+        if name == StepEnum.ROUTING:
+            rt_config = require_path(rt_config, "PlaceOpt routing config")
+        if rt_config is not None:
+            stage_args.extend(("--rt-config", str(rt_config)))
+            if rt_config.is_file():
+                rt = read_routing_config(rt_config)["RT"]
+                count = validate_rt_thread_number(rt.get("-thread_number"))
+                if name == StepEnum.ROUTING and count is not None:
+                    rt_threads = thread_budget(default=count)
     available_backends = capabilities.sta_backends
     requested_sta = native.get("sta_backend")
     if requested_sta in (None, "", "auto"):
@@ -226,21 +358,30 @@ def build_invocation_plan(
         str(ppa),
         "--sizer-config",
         str(opt),
-        *_scenario_args(scenarios),
         "--sta-backend",
         sta,
         "--sta-threads",
         str(threads),
         "--rt-threads",
-        str(threads),
+        str(rt_threads),
     ]
+    extra_effective: dict[str, Any] = dict(stage_effective)
+    if mode in UNIFIED_MODES:
+        args.extend(_scenario_args(scenarios))
+        if scenarios.late_captbl or scenarios.early_captbl or scenarios.early_res_captbl:
+            strict_captbl = "0" if scenarios.rc_provenance.get("allow_rc_fallback") else "1"
+            args.extend(("--strict-captbl", strict_captbl))
+        limit_flags, limit_effective = _limit_args(optimization, native)
+        args.extend(limit_flags)
+        extra_effective.update(limit_effective)
+    if mode == PlaceOptRunMode.PLACE_OPT_UNIFIED:
+        qor_flags, qor_effective = _placement_qor_args(native, sta)
+        args.extend(qor_flags)
+        extra_effective.update(qor_effective)
     if progress_jsonl is not None:
         args.extend(("--progress-jsonl", str(progress_jsonl)))
     if clock_tree_out_dir is not None:
         args.extend(("--clock-tree-out-dir", str(clock_tree_out_dir)))
-    if scenarios.late_captbl or scenarios.early_captbl or scenarios.early_res_captbl:
-        strict_captbl = "0" if scenarios.rc_provenance.get("allow_rc_fallback") else "1"
-        args.extend(("--strict-captbl", strict_captbl))
     rc_mode = optimization.get("hold_stage", {}).get("rc_mode")
     if rc_mode and name in (StepEnum.CTS, StepEnum.ROUTING):
         args.extend(("--timing-rc-mode", "gr" if rc_mode == "global_routing" else "placement"))
@@ -267,10 +408,11 @@ def build_invocation_plan(
         clock_tree_out_dir=clock_tree_out_dir,
         effective_params={
             **placement,
+            **extra_effective,
             "num_threads": threads,
             "sta_backend": sta,
             "hold_margin_requested_ns": scenarios.hold_margin_ns,
-            "hold_margin_effective_ns": scenarios.hold_margin_ns,
+            "hold_margin_effective_ns": None,
             "rc_provenance": scenarios.rc_provenance,
         },
     )

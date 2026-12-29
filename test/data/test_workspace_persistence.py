@@ -119,14 +119,22 @@ def test_step_config_keys_return_workspace_config_keys():
         "db",
         "placeopt",
         "optimization",
+        "rcx",
         "sta",
         "routing",
     )
-    assert data_api.step_config_keys("cts", "placeopt") == ("db", "cts", "optimization", "sta")
+    assert data_api.step_config_keys("cts", "placeopt") == (
+        "db",
+        "cts",
+        "optimization",
+        "rcx",
+        "sta",
+    )
     assert data_api.step_config_keys("routing", "placeopt") == (
         "db",
         "routing",
         "optimization",
+        "rcx",
         "sta",
     )
     assert data_api.step_config_keys("filler", "ecc") == (
@@ -196,6 +204,7 @@ def test_step_config_paths_return_expected_and_existing_paths(tmp_path):
         config_dir / "db_ecc.json",
         config_dir / "placement.json",
         config_dir / "optimization.json",
+        config_dir / "rcx_ecc.json",
         config_dir / "sta_ecc.json",
         config_dir / "routing_ecc.json",
     )
@@ -204,6 +213,7 @@ def test_step_config_paths_return_expected_and_existing_paths(tmp_path):
             config_dir / "db_ecc.json",
             config_dir / f"{step}_ecc.json",
             config_dir / "optimization.json",
+            config_dir / "rcx_ecc.json",
             config_dir / "sta_ecc.json",
         )
     assert data_api.step_config_paths(workspace_dir, "cts", "placeopt", existing_only=True) == (

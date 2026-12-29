@@ -99,8 +99,6 @@
   },
   "placeopt": {
     "auto_captbl": true,
-    "early_mode": "early_res_captbl",
-    "late_temp_c": 125.0,
-    "early_temp_c": -40.0
+    "early_mode": "early_res_captbl"
   }
 }

@@ -63,6 +63,7 @@ from .modes import (
     PlaceOptInvocationPlan,
     build_invocation_plan,
     is_no_clock_workspace,
+    uses_timing_scenarios,
 )
 from .scenarios import ScenarioInputs, build_scenario_inputs
 from .utility import (
@@ -366,11 +367,8 @@ def execute_workspace_step(
     binary = find_placeopt_binary()
     caps = probe_capabilities(binary)
     directory = require_path(step.directory, "PlaceOpt step")
-    native_route = (
-        step.name == StepEnum.ROUTING
-        and is_no_clock_workspace(workspace)
-        and not caps.supports_clock_policy
-    )
+    no_clock = is_no_clock_workspace(workspace)
+    native_route = step.name == StepEnum.ROUTING and no_clock and not caps.supports_clock_policy
     if binary is None and not native_route:
         raise StepDiagnosticError(
             StructuredStepError(
@@ -384,7 +382,11 @@ def execute_workspace_step(
     if not placement.is_file() or not optimization.is_file():
         write_step_config(workspace, step)
     opt = json_read_strict(optimization)
-    scenarios = ScenarioInputs() if native_route else build_scenario_inputs(workspace, step, opt)
+    scenarios = (
+        build_scenario_inputs(workspace, step, opt)
+        if not native_route and uses_timing_scenarios(step.name, no_clock=no_clock)
+        else ScenarioInputs()
+    )
     plan = build_invocation_plan(
         workspace,
         step,

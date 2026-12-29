@@ -74,6 +74,8 @@ def derive_parameter_configs(
     config_paths: Mapping[str, Path],
     parameters: Mapping[str, object],
     only: Collection[str] | None = None,
+    *,
+    resets: Mapping[str, object] | None = None,
 ) -> None:
     """Write every stored or forked parameter into its config targets.
 
@@ -85,7 +87,11 @@ def derive_parameter_configs(
     for schema in list_schemas():
         if not schema.config_targets:
             continue
-        value = _effective_value(schema, parameters)
+        # An unset direct parameter has no persistent override to replay.
+        if resets is not None and schema.param in resets:
+            value = resets[schema.param]
+        else:
+            value = _effective_value(schema, parameters)
         if value is MISSING:
             continue
         for target in schema.config_targets:

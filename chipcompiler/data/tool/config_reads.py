@@ -55,6 +55,32 @@ ECC_READS: dict[str, tuple[ConfigRead, ...]] = {
     StepEnum.EMIR: (ConfigRead("db"), ConfigRead("emir")),
 }
 
+_PLACEOPT_SHARED_OPT_READS: tuple[ConfigRead, ...] = (
+    ConfigRead("optimization", ("vt_suffixes",)),
+    ConfigRead("optimization", ("setup_stage",)),
+    ConfigRead("optimization", ("hold_stage",)),
+    ConfigRead("optimization", ("max_fanout",)),
+    ConfigRead("optimization", ("max_utilization",)),
+    *(
+        ConfigRead("optimization", ("placeopt", field))
+        for field in (
+            "sta_backend",
+            "auto_captbl",
+            "early_mode",
+            "allow_rc_fallback",
+            "captbl",
+            "early_captbl",
+            "early_res_captbl",
+            "late_temp_c",
+            "early_temp_c",
+            "dont_use",
+            "hold_margin_ns",
+            "max_fanout",
+            "max_utilization",
+        )
+    ),
+)
+
 #: The workspace configs each PlaceOpt unified step reads (``ToolModule``).
 PLACEOPT_READS: dict[str, tuple[ConfigRead, ...]] = {
     StepEnum.MACRO_PLACEMENT: (
@@ -65,7 +91,13 @@ PLACEOPT_READS: dict[str, tuple[ConfigRead, ...]] = {
     StepEnum.PLACEMENT: (
         ConfigRead("db"),
         ConfigRead("placeopt"),
-        ConfigRead("optimization"),
+        *_PLACEOPT_SHARED_OPT_READS,
+        ConfigRead("optimization", ("placeopt", "phase2_engine")),
+        ConfigRead("optimization", ("placeopt", "phase2_max_cones")),
+        ConfigRead("optimization", ("placeopt", "enable_two_tier_hfn")),
+        ConfigRead("optimization", ("placeopt", "cone_opt_windows")),
+        ConfigRead("optimization", ("placeopt", "cone_opt_area_budget")),
+        ConfigRead("rcx", ("corners",)),
         ConfigRead("sta"),
         ConfigRead("routing", ("RT", "-bottom_routing_layer")),
         ConfigRead("routing", ("RT", "-top_routing_layer")),
@@ -73,13 +105,16 @@ PLACEOPT_READS: dict[str, tuple[ConfigRead, ...]] = {
     StepEnum.CTS: (
         ConfigRead("db"),
         ConfigRead("cts"),
-        ConfigRead("optimization"),
+        *_PLACEOPT_SHARED_OPT_READS,
+        ConfigRead("rcx", ("corners",)),
         ConfigRead("sta"),
     ),
     StepEnum.ROUTING: (
         ConfigRead("db"),
         ConfigRead("routing"),
-        ConfigRead("optimization"),
+        *_PLACEOPT_SHARED_OPT_READS,
+        ConfigRead("optimization", ("placeopt", "dr_mode")),
+        ConfigRead("rcx", ("corners",)),
         ConfigRead("sta"),
     ),
 }

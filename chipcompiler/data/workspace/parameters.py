@@ -106,6 +106,8 @@ def _active_io_mode(workspace) -> object:
         return override
     mode_schema = lookup_schema("floorplan.io_placer.mode")
     assert mode_schema is not None
+    if mode_schema.param in workspace.pending_config_resets:
+        return workspace.pending_config_resets[mode_schema.param]
     if workspace.config and workspace.config.get("floorplan"):
         return _config_target_value(workspace, mode_schema, mode_schema.default, strict=False)
     return mode_schema.default
@@ -225,6 +227,10 @@ def update_workspace_param_value(
             record["stored"] = (
                 step_value(workspace.parameters.data, scope, schema.param, _MISSING) is not _MISSING
             )
+        elif schema.has_direct_target and schema.config_target is not None:
+            target = schema.config_target
+            path = (CONFIG_OVERRIDES_KEY, target.config_key, *target.json_path)
+            record["stored"] = _nested_value(workspace.parameters.data, path) is not _MISSING
         records.append(record)
     record["value"] = deepcopy(value)
     _set_override_records(workspace.parameters.data, records)
@@ -269,10 +275,20 @@ def unset_workspace_param(
     validate_frequency_edit(workspace.parameters.data, schema.param, record["baseline"])
     records.remove(record)
     _set_override_records(workspace.parameters.data, records)
-    if scope is not None and not record.get("stored", True):
+    restored = record["baseline"]
+    inherited = not record.get("stored", True)
+    mode_reset = (
+        scope is None
+        and not record.get("stored")
+        and _is_mode_default_reset(workspace, schema, restored)
+    )
+    if scope is not None and inherited:
         unset_step_value(workspace.parameters.data, scope, schema.param)
-        restored = record["baseline"]
-    elif scope is None and _is_mode_default_reset(workspace, schema, record["baseline"]):
+    elif mode_reset or (scope is None and schema.has_direct_target and inherited):
+        if mode_reset:
+            restored = workspace_param_default(workspace, schema)
+        else:
+            workspace.pending_config_resets[schema.param] = restored
         if schema.param == "floorplan.core_margin":
             pdk = str(workspace.parameters.data.get("pdk") or "").lower() or None
             core = workspace.parameters.data.setdefault("core", {})
@@ -284,10 +300,8 @@ def unset_workspace_param(
                     workspace.parameters.data,
                     (CONFIG_OVERRIDES_KEY, target.config_key, *target.json_path),
                 )
-        restored = workspace_param_default(workspace, schema)
     else:
-        _apply_workspace_value(workspace, schema, record["baseline"], scope)
-        restored = record["baseline"]
+        _apply_workspace_value(workspace, schema, restored, scope)
     return restored, workspace_param_step(schema, workspace, scope)
 
 

@@ -11,6 +11,7 @@ from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Any
 
 from chipcompiler.data.config_params.placeopt_governance import classify_parameter
+from chipcompiler.data.config_params.placeopt_options import PLACEOPT_OPTIONS
 from chipcompiler.data.types import StepEnum
 from chipcompiler.data.workspace.layout import EccStep, StepInput
 from chipcompiler.data.workspace.models import Workspace
@@ -31,7 +32,7 @@ from .config import (
     write_parameter_consumption,
 )
 from .metrics import build_step_metrics
-from .modes import PlaceOptInvocationPlan, is_no_clock_workspace
+from .modes import UNIFIED_MODES, PlaceOptInvocationPlan, is_no_clock_workspace
 from .telemetry import PlaceOptTelemetry, parse_telemetry_file, validate_step_completion_gate
 
 if TYPE_CHECKING:
@@ -197,16 +198,24 @@ def _read_telemetry(workspace: Workspace, plan: PlaceOptInvocationPlan) -> Place
         telemetry = parse_telemetry_file(plan.telemetry_path)
     except (OSError, ValueError, JsonReadError) as exc:
         raise _diagnostic("tool.protocol_violation", f"Invalid PlaceOpt telemetry: {exc}") from exc
-    failures = validate_step_completion_gate(
-        plan.step_name, telemetry, no_clock=is_no_clock_workspace(workspace)
-    )
     requested = plan.effective_params["rc_provenance"]
-    if not requested.get("allow_rc_fallback"):
+    allow_fallback = requested.get("allow_rc_fallback") is True
+    failures = validate_step_completion_gate(
+        plan.step_name,
+        telemetry,
+        no_clock=is_no_clock_workspace(workspace),
+        allow_rc_fallback=allow_fallback,
+    )
+    if plan.mode in UNIFIED_MODES and not allow_fallback:
         for corner in ("late", "early"):
             actual = telemetry.rc_provenance.get(corner, {})
             expected = requested.get(corner, {})
+            expected_mode = expected.get("mode") if isinstance(expected, dict) else None
             mode = actual.get("mode") if isinstance(actual, dict) else actual
-            if mode and expected.get("mode") and mode != expected["mode"]:
+            if expected_mode in {"captbl", "early_captbl", "early_res_captbl"}:
+                if mode != expected_mode:
+                    failures.append(f"Unauthorized {corner} RC fallback")
+            elif mode and expected_mode and mode != expected_mode:
                 failures.append(f"Unauthorized {corner} RC fallback")
     if failures:
         raise _diagnostic("tool.protocol_violation", "; ".join(failures))
@@ -236,29 +245,26 @@ def _records(
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     effective = dict(plan.effective_params)
     margin = telemetry.hold_margin_effective_ns
-    if margin is not None:
-        effective["hold_margin_effective_ns"] = margin
+    effective["hold_margin_effective_ns"] = margin
     reasons = list(telemetry.clamping_reasons)
     if margin is not None and margin != effective["hold_margin_requested_ns"] and not reasons:
         reasons.append("Native hold margin differs from requested margin")
-    observations = {
-        "--hold-margin": ("timing_opt.hold_margin", effective["hold_margin_effective_ns"]),
-        "--min-route-layer": ("route.bottom_layer", effective.get("gpugr_bottom_routing_layer")),
-        "--max-route-layer": ("route.top_layer", effective.get("gpugr_top_routing_layer")),
-    }
-    if any(arg.startswith("target_density=") for arg in plan.argv):
-        observations["--set"] = ("place.target_density", effective["target_density"])
     records: list[dict[str, Any]] = []
-    for flag, (param, value) in observations.items():
-        if flag not in plan.argv:
+    for option in PLACEOPT_OPTIONS:
+        param, flag = option.param, option.cli_flag
+        value = effective.get(option.effective_field)
+        if value is None or flag not in plan.argv:
+            continue
+        if flag == "--set" and f"{option.effective_field}={value}" not in plan.argv:
             continue
         gov = classify_parameter(param)
+        default_class = "native" if param.startswith("placeopt.") else "translated"
         records.append(
             {
                 "param": param,
                 "value": value,
                 "cli_flag": flag,
-                "governance_class": gov.governance_class if gov else "translated",
+                "governance_class": gov.governance_class if gov else default_class,
             }
         )
     write_effective_config(

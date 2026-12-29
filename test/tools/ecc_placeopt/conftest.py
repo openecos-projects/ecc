@@ -66,7 +66,7 @@ def workspace(tmp_path, monkeypatch, request):
         lefs=[root / "cells.lef"],
         libs=[root / "cells.lib"],
     )
-    config = {key: tmp_path / f"{key}.json" for key in ("db", "routing", "cts", "sta")}
+    config = {key: tmp_path / f"{key}.json" for key in ("db", "routing", "cts", "sta", "rcx")}
     config["macro_location"] = tmp_path / "macro.tcl"
     templates = Path(ecc_placeopt.__file__).parent / "configs"
     for key, filename in (("placeopt", "placement.json"), ("optimization", "optimization.json")):

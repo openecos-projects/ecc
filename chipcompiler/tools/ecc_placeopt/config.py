@@ -22,10 +22,12 @@ from chipcompiler.utility.threads import thread_budget
 from .scenarios import optimization_baseline
 
 STEP_CONFIG_FILE = "placement.json"
+STEP_ROUTING_CONFIG_FILE = "routing.json"
 OPTIMIZATION_CONFIG_FILE = "optimization.json"
 _PREFIXES = ("place.", "legalization.", "timing_opt.")
 _PLACEMENT = ToolName.PLACEOPT.value
 _OPTIMIZATION = "optimization"
+_INT32_MAX = 2_147_483_647  # Native routing parses -thread_number with std::stoi.
 
 # Internal solver keys that ecc-placeopt's flow_config.cpp owns via its active
 # profile (e.g. INFLATION_S5B1_DEFAULTS). Emitting untouched legacy template
@@ -64,6 +66,10 @@ def step_config_path(workspace: Workspace, step: WorkspaceStep) -> Path:
 
 def step_optimization_config_path(workspace: Workspace, step: WorkspaceStep) -> Path:
     return step_config_path(workspace, step).with_name(OPTIMIZATION_CONFIG_FILE)
+
+
+def step_routing_config_path(workspace: Workspace, step: WorkspaceStep) -> Path:
+    return step_config_path(workspace, step).with_name(STEP_ROUTING_CONFIG_FILE)
 
 
 def effective_config_path(workspace: Workspace, step: WorkspaceStep) -> Path | None:
@@ -113,7 +119,7 @@ def _explicit(data: dict, patches: dict[str, dict]) -> dict[str, Any]:
 
 def _resolve(
     base: dict, optimization: dict, data: dict, step_name: str, pdk_name: str | None
-) -> tuple[dict, dict]:
+) -> tuple[dict, dict, set[str]]:
     patches = _config_patches(data)
     explicit = _explicit(data, patches)
     scoped = step_values(data)
@@ -141,6 +147,15 @@ def _resolve(
         merge_config_patch(configs[key], patch)
     values = explicit | scoped.get(step_name, {})
     for param, value in values.items():
+        if param in ("place.openroad_vt_suffixes", "timing_opt.vt_suffixes"):
+            if (
+                not isinstance(value, Sequence)
+                or isinstance(value, (str, bytes))
+                or not value
+                or any(not isinstance(suffix, str) or not suffix.strip() for suffix in value)
+            ):
+                raise ValueError("openroad_vt_suffixes must contain at least one non-empty suffix")
+            value = [suffix.strip() for suffix in value]
         schema = lookup_schema(param)
         if schema is None:
             continue
@@ -152,7 +167,7 @@ def _resolve(
                 node = node.setdefault(part, {})
             node[target.json_path[-1]] = deepcopy(target.render(value))
     if "place.openroad_vt_suffixes" in values and "timing_opt.vt_suffixes" not in values:
-        optimization["vt_suffixes"] = deepcopy(values["place.openroad_vt_suffixes"])
+        optimization["vt_suffixes"] = placement["openroad_vt_suffixes"]
     explicit_keys = set(values)
     for key in list(placement):
         param = f"place.{key}"
@@ -166,7 +181,9 @@ def _resolve(
             placement.pop(key, None)
     if str(placement.get("timing_surrogate_mode", "")).strip().lower() == "auto":
         placement["timing_surrogate_mode"] = "lut_only"
-    return placement, optimization
+    if not placement.get("openroad_vt_suffixes"):
+        placement.pop("openroad_vt_suffixes", None)
+    return placement, optimization, explicit_keys
 
 
 def resolve_placement_parameters(
@@ -190,9 +207,61 @@ def _write(path: Path, data: Mapping[str, Any]) -> Path:
     return path
 
 
+def validate_rt_thread_number(raw: object) -> int | None:
+    if raw is None:
+        return None
+    count = raw
+    if isinstance(raw, str):
+        digits = raw.strip().removeprefix("+")
+        if digits.isascii() and digits.isdecimal():
+            count = int(digits)
+    if isinstance(count, int) and not isinstance(count, bool) and 1 <= count <= _INT32_MAX:
+        return count
+    raise ValueError(
+        f"Invalid routing RT.-thread_number: {raw!r}; expected a positive integer <= {_INT32_MAX}"
+    )
+
+
+def read_routing_config(path: Path, patch: dict | None = None) -> dict:
+    routing = deepcopy(json_read_strict(path))
+    if not isinstance(routing, dict):
+        raise ValueError(f"Routing config must be an object: {path}")
+    if patch is not None:
+        merge_config_patch(routing, deepcopy(patch))
+    if not isinstance(routing.setdefault("RT", {}), dict):
+        raise ValueError(f"Routing RT must be an object: {path}")
+    return routing
+
+
+def _apply_routing_layers(data: dict, placement: dict, explicit_keys: set[str], rt: dict) -> None:
+    overrides = data.get("config_overrides", {}).get("routing", {}).get("RT", {})
+    for side in ("bottom", "top"):
+        field = f"{side}_layer"
+        route_key = f"route.{field}"
+        rt_key = f"-{side}_routing_layer"
+        place_field = f"gpugr_{side}_routing_layer"
+        place_key = f"place.{place_field}"
+        route_val = data.get(route_key, data.get("route", {}).get(field, overrides.get(rt_key)))
+        if place_key in explicit_keys:
+            place_val = placement[place_field]
+            if place_val and route_val and place_val != route_val:
+                raise ValueError(
+                    f"Conflicting {side} routing layer overrides: "
+                    f"{place_key}={place_val!r} vs {route_key}={route_val!r}"
+                )
+        elif route_val is not None:
+            placement[place_field] = route_val
+        elif layer := rt.get(rt_key):
+            placement[place_field] = layer
+        if layer := placement.get(place_field):
+            rt[rt_key] = layer
+        elif placement.get(place_field) == "":
+            rt.pop(rt_key, None)
+
+
 def write_step_config(workspace: Workspace, step: WorkspaceStep) -> Path:
     data = workspace.parameters.data
-    placement, optimization = _resolve(
+    placement, optimization, explicit_keys = _resolve(
         json_read_strict(workspace.config[_PLACEMENT]),
         optimization_baseline(workspace),
         data,
@@ -200,14 +269,11 @@ def write_step_config(workspace: Workspace, step: WorkspaceStep) -> Path:
         workspace.pdk.name,
     )
     routing_path = workspace.config.get(StepEnum.ROUTING.value)
-    routing = json_read_strict(routing_path) if routing_path and routing_path.is_file() else {}
-    merge_config_patch(routing, data.get("config_overrides", {}).get("routing", {}))
-    for side in ("bottom", "top"):
-        field = f"{side}_layer"
-        layer = routing.get("RT", {}).get(f"-{side}_routing_layer")
-        layer = data.get(f"route.{field}", data.get("route", {}).get(field, layer))
-        if layer:
-            placement[f"gpugr_{side}_routing_layer"] = layer
+    routing = None
+    if routing_path and routing_path.is_file():
+        routing = read_routing_config(routing_path, data.get("config_overrides", {}).get("routing"))
+    rt = routing["RT"] if routing is not None else {}
+    _apply_routing_layers(data, placement, explicit_keys, rt)
     placement.update(
         num_threads=thread_budget(default=int(placement.get("num_threads", 8))),
         def_input=str(step.input.def_ or ""),
@@ -218,6 +284,11 @@ def write_step_config(workspace: Workspace, step: WorkspaceStep) -> Path:
     )
     if optimization.get("vt_suffixes"):
         placement["openroad_vt_suffixes"] = optimization["vt_suffixes"]
+    if routing is not None and step.name in (StepEnum.PLACEMENT, StepEnum.ROUTING):
+        count = validate_rt_thread_number(rt.pop("-thread_number", None))
+        if count is not None:
+            rt["-thread_number"] = str(count)
+        _write(step_routing_config_path(workspace, step), routing)
     _write(step_optimization_config_path(workspace, step), optimization)
     return _write(step_config_path(workspace, step), placement)
 

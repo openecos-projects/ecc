@@ -108,7 +108,7 @@ def test_incomplete_flow_does_not_report_future_work_as_lost(parameter_workspace
         ("place.target_density=0.66", "parameter_step_required"),
         ("sta:place.target_density=0.4", "parameter_not_applicable"),
         ("pre_floorplan:floorplan.core_util=0.6", "parameter_not_applicable"),
-        ("cts:legalization.num_threads=4", "parameter_not_applicable"),
+        ("cts:legalization.num_threads=4", "unsupported_native_parameter"),
         ("pdk.libs=[]", "parameter_requires_refresh"),
         ("synthesis.strategy=guess", "invalid_parameter"),
         ("floorplan.core_util=NaN", "invalid_parameter"),
@@ -206,13 +206,21 @@ def test_shared_config_collision_is_reported_before_resolving_a_profile(
     "edits",
     [
         ["route.bottom_layer=M3", "placement:place.gpugr_bottom_routing_layer=M3"],
-        ["placement:place.num_threads=6", "legalization.num_threads=4"],
+        ["placement:place.num_threads=6", "placeopt.dr_mode=fresh"],
     ],
 )
 def test_same_rendered_value_or_disjoint_step_targets_are_safe(parameter_workspace, edits):
     ws = parameter_workspace(placement_resolver=lambda *_: {})
     result = analyze_parameters(ws, edits)["preview"]
     assert result["valid"] and len(result["changes"]) == 2
+
+
+def test_legalization_is_unsupported_and_not_recommended(parameter_workspace):
+    key = "legalization.cell_padding_sites"
+    result = analyze_parameters(parameter_workspace(), [f"{key}=3"])
+    assert result["preview"]["errors"] == [{"key": key, "code": "unsupported_native_parameter"}]
+    row = next(row for row in result["records"] if row["key"] == key)
+    assert row["support"]["recommendable"] is False
 
 
 def test_hold_preview_honors_placeopt_nonnegative_limit(parameter_workspace):

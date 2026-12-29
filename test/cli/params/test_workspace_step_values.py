@@ -37,7 +37,23 @@ def _error(capsys, plain_records) -> str:
     return plain_records(captured.out + captured.err)[0]["error"]
 
 
-def test_workspace_legalization_invalidates_from_first_optimization_reader(
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("set", "legalization.cell_padding_sites", "3"),
+        ("apply", "--set", "legalization.cell_padding_sites=3"),
+    ],
+)
+def test_workspace_rejects_unsupported_legalization(
+    managed_workspace, capsys, plain_records, command
+):
+    project_dir, workspace = managed_workspace
+    assert _run(project_dir, *command) == 1
+    assert _error(capsys, plain_records) == "unsupported_native_parameter"
+    assert "config_overrides" not in workspace.parameters.data
+
+
+def test_workspace_hold_margin_invalidates_from_first_optimization_reader(
     managed_workspace, capsys, plain_records
 ) -> None:
     project_dir, workspace = managed_workspace
@@ -45,10 +61,9 @@ def test_workspace_legalization_invalidates_from_first_optimization_reader(
     optimization.write_text("{}")
     workspace.config["optimization"] = optimization
 
-    assert _run(project_dir, "set", "legalization.cell_padding_sites", "3") == 0
+    assert _run(project_dir, "set", "timing_opt.hold_margin", "0.08") == 0
 
     record = plain_records(capsys.readouterr().out)[0]
-    # Placement reads optimization.json before the CTS legalization pass.
     assert (record["from_step"], record["invalidated_steps"]) == (
         "placement",
         '["placement", "cts", "routing"]',
@@ -60,7 +75,7 @@ def test_workspace_legalization_invalidates_from_first_optimization_reader(
         "routing": "Unstart",
     }
     assert workspace.parameters.data["config_overrides"] == {
-        "optimization": {"cts_legalization": {"cell_padding_sites": 3}}
+        "optimization": {"hold_stage": {"hold_margin": 0.08}}
     }
 
 

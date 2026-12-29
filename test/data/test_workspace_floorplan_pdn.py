@@ -201,8 +201,9 @@ def test_ics55_v2_adaptive_bondpad_and_ring_margin_while_reversible(floorplan, p
     assert floorplan["die_builder"]["margin"] == _margin_dict([140, 140])
 
 
+@pytest.mark.parametrize("reset_mode", [False, True])
 def test_workspace_unset_mode_params_restores_active_mode_defaults(
-    tmp_path, minimal_ics55_pdk_factory
+    tmp_path, minimal_ics55_pdk_factory, reset_mode
 ):
     rtl = tmp_path / "gcd.v"
     rtl.write_text("module gcd(input clk, output y); assign y = clk; endmodule\n")
@@ -244,7 +245,10 @@ def test_workspace_unset_mode_params_restores_active_mode_defaults(
         == custom_connect
     )
 
-    update_workspace_param_value(workspace, mode_schema, "auto")
+    if reset_mode:
+        assert unset_workspace_param(workspace, mode_schema) == ("auto", "pre_floorplan")
+    else:
+        update_workspace_param_value(workspace, mode_schema, "auto")
     assert unset_workspace_param(workspace, connect_schema) == ({"enable": False}, "pre_floorplan")
     assert unset_workspace_param(workspace, margin_schema) == ([2, 2], "pre_floorplan")
     assert save_parameter(workspace.parameters)

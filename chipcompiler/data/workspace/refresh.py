@@ -146,6 +146,9 @@ def _refresh_floorplan_config(workspace: Workspace, step: WorkspaceStep | None =
     side_endcap["left_cell_name"] = workspace.pdk.end_cap or side_endcap.get("left_cell_name", "")
     side_endcap["right_cell_name"] = workspace.pdk.end_cap or side_endcap.get("right_cell_name", "")
 
+    # PDN defaults depend on the restored mode before the managed JSON is rewritten.
+    if "floorplan.io_placer.mode" in workspace.pending_config_resets:
+        floorplan["io_placer"]["mode"] = workspace.pending_config_resets["floorplan.io_placer.mode"]
     refresh_pdn_defaults(
         floorplan,
         workspace.parameters.data,
@@ -262,7 +265,9 @@ def refresh_workspace_config(workspace: Workspace) -> None:
         )
 
     _refresh_floorplan_config(workspace)
-    derive_parameter_configs(workspace.config, workspace.parameters.data)
+    derive_parameter_configs(
+        workspace.config, workspace.parameters.data, resets=workspace.pending_config_resets
+    )
 
     refresh_placeopt_config(workspace)
 
@@ -289,6 +294,7 @@ def refresh_workspace_config(workspace: Workspace) -> None:
 
     sync_bondpad_libraries(workspace, write_sdc=True)
     record_derived_config(workspace)
+    workspace.pending_config_resets.clear()
 
 
 def update_step_config(workspace: Workspace, step: WorkspaceStep) -> None:

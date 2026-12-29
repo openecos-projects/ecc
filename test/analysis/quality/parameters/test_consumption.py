@@ -11,13 +11,20 @@ from chipcompiler.analysis.quality.parameters.consumption import (
     build_receipt,
     observed_parameters,
 )
-from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.layout import EccStep, StepInput
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.data.workspace.paths import workspace_config_paths
 from chipcompiler.engine.step.worker.hold_evidence import stage_placeopt_evidence
+from chipcompiler.tools.ecc_placeopt.artifacts import _records
 from chipcompiler.tools.ecc_placeopt.config import (
     write_effective_config,
     write_parameter_consumption,
+    write_step_config,
 )
+from chipcompiler.tools.ecc_placeopt.modes import build_invocation_plan
+from chipcompiler.tools.ecc_placeopt.scenarios import ScenarioInputs
+from chipcompiler.tools.ecc_placeopt.telemetry import PlaceOptTelemetry
+from chipcompiler.tools.ecc_placeopt.utility import PlaceOptCapabilities
 
 _KEY = "route.RT.-thread_number"
 _OPTION = "route.RT.-output_inter_result"
@@ -105,8 +112,26 @@ def _publish(ws, folder, attempt, files):
     ("name", "param", "flag", "field", "value"),
     [
         ("placement", "place.target_density", "--set", "target_density", 0.52),
+        ("placement", "placeopt.phase2_engine", "--phase2-engine", "phase2_engine", "abc"),
+        ("placement", "placeopt.phase2_max_cones", "--phase2-max-cones", "phase2_max_cones", 12),
+        (
+            "placement",
+            "placeopt.enable_two_tier_hfn",
+            "--enable-two-tier-hfn",
+            "enable_two_tier_hfn",
+            False,
+        ),
+        ("placement", "placeopt.cone_opt_windows", "--cone-opt-windows", "cone_opt_windows", 3),
+        (
+            "placement",
+            "placeopt.cone_opt_area_budget",
+            "--cone-opt-area-budget",
+            "cone_opt_area_budget",
+            0.05,
+        ),
         ("cts", "timing_opt.hold_margin", "--hold-margin", "hold_margin_effective_ns", 0.09),
         ("routing", "timing_opt.hold_margin", "--hold-margin", "hold_margin_effective_ns", 0.09),
+        ("routing", "placeopt.dr_mode", "--dr-mode", "dr_mode", "fresh"),
         ("routing", "route.bottom_layer", "--min-route-layer", "gpugr_bottom_routing_layer", "M2"),
         ("routing", "route.top_layer", "--max-route-layer", "gpugr_top_routing_layer", "M7"),
     ],
@@ -163,6 +188,59 @@ def test_placeopt_requires_matching_sealed_native_evidence(
     assert row["support"]["consumption"] == expected
     assert row["support"]["improved"] is None
     assert ws.unchanged()
+
+
+@pytest.mark.parametrize("margin", [None, 0.1])
+def test_routing_records_only_native_hold_margin(parameter_workspace, margin):
+    key = "timing_opt.hold_margin"
+    ws = parameter_workspace(explicit={key: 0.1, "placeopt.dr_mode": "fresh"})
+    folder = ws.path / "custom_routing"
+    attempt = json.loads((folder / "req.json").read_bytes())["attempt_id"]
+    step = EccStep(
+        name="routing", tool="placeopt", directory=folder, input=StepInput(def_=folder / "in.def")
+    )
+    workspace = Workspace(directory=ws.path, config=workspace_config_paths(ws.path))
+    workspace.config["optimization"].write_text(json.dumps({"placeopt": {"dr_mode": "fresh"}}))
+    config = write_step_config(workspace, step)
+    plan = build_invocation_plan(
+        workspace,
+        step,
+        binary="ecc-placeopt",
+        placement_config=config,
+        optimization_config=config.with_name("optimization.json"),
+        scenarios=ScenarioInputs(hold_margin_ns=0.1),
+        capabilities=PlaceOptCapabilities(),
+    )
+    assert plan.effective_params["hold_margin_effective_ns"] is None
+    _records(step, plan, PlaceOptTelemetry(hold_margin_effective_ns=margin), attempt, "1.2.3")
+    effective = json.loads((folder / "analysis/effective-config.json").read_bytes())
+    assert effective["hold_margin_requested_ns"] == 0.1
+    assert (
+        effective["hold_margin_effective_ns"]
+        == effective["effective_params"]["hold_margin_effective_ns"]
+        == margin
+    )
+    expected = {"placeopt.dr_mode": "fresh"}
+    if margin is not None:
+        expected[key] = margin
+    receipt = json.loads((folder / RECEIPT).read_bytes())
+    assert {row["param"]: row["value"] for row in receipt["records"]} == expected
+    parent = folder / ".generations" / attempt
+    stage_placeopt_evidence(folder, parent, step.name, attempt)
+    files = []
+    for path in (parent / "analysis").iterdir():
+        raw = path.read_bytes()
+        files.append(
+            {
+                "relative_path": str(path.relative_to(parent)),
+                "size_bytes": len(raw),
+                "sha256": hashlib.sha256(raw).hexdigest(),
+            }
+        )
+    _publish(ws, folder, attempt, files)
+    assert observed_parameters(ws) == expected
+    row = next(row for row in analyze_parameters(ws)["records"] if row["key"] == key)
+    assert row["support"]["consumption"] == ("unknown" if margin is None else "observed")
 
 
 def test_receipt_has_no_plain_values_or_paths_and_only_contains_matched_inputs(parameter_workspace):

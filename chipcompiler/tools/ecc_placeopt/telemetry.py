@@ -92,7 +92,7 @@ def _parse_rc_provenance(raw: object) -> dict[str, Any]:
     if text == "not_initialized":
         return {"raw": text}
     if text in {"tech_lef_fallback", "captbl_load_failed"} or "fallback" in text:
-        return {"raw": text, "fallback": True, "unauthorized_fallback": True}
+        return {"raw": text, "fallback": True}
 
     def _late_mode(token: str) -> str:
         if token == "captbl_3d":
@@ -177,7 +177,7 @@ def parse_telemetry_file(path: Path) -> PlaceOptTelemetry:
     )
 
 
-def _unauthorized_rc_fallback(rc: dict) -> bool:
+def _unauthorized_rc_fallback(rc: dict, *, allow_rc_fallback: bool = False) -> bool:
     if (
         rc.get("unauthorized_fallback")
         or rc.get("fallback_authorized") is False
@@ -185,14 +185,24 @@ def _unauthorized_rc_fallback(rc: dict) -> bool:
     ):
         return True
     if (rc.get("fallback") or rc.get("fallback_used") or rc.get("rc_fallback")) and not (
-        rc.get("fallback_authorized") is True or rc.get("allow_rc_fallback") is True
+        allow_rc_fallback
+        or rc.get("fallback_authorized") is True
+        or rc.get("allow_rc_fallback") is True
     ):
         return True
-    return any(_unauthorized_rc_fallback(v) for v in rc.values() if isinstance(v, dict))
+    return any(
+        _unauthorized_rc_fallback(v, allow_rc_fallback=allow_rc_fallback)
+        for v in rc.values()
+        if isinstance(v, dict)
+    )
 
 
 def validate_step_completion_gate(
-    step_name: str, telemetry: PlaceOptTelemetry, *, no_clock: bool = False
+    step_name: str,
+    telemetry: PlaceOptTelemetry,
+    *,
+    no_clock: bool = False,
+    allow_rc_fallback: bool = False,
 ) -> list[str]:
     failures: list[str] = []
     if telemetry.cancelled:
@@ -203,7 +213,7 @@ def validate_step_completion_gate(
         failures.append(telemetry.failure_reason)
     elif not telemetry.completed and not (telemetry.ok is True and telemetry.stopped_after):
         failures.append("PlaceOpt telemetry completed is not true")
-    if _unauthorized_rc_fallback(telemetry.rc_provenance):
+    if _unauthorized_rc_fallback(telemetry.rc_provenance, allow_rc_fallback=allow_rc_fallback):
         failures.append("Unauthorized RC fallback")
     ends = {telemetry.terminal_stage, telemetry.stopped_after}
     if step_name in (StepEnum.PLACEMENT, StepEnum.CTS):

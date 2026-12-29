@@ -1,8 +1,31 @@
 import pytest
 
 from chipcompiler.cli import main as cli_main
+from chipcompiler.cli.project.project_application import apply_project_with_config
+from chipcompiler.project.registration.errors import ProjectApplicationError
 
 SIZING = "placement:place.sizing_parameterization"
+
+
+def test_unsupported_optimization_edits_leave_project_unchanged(
+    ready_project, capsys, plain_records
+):
+    key = "legalization.cell_padding_sites"
+    config = ready_project / "ecc.toml"
+    before = config.read_bytes()
+    target = ["--project", str(ready_project), "--plain"]
+    capsys.readouterr()
+    for command in (["set", key, "3"], ["apply", "--set", f"{key}=3"]):
+        assert cli_main.run(["param", *command, *target]) == 1
+        assert plain_records(capsys.readouterr().out)[0]["error"] == "unsupported_native_parameter"
+        assert config.read_bytes() == before
+
+    with pytest.raises(ProjectApplicationError) as error:
+        apply_project_with_config(
+            ready_project, sets=(f"{key}=3",), unsets=(), add_rtl=(), remove_rtl=()
+        )
+    assert (error.value.code, error.value.key) == ("unsupported_native_parameter", key)
+    assert config.read_bytes() == before
 
 
 def test_list_and_show_report_the_placement_default_that_can_be_set(

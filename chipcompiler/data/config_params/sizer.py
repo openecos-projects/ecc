@@ -1,6 +1,15 @@
 """Public parameters for PlaceOpt timing-optimization and RC scenario settings."""
 
-from .common import ParamSchema, config_param
+from .common import ConfigTarget, ParamSchema, config_param
+
+_UINT32_MAX = 0xFFFFFFFF
+
+
+def _normalize_dr_mode(value: object) -> object:
+    if isinstance(value, str) and value.strip().lower() == "verified_native_gr":
+        return "verified-native-gr"
+    return value
+
 
 _VT_SUFFIXES = ("vt_suffixes",)
 _SETUP_RC = ("setup_stage", "global_routing_rc")
@@ -10,13 +19,20 @@ _CORNER = (*_WIRE, "corner")
 _RESISTANCE = (*_WIRE, "resistance_ohm_per_um")
 _CAPACITANCE = (*_WIRE, "capacitance_pf_per_um")
 _WIRE_VALUES = (_RESISTANCE, _CAPACITANCE)
-_PLACEOPT_NATIVE = (
+_PLACEOPT_MODEL_INPUTS = (
     ("placeopt", "sta_backend"),
     ("placeopt", "auto_captbl"),
     ("placeopt", "early_mode"),
     ("placeopt", "allow_rc_fallback"),
 )
-_MODEL_INPUTS = (_VT_SUFFIXES, _SETUP_RC, _HOLD_RC, _CORNER, *_WIRE_VALUES, *_PLACEOPT_NATIVE)
+_MODEL_INPUTS = (
+    _VT_SUFFIXES,
+    _SETUP_RC,
+    _HOLD_RC,
+    _CORNER,
+    *_WIRE_VALUES,
+    *_PLACEOPT_MODEL_INPUTS,
+)
 
 
 def is_model_input(schema: ParamSchema) -> bool:
@@ -168,5 +184,68 @@ SCHEMAS = (
         default=False,
         applies="placement,cts,routing",
         description="Allow falling back to techLEF RC when CapTable discovery finds no file.",
+    ),
+    config_param(
+        "placeopt.phase2_engine",
+        "optimization",
+        ("placeopt", "phase2_engine"),
+        "physyn",
+        applies="placement",
+        choices=("physyn", "abc", "skip", "legacy"),
+        description=(
+            "Phase-2 midplace physical resynthesis engine for OpenSTA placement runs "
+            "('legacy' omits the flag to use the native default)."
+        ),
+    ),
+    config_param(
+        "placeopt.phase2_max_cones",
+        "optimization",
+        ("placeopt", "phase2_max_cones"),
+        10,
+        applies="placement",
+        range=(1, _UINT32_MAX),
+        description="Maximum critical timing cones optimized by PlaceOpt Phase-2 resynthesis.",
+    ),
+    config_param(
+        "placeopt.enable_two_tier_hfn",
+        "optimization",
+        ("placeopt", "enable_two_tier_hfn"),
+        default=True,
+        applies="placement",
+        description="Enable two-tier high-fanout net buffering during PlaceOpt placement.",
+    ),
+    config_param(
+        "placeopt.cone_opt_windows",
+        "optimization",
+        ("placeopt", "cone_opt_windows"),
+        2,
+        applies="placement",
+        range=(1, None),
+        description="Maximum ConeOpt optimization windows during PlaceOpt placement.",
+    ),
+    config_param(
+        "placeopt.cone_opt_area_budget",
+        "optimization",
+        ("placeopt", "cone_opt_area_budget"),
+        0.03,
+        applies="placement",
+        range=(0.0, 0.25),
+        description="Maximum fractional area growth budget for PlaceOpt ConeOpt placement passes.",
+    ),
+    ParamSchema(
+        param="placeopt.dr_mode",
+        group="placeopt",
+        name="dr_mode",
+        type="str",
+        default="resident",
+        applies="routing",
+        description="Detailed-routing execution mode passed to PlaceOpt route_opt_unified.",
+        config_target=ConfigTarget(
+            config_key="optimization",
+            json_path=("placeopt", "dr_mode"),
+            to_config=_normalize_dr_mode,
+            to_parameter=_normalize_dr_mode,
+        ),
+        choices=("resident", "fresh", "verified-native-gr", "verified_native_gr"),
     ),
 )
