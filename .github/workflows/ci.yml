@@ -500,11 +500,11 @@ jobs:
           manifest="${placeopt_root}/share/ecc-placeopt/build-manifest.json"
           test -s "$manifest"
           test -s "${placeopt_root}/share/ecc-placeopt/licenses/LICENSE.opensta"
-          python3 - "$manifest" "$PLACEOPT_PROFILE" "$PLACEOPT_ECC_TOOLS_COMMIT" <<'PY'
+          python3 - "$manifest" "$PLACEOPT_PROFILE" "$PLACEOPT_ECC_TOOLS_COMMIT" "$PLACEOPT_GIT_COMMIT" <<'PY'
           import json, sys
 
           manifest = json.loads(open(sys.argv[1], encoding="utf-8").read())
-          expected_profile, expected_tools = sys.argv[2], sys.argv[3]
+          expected_profile, expected_tools, expected_commit = sys.argv[2], sys.argv[3], sys.argv[4]
           assert manifest.get("opensta_linked") is True, f"expected opensta_linked=true: {manifest}"
           assert manifest.get("profile") == expected_profile, (
               f"expected profile={expected_profile!r}, got {manifest.get('profile')!r}"
@@ -514,6 +514,9 @@ jobs:
           )
           assert manifest.get("ecc_tools_commit") == expected_tools, (
               f"expected ecc_tools_commit={expected_tools!r}, got {manifest.get('ecc_tools_commit')!r}"
+          )
+          assert manifest.get("git_commit") == expected_commit, (
+              f"expected git_commit={expected_commit!r}, got {manifest.get('git_commit')!r}"
           )
           PY
           "${placeopt_root}/bin/ecc-placeopt" --version
