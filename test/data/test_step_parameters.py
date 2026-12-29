@@ -112,7 +112,7 @@ def test_unscoped_optimization_controls_share_one_config_patch() -> None:
         [
             "legalization.num_threads=5",
             "timing_opt.hold_margin=0.135",
-            "placeopt.sta_backend=ista_direct",
+            "placeopt.sta_backend=opensta",
         ]
     )
     assert not errors
@@ -122,7 +122,7 @@ def test_unscoped_optimization_controls_share_one_config_patch() -> None:
         "optimization": {
             "cts_legalization": {"num_threads": 5},
             "hold_stage": {"hold_margin": 0.135},
-            "placeopt": {"sta_backend": "ista_direct"},
+            "placeopt": {"sta_backend": "opensta"},
         }
     }
 

@@ -136,10 +136,13 @@ SCHEMAS = (
         "placeopt.sta_backend",
         "optimization",
         ("placeopt", "sta_backend"),
-        "ista_inc",
+        "auto",
         applies="placement,cts,routing",
-        choices=("ista_inc", "ista_direct"),
-        description="Incremental STA backend selected for ecc-placeopt runs.",
+        choices=("auto", "opensta", "ista_inc"),
+        description=(
+            "Incremental STA backend selected for ecc-placeopt runs "
+            "('auto' selects 'opensta' when linked, otherwise 'ista_inc')."
+        ),
     ),
     config_param(
         "placeopt.auto_captbl",

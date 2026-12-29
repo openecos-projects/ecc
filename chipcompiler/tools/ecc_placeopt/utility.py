@@ -127,7 +127,7 @@ def probe_capabilities(binary: Path | str | None = None) -> PlaceOptCapabilities
     api_version = int(data.get("ecc_tools_placeopt_api_version") or 0)
     return PlaceOptCapabilities(
         version=data.get("version") or (match[1] if match else "unknown"),
-        sta_backends=backends or (("ista_inc", "opensta") if linked else ("ista_inc",)),
+        sta_backends=backends or (("opensta", "ista_inc") if linked else ("ista_inc",)),
         opensta_linked=linked,
         cuda_enabled=data.get("cuda_enabled", "CUDA=on" in line),
         supports_clock_policy=data.get("supports_clock_policy", api_version >= 2),

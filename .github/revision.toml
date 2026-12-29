@@ -7,14 +7,16 @@ version = "2026-10-14"
 sha256 = "a6ccc6b96b2d985336a1061c78b2fd2bdd73e0f68690da17db88e00457881a11"
 
 [placeopt]
+# Provisional run_id/sha256 placeholders: backfill immediately after the first
+# remote release.yml run publishes the cpu-opensta archive on GitHub.
 repo = "openecos-projects/ecc-placeopt"
-workflow = "release-cpu.yml"
+workflow = "release.yml"
 run_id = 1
-git_commit = "68d2f395d7f3b485c465aebff501d957261bee86"
-ecc_tools_commit = "f4f206207ead79bdf287cb37fc47ef72aad2b08d"
-profile = "cpu-ista"
+git_commit = "2a69b139469633e4c087f1f6c158e8db1f310b1b"
+ecc_tools_commit = "dec1ec5b2bc87558cb9205f14c8d89d98ce314ba"
+profile = "cpu-opensta"
 artifact = "ecc-placeopt-linux-x86_64-cpu"
-archive = "ecc-placeopt-linux-x86_64-cpu.tar.gz"
+archive = "ecc-placeopt-v0.1.0-linux-x86_64-cpu.tar.gz"
 root_marker = "bin/ecc-placeopt"
 sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 

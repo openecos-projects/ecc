@@ -14,7 +14,7 @@
     }
   },
   "placeopt": {
-    "sta_backend": "ista_inc",
+    "sta_backend": "auto",
     "auto_captbl": false,
     "early_mode": "early_res_captbl",
     "allow_rc_fallback": false

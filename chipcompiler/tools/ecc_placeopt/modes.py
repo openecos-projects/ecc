@@ -188,7 +188,21 @@ def build_invocation_plan(
         if clock_tree_stage_for_step(workspace, name) is not None:
             clock_tree_out_dir = scratch / "clock_tree"
     threads = thread_budget(default=int(placement.get("num_threads", 8)))
-    sta = native.get("sta_backend") or capabilities.sta_backends[0]
+    available_backends = capabilities.sta_backends
+    requested_sta = native.get("sta_backend")
+    if requested_sta in (None, "", "auto"):
+        sta = (
+            "opensta"
+            if capabilities.opensta_linked and "opensta" in available_backends
+            else available_backends[0]
+        )
+    else:
+        sta = str(requested_sta)
+        if available_backends and sta not in available_backends:
+            raise ValueError(
+                f"PlaceOpt STA backend '{sta}' is not supported by the active "
+                f"ecc-placeopt runtime (available: {', '.join(available_backends)})"
+            )
     args = [
         str(binary),
         "--mode",

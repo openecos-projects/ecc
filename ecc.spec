@@ -134,6 +134,8 @@ EXCLUDES = [
     "mypy",
     "pip",
     "pkg_resources",
+    "torch",
+    "dreamplace",
 ]
 
 

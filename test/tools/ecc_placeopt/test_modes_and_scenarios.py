@@ -294,3 +294,62 @@ def test_relative_captable_requires_pdk_root(workspace, step):
 def test_unknown_early_table_mode_is_rejected(workspace, step):
     with pytest.raises(ValueError, match="early_mode"):
         build_scenario_inputs(workspace, step, {"early_mode": "unrecognized"})
+
+
+def test_sta_backend_selection_prefers_opensta_and_validates_capabilities(workspace, make_step):
+    step = make_step("cts")
+    opensta_caps = PlaceOptCapabilities(
+        version="0.1.0",
+        sta_backends=("opensta", "ista_inc"),
+        opensta_linked=True,
+    )
+    ista_caps = PlaceOptCapabilities(
+        version="0.1.0",
+        sta_backends=("ista_inc",),
+        opensta_linked=False,
+    )
+
+    auto_opensta = build_invocation_plan(
+        workspace,
+        step,
+        binary="ecc-placeopt",
+        placement_config={"target_density": 0.6},
+        optimization_config={"placeopt": {"sta_backend": "auto"}},
+        scenarios=ScenarioInputs(),
+        capabilities=opensta_caps,
+    )
+    assert _options(auto_opensta, "--sta-backend") == ["opensta"]
+    assert auto_opensta.effective_params["sta_backend"] == "opensta"
+
+    explicit_ista = build_invocation_plan(
+        workspace,
+        step,
+        binary="ecc-placeopt",
+        placement_config={"target_density": 0.6},
+        optimization_config={"placeopt": {"sta_backend": "ista_inc"}},
+        scenarios=ScenarioInputs(),
+        capabilities=opensta_caps,
+    )
+    assert _options(explicit_ista, "--sta-backend") == ["ista_inc"]
+
+    auto_ista = build_invocation_plan(
+        workspace,
+        step,
+        binary="ecc-placeopt",
+        placement_config={"target_density": 0.6},
+        optimization_config={"placeopt": {"sta_backend": "auto"}},
+        scenarios=ScenarioInputs(),
+        capabilities=ista_caps,
+    )
+    assert _options(auto_ista, "--sta-backend") == ["ista_inc"]
+
+    with pytest.raises(ValueError, match="not supported"):
+        build_invocation_plan(
+            workspace,
+            step,
+            binary="ecc-placeopt",
+            placement_config={"target_density": 0.6},
+            optimization_config={"placeopt": {"sta_backend": "opensta"}},
+            scenarios=ScenarioInputs(),
+            capabilities=ista_caps,
+        )

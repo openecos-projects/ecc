@@ -9,13 +9,7 @@ EXCLUDED_PAYLOAD_PREFIXES = (
 #: Agent instruction files sit beside the code they describe and never ship.
 EXCLUDED_PAYLOAD_NAMES = ("AGENTS.md",)
 
-EXCLUDED_HIDDENIMPORT_PREFIXES = (
-    "torch.distributed._shard.checkpoint",
-    "torch.distributed._sharded_tensor",
-    "torch.distributed._sharding_spec",
-    "torch.testing._internal",
-    "torch.test",
-)
+EXCLUDED_HIDDENIMPORT_PREFIXES: tuple[str, ...] = ()
 
 REQUIRED_RUNTIME_BINARY_PREFIXES = ("ecc_tools_bin/ecc_py",)
 

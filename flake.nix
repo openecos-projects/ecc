@@ -2,9 +2,10 @@
   inputs = {
     self.submodules = true;
     nixpkgs.url = "github:NixOS/nixpkgs/f4b140d5b253f5e2a1ff4e5506edbf8267724bde";
+    # ecc-placeopt requires LibTorch >= 2.11 (C++11 ABI), which lives in its
+    # own pinned nixpkgs (torch 2.12) rather than ECC's root pin (torch 2.8).
     ecc-placeopt = {
       url = "./chipcompiler/thirdparty/ecc-placeopt";
-      inputs.nixpkgs.follows = "nixpkgs";
     };
     ecc-tools = {
       url = "./chipcompiler/thirdparty/ecc-tools";
@@ -143,7 +144,18 @@
     };
   in flake-parts.lib.mkFlake { inherit inputs; } {
     systems = [ "x86_64-linux" ];
-    perSystem = { self', pkgs, system, config, ... }: {
+    perSystem = { self', pkgs, system, config, ... }: let
+      revisionManifest = builtins.fromTOML (builtins.readFile ./.github/revision.toml);
+      # Build ecc-placeopt with OpenSTA enabled (cpu-opensta) against the
+      # pinned ecc-tools source tree, while keeping ecc-tools' Python wheel
+      # (ecc_py) strictly OpenSTA-free (IECO_ENABLE_OPENSTA=OFF).
+      eccPlaceopt = ecc-placeopt.packages.${system}.default.override {
+        eccToolsSourceDir = ecc-tools.outPath;
+        enableOpenSta = true;
+        placeoptCommit = revisionManifest.placeopt.git_commit;
+        eccToolsCommit = revisionManifest.placeopt.ecc_tools_commit;
+      };
+    in {
       imports = [ ./nix/signoff.nix ];
 
       # buildbot-nix builds only the flake `checks` output; re-export all
@@ -157,11 +169,12 @@
       };
 
       packages.list-versions = pkgs.callPackage ./nix/revisions.nix {};
+      packages.ecc-placeopt = eccPlaceopt;
       packages.keplerFormal = pkgs.callPackage keplerFormal {
         inherit nix-eda system;
       };
       packages.default = pkgs.callPackage chipcompiler {
-        ecc-placeopt = ecc-placeopt.packages.${system}.default;
+        ecc-placeopt = eccPlaceopt;
         ecc-tools = ecc-tools.packages.${system}.default;
         keplerFormal = self'.packages.keplerFormal;
         rosettakit = pkgs.callPackage rosettakit {};
@@ -193,7 +206,7 @@
           glib
         ])}";
         CHIPCOMPILER_OSS_CAD_DIR = "${infra.packages.${system}.yosysWithSlang}";
-        CHIPCOMPILER_ECC_PLACEOPT_ROOT = "${ecc-placeopt.packages.${system}.default}";
+        CHIPCOMPILER_ECC_PLACEOPT_ROOT = "${eccPlaceopt}";
         CHIPCOMPILER_KEPLER_FORMAL_ROOT = "${self'.packages.keplerFormal}";
         # inputsFrom will add python3.13 to the environment. Using rawBuildInputs and rawNativeBuildInputs to avoid that.
         buildInputs = ecc-tools.packages.${system}.default.rawBuildInputs;
