@@ -30,6 +30,14 @@ REQUIRED: dict[str, tuple[str, ...]] = {
         "root_marker",
         "sha256",
     ),
+    "placeopt": (
+        "repo",
+        "release",
+        "git_commit",
+        "archive",
+        "root_marker",
+        "sha256",
+    ),
     "kepler-formal": (
         "repo",
         "release",
@@ -53,12 +61,14 @@ REQUIRED: dict[str, tuple[str, ...]] = {
 SHA_SECTIONS: tuple[str, ...] = (
     "oss_cad_suite",
     "sizer",
+    "placeopt",
     "kepler-formal",
     "e2e-designs",
 )
 
 COMMIT_SECTIONS: tuple[str, ...] = (
     "sizer",
+    "placeopt",
     "kepler-formal",
     "pdk",
     "e2e-designs",

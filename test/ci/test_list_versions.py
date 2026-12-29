@@ -155,7 +155,9 @@ def test_unknown_section_is_rejected(tmp_path: Path) -> None:
         LIST_VERSIONS.load_manifest(path)
 
 
-@pytest.mark.parametrize("section", ["oss_cad_suite", "sizer", "kepler-formal", "e2e-designs"])
+@pytest.mark.parametrize(
+    "section", ["oss_cad_suite", "sizer", "placeopt", "kepler-formal", "e2e-designs"]
+)
 @pytest.mark.parametrize("bad_sha", ["abc123", "A" * 64, "g" * 64, "0" * 63, "0" * 65])
 def test_invalid_sha256_is_rejected(tmp_path: Path, section: str, bad_sha: str) -> None:
     data = _valid_manifest()
@@ -165,7 +167,7 @@ def test_invalid_sha256_is_rejected(tmp_path: Path, section: str, bad_sha: str) 
         LIST_VERSIONS.load_manifest(path)
 
 
-@pytest.mark.parametrize("section", ["sizer", "kepler-formal", "pdk", "e2e-designs"])
+@pytest.mark.parametrize("section", ["sizer", "placeopt", "kepler-formal", "pdk", "e2e-designs"])
 @pytest.mark.parametrize("bad_commit", ["abc123", "F" * 40, "z" * 40, "0" * 39, "0" * 41])
 def test_invalid_git_commit_is_rejected(tmp_path: Path, section: str, bad_commit: str) -> None:
     data = _valid_manifest()
