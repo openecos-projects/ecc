@@ -141,18 +141,25 @@ jobs:
           github-token: ${{ github.token }}
 
   test:
-    name: Test
+    name: Test (${{ matrix.shard }})
     environment: *ci-environment
     needs: [check-version, list-versions, prepare-test-tools, pdk, sizer]
     if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [unit-1, unit-2, integration]
     runs-on: ubuntu-latest
     container: quay.io/pypa/manylinux_2_34_x86_64
+    env:
+      TEST_SHARD: ${{ matrix.shard }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           submodules: recursive
-          fetch-depth: 0  # Include the architecture guard’s branch size baseline.
+          # Include full git history on the guard shard for the architecture size baseline.
+          fetch-depth: ${{ matrix.shard == 'integration' && 0 || 1 }}
 
       - name: Setup Python dependencies
         uses: ./.github/actions/setup-python-deps
@@ -160,6 +167,7 @@ jobs:
           build-all: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs['build-all'] == 'true' && 'true' || 'false' }}
 
       - name: Install pytest-xdist
+        if: matrix.shard != 'integration'
         run: uv pip install --python .venv/bin/python 'pytest-xdist>=3.6,<4'
 
       - name: Setup PDK
@@ -230,12 +238,13 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Formal architecture and cold imports
+        if: matrix.shard == 'integration'
         shell: bash
         run: bash .github/scripts/run-ci-pytest.sh guard
 
       - name: Pytest
         shell: bash
-        run: bash .github/scripts/run-ci-pytest.sh run 3
+        run: bash .github/scripts/run-ci-pytest.sh "$TEST_SHARD"
 
       - name: Prune test fixture symlinks before log upload
         if: failure()
@@ -248,7 +257,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: integration-flow-logs
+          name: integration-flow-logs-${{ matrix.shard }}
           if-no-files-found: ignore
           path: |
             pytest-tmp/**/home/flow.json

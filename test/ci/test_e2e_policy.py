@@ -172,3 +172,34 @@ def test_discover_rejects_unsafe_names_and_ignores_symlinks(tmp_path: Path) -> N
     (bad_dir / "ecc.toml").write_text('[design]\nname = "bad"\n', encoding="utf-8")
     with pytest.raises(SELECT_E2E.E2EPolicyError, match="invalid design name"):
         SELECT_E2E.discover_designs(designs_dir)
+
+
+def test_ci_pytest_shards_partition_all_test_files() -> None:
+    script = REPO_ROOT / ".github" / "scripts" / "run-ci-pytest.sh"
+    unit1 = subprocess.run(
+        ["bash", str(script), "list-shard", "unit-1"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    unit2 = subprocess.run(
+        ["bash", str(script), "list-shard", "unit-2"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    assert unit1 and unit2
+    assert set(unit1).isdisjoint(unit2)
+    expected = {
+        path.relative_to(REPO_ROOT).as_posix()
+        for path in (REPO_ROOT / "test").rglob("*.py")
+        if ".venv" not in path.parts
+        and (path.name.startswith("test_") or path.name.endswith("_test.py"))
+    }
+    dedicated = {
+        "test/formal/test_architecture_guard.py",
+        "test/integration/test_rtl2gds_flow.py",
+    }
+    assert set(unit1) | set(unit2) | dedicated == expected
