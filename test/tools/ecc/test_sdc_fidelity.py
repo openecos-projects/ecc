@@ -17,6 +17,7 @@ from chipcompiler.data.timing.compare import (
     retained_object_count,
 )
 from chipcompiler.data.timing.oracle import (
+    CHANGED,
     LOAD_READY,
     LOAD_REJECTED,
     LOST,
@@ -415,3 +416,60 @@ def test_load_state_is_derived_from_the_aborted_flag():
     )
     assert load_trace(_trace([_record(1, "c", "APPLIED")])).aborted is False
     assert retained_object_count(load_model(json.dumps(MODEL))) == 2
+
+
+def test_a_conflicting_retained_row_is_not_hidden_by_a_correct_one():
+    """A repeatable container is one fact, not a vote (plan item 5).
+
+    A design-wide derate expands into many retained rows. When one of them
+    carries a different factor the constraint is corrupted, and the presence of
+    healthy rows must not make that pass - which is what "some row matched" would
+    do.
+    """
+    oracle = Oracle(
+        fixture="probe",
+        load_status=LOAD_READY,
+        expectations=(
+            Expectation(
+                id="derate",
+                line=1,
+                command="set_timing_derate",
+                verdict=PRESERVED,
+                facts=(
+                    Fact(
+                        (
+                            "derates",
+                            matching(analysis="max", delay_kind="cell", object="design"),
+                            "factor",
+                        ),
+                        0.95,
+                    ),
+                ),
+            ),
+        ),
+    )
+    document = _model(
+        **{
+            "derates": [
+                {"analysis": "max", "delay_kind": "cell", "object": "design", "factor": 0.95},
+                {"analysis": "max", "delay_kind": "cell", "object": "design", "factor": 1.05},
+            ]
+        }
+    )
+    finding = compare_documents(
+        _trace([_record(1, "set_timing_derate", "APPLIED")]), json.dumps(document), oracle
+    ).findings[0]
+
+    assert finding.verdict == CHANGED, finding.detail
+    assert "0.95" in finding.detail and "1.05" in finding.detail
+
+    # The same selection with every row agreeing is the preserved case.
+    document["derates"][1]["factor"] = 0.95
+    assert (
+        compare_documents(
+            _trace([_record(1, "set_timing_derate", "APPLIED")]), json.dumps(document), oracle
+        )
+        .findings[0]
+        .verdict
+        == PRESERVED
+    )

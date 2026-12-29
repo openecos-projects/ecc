@@ -2790,3 +2790,59 @@ class TestDrcAndLvsThreadCount:
             module.init_drc(Path("/ws/data/drc"), thread_number=bad)
         with pytest.raises(ValueError, match="positive integer"):
             module.init_lvs(Path("/ws/data/lvs"), thread_number=bad)
+
+
+class RejectingEcc(FakeEcc):
+    """Stands in for iSTA refusing a load, as its all-or-nothing loader does.
+
+    One refused command rejects the whole file and `init_sta` reports failure
+    (plan §2.5). The fake reads the fixture SDC so the test is about a rejected
+    *SDC* rather than about a return value chosen by the test.
+    """
+
+    def sdc_init(self, sdc_path):
+        self.calls.append(("sdc_init", sdc_path))
+        self.sdc_text = Path(sdc_path).read_text(encoding="utf-8")
+        return True
+
+    def init_sta(self, **kwargs):
+        self.calls.append(("init_sta", kwargs))
+        return "unknown_sdc_command" not in self.sdc_text
+
+
+@pytest.mark.parametrize("method", ["run_timing", "write_timing_model"])
+def test_rejected_sdc_makes_initialization_raise(tmp_path, method):
+    """A load iSTA refuses must not look like a successful initialization.
+
+    Both callers used to ignore `init_sta`'s result and carry on to `run_sta` or
+    `extract_lib` on a session that never became ready, reporting a run that
+    never happened.
+    """
+    sdc = tmp_path / "design.sdc"
+    sdc.write_text("set_load 0.4 [get_ports out]\nunknown_sdc_command\n", encoding="utf-8")
+
+    module = ECCToolsModule.__new__(ECCToolsModule)
+    module.ecc = RejectingEcc()
+
+    arguments = {
+        "sdc_path": sdc,
+        "lib_paths": ["/pdk/lib.lib"],
+        "config": Path("/ws/config/sta_ecc.json"),
+    }
+    if method == "run_timing":
+        arguments["work_dir"] = tmp_path / "work"
+        arguments["report_dir"] = tmp_path / "report"
+        arguments["feature_dir"] = tmp_path / "feature"
+    else:
+        arguments["output_lib_path"] = tmp_path / "out" / "gcd.lib"
+
+    with pytest.raises(RuntimeError, match="initialization failed"):
+        getattr(module, method)(**arguments)
+
+    # The refusal is reported before anything runs against the session.
+    assert [call[0] for call in module.ecc.calls] == [
+        "lib_init",
+        "sdc_init",
+        "spef_init",
+        "init_sta",
+    ]

@@ -180,12 +180,17 @@ def _judge(
         label = _path_text(fact.path)
         if not candidates:
             absent.append(label)
-        elif fact.value in candidates:
-            continue
-        elif any(value in fact.equivalent for value in candidates):
+        elif any(value != fact.value and value not in fact.equivalent for value in candidates):
+            # A selection is one fact, not a vote. When a Match step fans out over
+            # a repeatable container - derates, IO delays, exceptions - every row
+            # it selects is part of that fact, so one row carrying a different
+            # value is a conflict however many rows agree. Passing on "some row
+            # matched" would let a corrupted constraint hide behind a healthy one.
+            altered.append(f"{label} is {_show(candidates)}, not {fact.value!r}")
+        elif all(value != fact.value for value in candidates):
             reformed.append(label)
         else:
-            altered.append(f"{label} is {_show(candidates)}, not {fact.value!r}")
+            continue
 
     # Precedence is part of the contract. A drop is the headline: a constraint
     # that is both altered and partly gone is LOST, with the altered values still
