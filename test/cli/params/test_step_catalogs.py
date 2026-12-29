@@ -96,6 +96,7 @@ def test_all_step_views_agree_on_the_parameters_of_each_step(
             for item in build_step_parameter_record(workspace, step, tool)["parameters"]
         }
 
+        assert ("sta.output_sdf" in catalog) == (step == "sta")
         assert views == dict.fromkeys(views, catalog), step
         # Run evidence also records the workspace-wide inputs of every step.
         assert evidence == (catalog - workspace_wide) | workspace_wide, step

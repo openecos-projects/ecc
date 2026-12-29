@@ -252,6 +252,8 @@ def test_harden_uses_typical_signoff_item_for_lib_spef_and_sdc(
     workspace = timing_workspace
     config_path = workspace.config[StepEnum.STA.value]
     config = json.loads(config_path.read_text())
+    # Exercise the injected native module, not a freshly spawned worker.
+    config_path.write_text(json.dumps({**config, "max_parallel_corners": 1}))
     workspace.pdk.mapping_file = workspace.directory / "layer.map"
     step = signoff_step(workspace, StepEnum.HARDEN)
     assert step.directory is not None
