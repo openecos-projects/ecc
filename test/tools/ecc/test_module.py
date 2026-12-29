@@ -51,7 +51,7 @@ class FakeEcc:
         self.calls.append(("lef_init", kwargs))
         return True
 
-    def init_sta(self, **kwargs):
+    def init_sta(self, **kwargs) -> bool:
         self.calls.append(("init_sta", kwargs))
         return True
 
