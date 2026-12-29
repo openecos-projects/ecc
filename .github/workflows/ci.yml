@@ -8,9 +8,10 @@ on:
         required: false
         type: boolean
         default: false
-  # Push runs on main only produce the runtime artifacts downstream repos
+  # Push runs on main produce the verified runtime artifacts downstream repos
   # match by head_sha (ecos-studio downloads ecc-cli/pdk/sizer from the run
-  # covering its pinned submodule commit); E2E stays on the queue and nightly.
+  # covering its pinned submodule commit) plus fast version/lint checks; heavy
+  # unit/integration tests and E2E run on PRs, merge queue, and nightly.
   push:
     branches:
       - main
@@ -41,8 +42,8 @@ on:
   # ref; required checks only run there via this trigger. paths filters are
   # not supported for merge_group, so queue entries run the full pipeline.
   merge_group:
-  # Nightly on main: same pipeline and same e2e design matrix as push/PR; it
-  # exists to catch dependency drift, not to run extra designs.
+  # Nightly on main: full non-excluded e2e design matrix and flake checks to
+  # catch dependency drift and regressions across every design.
   schedule:
     - cron: "17 18 * * *"
 
@@ -107,40 +108,21 @@ jobs:
       e2e_designs_repo: ${{ steps.resolve.outputs.e2e_designs_repo }}
       e2e_designs_git_commit: ${{ steps.resolve.outputs.e2e_designs_git_commit }}
       e2e_designs_sha256: ${{ steps.resolve.outputs.e2e_designs_sha256 }}
-      e2e_excluded_designs: ${{ steps.policy.outputs.excluded }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-        with:
-          submodules: recursive
-
-      - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@v23
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          summarize: false
 
       - name: List revision.toml
         id: resolve
         run: |
           set -euo pipefail
-          nix run .#list-versions -- --format github | tee -a "$GITHUB_OUTPUT"
-
-      - name: Read e2e design selection policy
-        id: policy
-        run: |
-          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
-          import json, tomllib
-
-          with open(".github/e2e.toml", "rb") as f:
-              policy = tomllib.load(f)
-          print("excluded=" + json.dumps(policy["excluded"]))
-          EOF
+          python3 .github/scripts/list-versions.py --format github | tee -a "$GITHUB_OUTPUT"
 
   prepare-test-tools:
     name: Prepare test tools
     environment: *ci-environment
     needs: list-versions
+    if: github.event_name != 'push' || github.ref != 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -165,22 +147,34 @@ jobs:
           github-token: ${{ github.token }}
 
   test:
-    name: Test
+    name: Test (${{ matrix.shard }})
     environment: *ci-environment
     needs: [check-version, list-versions, prepare-test-tools, pdk, sizer, placeopt]
+    if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [unit-1, unit-2, integration]
     runs-on: ubuntu-latest
     container: quay.io/pypa/manylinux_2_34_x86_64
+    env:
+      TEST_SHARD: ${{ matrix.shard }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           submodules: recursive
-          fetch-depth: 0  # Include the architecture guard’s branch size baseline.
+          # Include full git history for the architecture size baseline check.
+          fetch-depth: 0
 
       - name: Setup Python dependencies
         uses: ./.github/actions/setup-python-deps
         with:
           build-all: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs['build-all'] == 'true' && 'true' || 'false' }}
+
+      - name: Install pytest-xdist
+        if: matrix.shard != 'integration'
+        run: uv pip install --python .venv/bin/python 'pytest-xdist>=3.6,<4'
 
       - name: Setup PDK
         uses: actions/download-artifact@v8
@@ -190,8 +184,9 @@ jobs:
 
       - name: Extract PDK
         run: |
-          mkdir -p ../pdk/icsprout55-pdk
-          tar -xjf ../pdk/icsprout55-pdk.tar.bz2 -C ../pdk/icsprout55-pdk
+          set -euo pipefail
+          bash .github/scripts/pdk-archive.sh install-lbzip2-dnf
+          bash .github/scripts/pdk-archive.sh extract ../pdk/icsprout55-pdk.tar.bz2 ../pdk/icsprout55-pdk
           test -s ../pdk/icsprout55-pdk/techfile/icsprout55.layermap
 
       - name: Setup OSS CAD Suite
@@ -276,13 +271,13 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Formal architecture and cold imports
-        run: uv run --no-sync pytest -q test/formal/test_architecture_guard.py --cov=chipcompiler --cov-report=
+        if: matrix.shard == 'integration'
+        shell: bash
+        run: bash .github/scripts/run-ci-pytest.sh guard
 
       - name: Pytest
-        run: >-
-          uv run --no-sync pytest test/ -v --basetemp=pytest-tmp
-          --ignore=test/formal/test_architecture_guard.py
-          --cov=chipcompiler --cov-append --cov-report=
+        shell: bash
+        run: bash .github/scripts/run-ci-pytest.sh "$TEST_SHARD"
 
       - name: Prune test fixture symlinks before log upload
         if: failure()
@@ -295,7 +290,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: integration-flow-logs
+          name: integration-flow-logs-${{ matrix.shard }}
           if-no-files-found: ignore
           path: |
             pytest-tmp/**/home/flow.json
@@ -304,13 +299,8 @@ jobs:
 
       - name: Publish coverage summary
         if: always()
-        run: |
-          {
-            echo '## Coverage Report'
-            echo '```'
-            uv run --no-sync coverage report
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+        shell: bash
+        run: bash .github/scripts/run-ci-pytest.sh publish-coverage
 
   build-pyinstaller:
     name: Build PyInstaller Bundle
@@ -370,12 +360,32 @@ jobs:
       PDK_RELEASE: ${{ needs.list-versions.outputs.pdk_release }}
       PDK_GIT_COMMIT: ${{ needs.list-versions.outputs.pdk_git_commit }}
     outputs:
-      revision: ${{ steps.checkout.outputs.revision }}
-      release: ${{ steps.unpack.outputs.release }}
-      sha256: ${{ steps.package.outputs.sha256 }}
+      revision: ${{ steps.verify.outputs.revision }}
+      release: ${{ steps.verify.outputs.release }}
+      sha256: ${{ steps.verify.outputs.sha256 }}
     steps:
+      - name: Checkout helper script
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts/pdk-archive.sh
+
+      - name: Restore packaged PDK cache
+        id: pdk-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            icsprout55-pdk.tar.bz2
+            icsprout55-pdk.tar.bz2.sha256
+            icsprout55-pdk.ci-metadata
+          key: pdk-archive-v1-${{ needs.list-versions.outputs.pdk_repo }}-${{ needs.list-versions.outputs.pdk_git_commit }}-${{ needs.list-versions.outputs.pdk_release }}
+
+      - name: Install lbzip2
+        if: steps.pdk-cache.outputs.cache-hit != 'true'
+        run: bash .github/scripts/pdk-archive.sh install-lbzip2-apt
+
       - name: Checkout PDK
         id: checkout
+        if: steps.pdk-cache.outputs.cache-hit != 'true'
         run: |
           git init pdk
           git -C pdk remote add origin "https://github.com/${PDK_REPO}.git"
@@ -383,14 +393,15 @@ jobs:
           git -C pdk checkout --detach FETCH_HEAD
           test "$(git -C pdk rev-parse HEAD)" = "$PDK_GIT_COMMIT"
           test "$(cat pdk/VERSION)" = "ics55-v2"
-          echo "revision=$PDK_GIT_COMMIT" >> "$GITHUB_OUTPUT"
 
       - name: Unpack PDK
         id: unpack
+        if: steps.pdk-cache.outputs.cache-hit != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          helper="$PWD/.github/scripts/pdk-archive.sh"
           cd pdk
 
           assets=()
@@ -418,25 +429,21 @@ jobs:
           for vt in HVT LVT SVT; do
             base="ICsprout55_SC9T_BASIC_${vt}"
             target="IP/STD_cell/$base"
-            mkdir -p "$target"
-            tar -xjf "${base}_liberty_nldm.tar.bz2" -C "$target"
-            tar -xjf "${base}_gds.tar.bz2" -C "$target"
+            bash "$helper" extract "${base}_liberty_nldm.tar.bz2" "$target"
+            bash "$helper" extract "${base}_gds.tar.bz2" "$target"
           done
-          mkdir -p IP/IO
-          tar -xjf "$io_asset" -C IP/IO
+          bash "$helper" extract "$io_asset" IP/IO
           sha256sum --check sha256/release-files.sha256
           rm -- "${assets[@]}" ci-release-assets.sha256
-          echo "release=$PDK_RELEASE" >> "$GITHUB_OUTPUT"
 
       - name: Package PDK
         id: package
-        run: |
-          printf 'repo=%s\nrevision=%s\nrelease=%s\n' \
-            "$PDK_REPO" "$PDK_GIT_COMMIT" "$PDK_RELEASE" > pdk/ci-metadata
-          tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
-            --exclude='./.git' -cjf icsprout55-pdk.tar.bz2 -C pdk .
-          archive_sha256="$(sha256sum icsprout55-pdk.tar.bz2)"
-          echo "sha256=${archive_sha256%% *}" >> "$GITHUB_OUTPUT"
+        if: steps.pdk-cache.outputs.cache-hit != 'true'
+        run: bash .github/scripts/pdk-archive.sh pack pdk icsprout55-pdk.tar.bz2 "$PDK_REPO" "$PDK_GIT_COMMIT" "$PDK_RELEASE"
+
+      - name: Verify PDK archive and publish metadata
+        id: verify
+        run: bash .github/scripts/pdk-archive.sh verify icsprout55-pdk.tar.bz2 "$PDK_REPO" "$PDK_GIT_COMMIT" "$PDK_RELEASE" >> "$GITHUB_OUTPUT"
 
       - name: Upload PDK
         uses: actions/upload-artifact@v7
@@ -564,10 +571,18 @@ jobs:
     environment: *ci-environment
     needs: list-versions
     if: github.event_name != 'push'
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     runs-on: ubuntu-latest
     outputs:
       designs: ${{ steps.list.outputs.designs }}
+      mode: ${{ steps.list.outputs.mode }}
     steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
       - name: Checkout designs
         uses: actions/checkout@v7
         with:
@@ -578,18 +593,53 @@ jobs:
       - name: List designs
         id: list
         env:
-          EXCLUDED_DESIGNS: ${{ needs.list-versions.outputs.e2e_excluded_designs }}
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number || '' }}
+          PAYLOAD_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
           set -euo pipefail
           # Selection policy lives in .github/e2e.toml.
-          designs="$(
-            find designs -mindepth 2 -maxdepth 2 -name ecc.toml -printf '%h\n' \
-              | xargs -n1 basename \
-              | { grep -vxFf <(jq -r '.[]' <<< "$EXCLUDED_DESIGNS") || true; } \
-              | sort | jq -R . | jq -cs .
-          )"
-          jq -e 'length > 0' <<< "${designs}" >/dev/null
-          echo "designs=$designs" >> "$GITHUB_OUTPUT"
+          labels_json="${PAYLOAD_LABELS_JSON:-[]}"
+          if [[ "$labels_json" == "null" ]]; then
+            labels_json="[]"
+          fi
+          extra_args=()
+          # On pull_request reruns, the webhook payload retains original labels;
+          # merge live PR labels so adding `ci:full-e2e` and clicking Re-run works.
+          if [[ "$EVENT_NAME" == "pull_request" && -n "$PR_NUMBER" ]]; then
+            if live_labels="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '[.labels[].name]' 2>/dev/null)" \
+              && jq -e 'type == "array" and all(.[]; type == "string")' <<< "$live_labels" >/dev/null; then
+              labels_json="$(jq -cn --argjson a "$labels_json" --argjson b "$live_labels" '($a + $b) | unique')"
+            else
+              echo "::warning::Live PR label lookup failed; selecting full E2E matrix to avoid under-testing a rerun"
+              extra_args+=(--force-full)
+            fi
+          fi
+          python3 .github/scripts/select-e2e-designs.py \
+            --policy .github/e2e.toml \
+            --designs-dir designs \
+            --event "$EVENT_NAME" \
+            --base-ref "$BASE_REF" \
+            --labels-json "$labels_json" \
+            "${extra_args[@]}" \
+            | tee -a "$GITHUB_OUTPUT"
+
+      - name: Summarize E2E matrix selection
+        env:
+          E2E_MODE: ${{ steps.list.outputs.mode }}
+          E2E_DESIGNS: ${{ steps.list.outputs.designs }}
+        run: |
+          {
+            echo "## E2E Matrix Selection"
+            echo ""
+            echo "- Mode: \`${E2E_MODE}\`"
+            echo "- Designs: \`${E2E_DESIGNS}\`"
+            if [[ "${E2E_MODE}" == "canary" ]]; then
+              echo "- Add label \`ci:full-e2e\` and re-run (or push) to execute the full design matrix on this PR."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
   e2e-packaged-flow:
     name: E2E (${{ matrix.design }})
@@ -604,6 +654,7 @@ jobs:
     # manylinux-built bundle runs on a current distro.
     runs-on: ubuntu-latest
     env:
+      DESIGN_NAME: ${{ matrix.design }}
       E2E_DESIGNS_DIR: ${{ github.workspace }}/designs
     timeout-minutes: 360
     steps:
@@ -616,6 +667,15 @@ jobs:
           repository: ${{ needs.list-versions.outputs.e2e_designs_repo }}
           ref: ${{ needs.list-versions.outputs.e2e_designs_git_commit }}
           path: designs
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: latest
+          enable-cache: "true"
+
+      - name: Setup E2E host tools and signoff Python environment
+        run: bash .github/scripts/setup-e2e-tools.sh
 
       - name: Download PyInstaller artifact
         uses: actions/download-artifact@v8
@@ -637,11 +697,11 @@ jobs:
 
       - name: Setup PDK
         run: |
+          set -euo pipefail
           printf '%s  %s\n' '${{ needs.pdk.outputs.sha256 }}' \
             "$RUNNER_TEMP/e2e-input/icsprout55-pdk.tar.bz2" | sha256sum -c -
           pdk_root="$RUNNER_TEMP/pdk/icsprout55-pdk"
-          mkdir -p "$pdk_root"
-          tar -xjf "$RUNNER_TEMP/e2e-input/icsprout55-pdk.tar.bz2" -C "$pdk_root"
+          bash .github/scripts/pdk-archive.sh extract "$RUNNER_TEMP/e2e-input/icsprout55-pdk.tar.bz2" "$pdk_root"
           rm "$RUNNER_TEMP/e2e-input/icsprout55-pdk.tar.bz2"
           test -s "$pdk_root/techfile/icsprout55.layermap"
           dist/ecc-bundle/ecc pdk verify --root "$pdk_root" --profile full --json
@@ -717,15 +777,6 @@ jobs:
           sha256: ${{ needs.list-versions.outputs.kepler_formal_sha256 }}
           github-token: ${{ github.token }}
 
-      - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@v23
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          summarize: false
-
-      - name: Cache Nix store
-        uses: DeterminateSystems/magic-nix-cache-action@v15
-
       - name: Add swap cushion
         shell: bash
         # The image already carries a /swapfile, and fallocate on an in-use
@@ -745,9 +796,9 @@ jobs:
 
       - name: Prepare writable design project
         run: |
-          project="$RUNNER_TEMP/e2e-design-input/${{ matrix.design }}"
+          project="$RUNNER_TEMP/e2e-design-input/$DESIGN_NAME"
           mkdir -p "$project"
-          cp -r "$E2E_DESIGNS_DIR/${{ matrix.design }}/." "$project/"
+          cp -r "$E2E_DESIGNS_DIR/$DESIGN_NAME/." "$project/"
           test -f "$project/ecc.toml"
 
       - name: Configure USB hold experiment
@@ -780,53 +831,50 @@ jobs:
       - name: Run design flows
         id: design-flow
         run: |
+          set -euo pipefail
           echo "::warning::ICS55 v2 EMIR uses synthetic data for flow testing only."
           # MPC preparation runs each child project before the top-level flow.
-          project="$RUNNER_TEMP/e2e-design-input/${{ matrix.design }}"
+          project="$RUNNER_TEMP/e2e-design-input/$DESIGN_NAME"
           while IFS= read -r -d '' manifest; do
             "$PWD/dist/ecc-bundle/ecc" param set emir.technology_file_path \
               "$PWD/test/fixtures/emir/ics55_synthetic.tech" --project "${manifest%/*}"
           done < <(find "$project" -type f -name ecc.toml -print0)
-          nixpkgs="github:NixOS/nixpkgs/f4b140d5b253f5e2a1ff4e5506edbf8267724bde"
-          nix shell "${nixpkgs}#python311" -c bash nix/scripts/run-designs.sh \
+          bash nix/scripts/run-designs.sh \
             --ecc "$PWD/dist/ecc-bundle/ecc" \
             --designs-dir "$RUNNER_TEMP/e2e-design-input" \
-            --design "${{ matrix.design }}" \
+            --design "$DESIGN_NAME" \
             --out-root "$RUNNER_TEMP/e2e"
 
       - name: Export signoff product CSVs
         continue-on-error: true
         run: |
-          mkdir -p "$RUNNER_TEMP/e2e-product-csv/${{ matrix.design }}"
+          mkdir -p "$RUNNER_TEMP/e2e-product-csv/$DESIGN_NAME"
           bash nix/scripts/signoff_csv/export.sh \
-            --workspace "$RUNNER_TEMP/e2e/${{ matrix.design }}/default" \
-            --out-dir "$RUNNER_TEMP/e2e-product-csv/${{ matrix.design }}"
+            --workspace "$RUNNER_TEMP/e2e/$DESIGN_NAME/default" \
+            --out-dir "$RUNNER_TEMP/e2e-product-csv/$DESIGN_NAME"
 
       - name: Export signoff package
         shell: bash
         run: |
           set -euo pipefail
-          nixpkgs="github:NixOS/nixpkgs/f4b140d5b253f5e2a1ff4e5506edbf8267724bde"
           export ECC_REPO_ROOT="$PWD"
           export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}:$PWD/test/lit"
-          nix shell \
-            --expr "(builtins.getFlake \"$nixpkgs\").legacyPackages.x86_64-linux.python3.withPackages (ps: [ps.packaging ps.pydantic ps.pyyaml ps.typing-extensions ps.tomli-w])" \
-            -c bash nix/scripts/export-signoff-csv.sh \
-            --workspace "$RUNNER_TEMP/e2e/${{ matrix.design }}/default" \
-            --out-dir "$RUNNER_TEMP/e2e-signoff/${{ matrix.design }}" \
+          PYTHON="$E2E_SIGNOFF_PYTHON" bash nix/scripts/export-signoff-csv.sh \
+            --workspace "$RUNNER_TEMP/e2e/$DESIGN_NAME/default" \
+            --out-dir "$RUNNER_TEMP/e2e-signoff/$DESIGN_NAME" \
             --spec "$E2E_DESIGNS_DIR/profiles/signoff.yml"
-          test -s "$RUNNER_TEMP/e2e-signoff/${{ matrix.design }}/reports/run_manifest.json"
-          test -s "$RUNNER_TEMP/e2e-signoff/${{ matrix.design }}/reports/metrics.check.txt"
+          test -s "$RUNNER_TEMP/e2e-signoff/$DESIGN_NAME/reports/run_manifest.json"
+          test -s "$RUNNER_TEMP/e2e-signoff/$DESIGN_NAME/reports/metrics.check.txt"
 
       - name: Lit check flow artifacts
         run: |
-          nixpkgs="github:NixOS/nixpkgs/f4b140d5b253f5e2a1ff4e5506edbf8267724bde"
+          set -euo pipefail
           export ECC_LIT_EXEC_ROOT="$RUNNER_TEMP/lit-out"
-          ECC_FLOW_WORKSPACES="$RUNNER_TEMP/e2e" nix shell \
-            "${nixpkgs}#lit" \
-            "${nixpkgs}#llvmPackages_21.libllvm" \
-            "${nixpkgs}#jq" \
-            -c bash nix/scripts/signoff-lit.sh designs --filter "${{ matrix.design }}"
+          ECC_FLOW_WORKSPACES="$RUNNER_TEMP/e2e" \
+            PYTHON="$E2E_SIGNOFF_PYTHON" \
+            LIT="$E2E_SIGNOFF_LIT" \
+            FILECHECK="$E2E_FILECHECK" \
+            bash nix/scripts/signoff-lit.sh designs --filter "$DESIGN_NAME"
 
       - name: Upload signoff product CSVs
         if: always()
