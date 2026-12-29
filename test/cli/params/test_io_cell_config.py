@@ -1,6 +1,5 @@
 """IO cell options use the normal nested parameter CLI and TOML persistence."""
 
-import ast
 import json
 import tomllib
 
@@ -19,9 +18,15 @@ def test_io_cell_parameter_batch_round_trip(ready_project):
         f"{prefix}.mode": "io_cell",
         f"{prefix}.io_cell.definition_file_path": str(definition),
         f"{prefix}.io_cell.power.target_group_spacing": "750",
+        f"{prefix}.io_cell.power.max_signals_per_group": "12",
+        f"{prefix}.io_cell.power.min_groups_per_side": "2",
+        f"{prefix}.io_cell.power.groups_per_side": json.dumps({"all": 2}),
+        f"{prefix}.io_cell.vss_filler.enable": "true",
+        f"{prefix}.io_cell.vss_filler.master": "PVSS1",
+        f"{prefix}.io_cell.vss_filler.connect_to_core": "false",
         f"{prefix}.io_cell.auto_resize.enable": "false",
         f"{prefix}.io_cell.bond_pad.enable": "true",
-        f"{prefix}.io_cell.bond_pad.spread_for_single_row": "false",
+        f"{prefix}.io_cell.bond_pad.spread_for_single_row": "true",
         f"{prefix}.io_cell.bond_pad.exclude_instances": json.dumps(["u_vss_dummy_0"]),
         "floorplan.pdn_generator.core_power_net": "VDD_CORE",
         "floorplan.pdn_generator.core_ground_net": "VSS_CORE",
@@ -40,11 +45,21 @@ def test_io_cell_parameter_batch_round_trip(ready_project):
         "mode": "io_cell",
         "io_cell": {
             "definition_file_path": str(definition),
-            "power": {"target_group_spacing": 750.0},
+            "power": {
+                "target_group_spacing": 750.0,
+                "max_signals_per_group": 12,
+                "min_groups_per_side": 2,
+                "groups_per_side": {"all": 2},
+            },
+            "vss_filler": {
+                "enable": True,
+                "master": "PVSS1",
+                "connect_to_core": False,
+            },
             "auto_resize": {"enable": False},
             "bond_pad": {
                 "enable": True,
-                "spread_for_single_row": False,
+                "spread_for_single_row": True,
                 "exclude_instances": ["u_vss_dummy_0"],
             },
         },
@@ -70,11 +85,21 @@ def test_io_cell_parameter_batch_round_trip(ready_project):
     assert config["params"]["floorplan"]["io_placer"] == {
         "io_cell": {
             "definition_file_path": str(definition),
-            "power": {"target_group_spacing": 750.0},
+            "power": {
+                "target_group_spacing": 750.0,
+                "max_signals_per_group": 12,
+                "min_groups_per_side": 2,
+                "groups_per_side": {"all": 2},
+            },
+            "vss_filler": {
+                "enable": True,
+                "master": "PVSS1",
+                "connect_to_core": False,
+            },
             "auto_resize": {"enable": False},
             "bond_pad": {
                 "enable": True,
-                "spread_for_single_row": False,
+                "spread_for_single_row": True,
                 "exclude_instances": ["u_vss_dummy_0"],
             },
         }
@@ -86,6 +111,10 @@ def test_io_cell_parameter_batch_round_trip(ready_project):
     [
         ("floorplan.io_placer.mode", "unsupported"),
         ("floorplan.io_placer.io_cell.auto_resize.enable", "sometimes"),
+        ("floorplan.io_placer.io_cell.vss_filler.enable", "sometimes"),
+        ("floorplan.io_placer.io_cell.vss_filler.connect_to_core", "sometimes"),
+        ("floorplan.io_placer.io_cell.power.max_signals_per_group", "-1"),
+        ("floorplan.io_placer.io_cell.power.min_groups_per_side", "0"),
         ("floorplan.pdn_generator.source_mode", "bump"),
     ],
 )
@@ -125,19 +154,46 @@ def test_io_cell_mode_updates_displayed_pdn_defaults_and_preserves_explicit_mesh
         capsys.readouterr()
         assert cli_main.run(["param", "show", key, *project, "--plain"]) == 0
         record = plain_records(capsys.readouterr().out)[0]
-        assert ast.literal_eval(record["value"]) == value
+        assert json.loads(record["value"]) == value
         assert record["source"] == "ecc.toml"
 
     assert (
         cli_main.run(["param", "unset", "floorplan.pdn_generator.stripe", *project, "--plain"]) == 0
     )
     record = plain_records(capsys.readouterr().out)[0]
-    assert ast.literal_eval(record["value"]) == pdn_defaults(pdk, "io_cell")["stripe"]
+    assert json.loads(record["value"]) == pdn_defaults(pdk, "io_cell")["stripe"]
     assert (
         cli_main.run(["param", "show", "floorplan.pdn_generator.stripe", *project, "--plain"]) == 0
     )
     record = plain_records(capsys.readouterr().out)[0]
-    assert ast.literal_eval(record["value"]) == pdn_defaults(pdk, "io_cell")["stripe"]
+    assert json.loads(record["value"]) == pdn_defaults(pdk, "io_cell")["stripe"]
+
+    ring_spec = [
+        {
+            "layers": [
+                {"routing_layer_name": "MET4", "width_micron": 2.0, "spacing_micron": 1.0},
+                {"routing_layer_name": "MET5", "width_micron": 2.0, "spacing_micron": 1.0},
+            ],
+            "core_offset_micron": 2.0,
+        }
+    ]
+    assert (
+        cli_main.run(
+            ["param", "set", "floorplan.pdn_generator.ring", json.dumps(ring_spec), *project]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    for mode in ("auto", "io_cell"):
+        assert cli_main.run(["param", "set", mode_key, mode, *project]) == 0
+        capsys.readouterr()
+        assert (
+            cli_main.run(["param", "show", "floorplan.pdn_generator.ring", *project, "--plain"])
+            == 0
+        )
+        record = plain_records(capsys.readouterr().out)[0]
+        assert json.loads(record["value"]) == ring_spec
+        assert record["source"] == "ecc.toml"
 
 
 def test_project_mesh_uses_configured_pdk_root(

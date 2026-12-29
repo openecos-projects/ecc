@@ -1,6 +1,5 @@
 """Match DEF hosts to native iFP bondpads and verify their GDS geometry."""
 
-import json
 import math
 import re
 from collections import Counter
@@ -12,7 +11,7 @@ import klayout.db as db
 
 from chipcompiler.data.workspace.floorplan_pdn import (
     read_native_bondpad_settings,
-    resolve_io_cell_definition_path,
+    resolve_io_cell_definition,
     workspace_floorplan_config_path,
 )
 from chipcompiler.data.workspace.models import Workspace
@@ -91,14 +90,13 @@ _DEFAULT_POLICY = _BondpadPolicy(
 
 
 def _load_bondpad_policy(workspace: Workspace, fp_path: Path | None) -> _BondpadPolicy:
-    """Load resolved ``bond_pads`` metadata from ``io_cell_definition.json`` if available."""
-    def_path = resolve_io_cell_definition_path(workspace, fp_path)
-    if def_path is None or not def_path.is_file():
-        return _DEFAULT_POLICY
+    """Load resolved ``bond_pads`` metadata from the floorplan IO cell definition."""
     try:
-        payload = json.loads(def_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ValueError(f"chip_finish: unreadable IO cell definition {def_path}: {exc}") from exc
+        payload = resolve_io_cell_definition(workspace, fp_path)
+    except ValueError as exc:
+        raise ValueError(f"chip_finish: {exc}") from exc
+    if payload is None:
+        return _DEFAULT_POLICY
     bond_pads = payload.get("bond_pads") if isinstance(payload, dict) else None
     if not isinstance(bond_pads, dict):
         return _DEFAULT_POLICY
@@ -111,7 +109,8 @@ def _load_bondpad_policy(workspace: Workspace, fp_path: Path | None) -> _Bondpad
         and isinstance(schemes_raw, dict)
         and isinstance(hosts_raw, dict)
     ):
-        raise ValueError(f"chip_finish: malformed bond_pads section in {def_path}")
+        source = fp_path or workspace_floorplan_config_path(workspace)
+        raise ValueError(f"chip_finish: malformed bond_pads section in {source}")
 
     master_footprints: dict[str, tuple[tuple[float, float, float, float], ...]] = {}
     for name, spec in masters_raw.items():
