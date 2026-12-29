@@ -22,7 +22,7 @@ release = "v0.1.0"
 git_commit = "a3e4fa3b690999c519344690572cf70a002868e9"
 archive = "ecc-placeopt-v0.1.0-linux-x86_64-cpu.tar.gz"
 root_marker = "bin/ecc-placeopt"
-sha256 = "f53c33e099246c82318cf8ea693afca56bff4723812bcf0e4f911ca21205de1e"
+sha256 = "bf9d5b49c43edc434297fe3eb54cfc8f814dc00bd158b46b4d197dcc1ee46a3d"
 
 [kepler-formal]
 repo = "openecos-projects/kepler-formal"
