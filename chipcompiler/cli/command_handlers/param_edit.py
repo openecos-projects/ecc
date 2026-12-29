@@ -116,13 +116,13 @@ def workspace_rows(
     or outside *steps* when given. ``base`` is the value before this
     workspace's override.
     """
-    from chipcompiler.data import load_workspace
     from chipcompiler.params import (
         list_schemas,
         workspace_param_diff,
         workspace_param_step,
         workspace_param_value,
     )
+    from chipcompiler.storage.workspace import load_workspace
 
     if ctx.manifest_error or ctx.project_state != "manifest" or ctx.run_id is None:
         return CommandResult.err(
@@ -279,7 +279,7 @@ def _row_listed_at(row: "ParamRow", step: str, first_step: str) -> bool:
 def _first_flow_step(ctx: CommandContext, *, workspace_scope: bool) -> str:
     """The first step of the workspace's flow, or of the project's preset."""
     if workspace_scope:
-        from chipcompiler.data import load_workspace
+        from chipcompiler.storage.workspace import load_workspace
 
         workspace = load_workspace(ctx.run_dir)
         steps = workspace.flow.steps() if workspace is not None else []

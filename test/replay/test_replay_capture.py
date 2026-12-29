@@ -81,8 +81,9 @@ def execution(tmp_path):
     return workspace, step
 
 
-def test_default_off_and_disabled_rerun_invalidates_old_attempt(execution, monkeypatch):
+def test_disabled_rerun_invalidates_old_attempt(execution, monkeypatch):
     workspace, step = execution
+    workspace.parameters.data["replay"] = {"enabled": False}
     root = step.output.geometry / "replay"
     atomic_json(root / "manifest.json", {"status": "complete", "attempt_id": "old"})
     monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", "/inherited")
@@ -99,14 +100,36 @@ def test_default_off_and_disabled_rerun_invalidates_old_attempt(execution, monke
 
 
 @pytest.mark.parametrize("failed", [False, True])
-def test_success_and_failure_publish_different_terminal_states(execution, failed):
+def test_success_and_failure_publish_different_terminal_states(execution, failed, caplog):
     workspace, step = execution
-    workspace.parameters.data["replay"] = {"enabled": True}
-    with capture_step(workspace, step) as outcome:
-        sample(Path(os.environ["ECC_REPLAY_CAPTURE_DIR"]), 0, {"inst:a": instance(0)}, final=True)
+    with (
+        caplog.at_level("WARNING", logger="chipcompiler.replay.capture"),
+        capture_step(workspace, step) as outcome,
+    ):
+        sample(
+            Path(os.environ["ECC_REPLAY_CAPTURE_DIR"]),
+            0,
+            {"inst:a": instance(0)},
+            final=True,
+        )
         outcome["ok"] = not failed
     pointer = json.loads((step.output.geometry / "replay/manifest.json").read_text())
     assert pointer["status"] == ("unavailable" if failed else "complete")
+    if failed:
+        assert pointer["reason"] == "EDA step failed without a replayable diagnostic"
+        assert not [rec for rec in caplog.records if "Replay unavailable for" in rec.getMessage()]
+
+
+def test_unexpected_replay_failure_on_successful_step_still_warns(execution, caplog):
+    workspace, step = execution
+    with (
+        caplog.at_level("WARNING", logger="chipcompiler.replay.capture"),
+        capture_step(workspace, step) as outcome,
+    ):
+        outcome["ok"] = True
+    pointer = json.loads((step.output.geometry / "replay/manifest.json").read_text())
+    assert pointer["status"] == "unavailable"
+    assert any("Replay unavailable for placement:" in rec.getMessage() for rec in caplog.records)
 
 
 def test_missing_final_and_failed_sampler_never_publish(tmp_path):
@@ -120,8 +143,12 @@ def test_missing_final_and_failed_sampler_never_publish(tmp_path):
     assert not (tmp_path / "manifest.json").exists()
 
 
-def test_settings_reject_truthy_string(execution):
+def test_settings_default_to_enabled_and_require_a_boolean(execution):
     workspace, _ = execution
+    assert read_settings(workspace) is True
+    workspace.parameters.data["replay"] = {}
+    assert read_settings(workspace) is True
+    workspace.parameters.data["replay"] = {"enabled": False}
     assert read_settings(workspace) is False
     workspace.parameters.data["replay"] = {"enabled": "false"}
     with pytest.raises(ValueError, match="boolean"):

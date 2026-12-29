@@ -219,3 +219,56 @@ def test_gds_reuse_preserves_inode_mtime_and_checks_all_inputs(tmp_path):
     workspace.design.top_module = "chip"
     assert json_write(gds_merge_metadata_path(gds), merge | {"missing_count": 1})
     assert not reuse_filler_gds(workspace, step)
+
+
+def test_gds_reuse_tracks_discovered_macro_sibling_and_missing_declared_gds(tmp_path):
+    db = pytest.importorskip("klayout.db")
+
+    workspace, filler, step = _case(tmp_path, "harden")
+    pdk = workspace.pdk
+    mapping_file = tmp_path / "layers.map"
+    mapping_file.write_text("map")
+    pdk.mapping_file = mapping_file
+
+    base_gds = tmp_path / "std.gds"
+    base_layout = db.Layout()
+    base_layout.create_cell("INV").shapes(base_layout.layer(2, 1)).insert(db.Box(0, 0, 100, 100))
+    base_layout.write(str(base_gds))
+
+    macro_lef = tmp_path / "core_harden.lef"
+    macro_lef.write_text("MACRO CORE\n CLASS BLOCK ;\nEND CORE\n")
+    macro_gds = macro_lef.with_suffix(".gds")
+    macro_layout = db.Layout()
+    macro_layout.create_cell("CORE").shapes(macro_layout.layer(2, 1)).insert(db.Box(0, 0, 100, 100))
+    macro_layout.write(str(macro_gds))
+
+    pdk.lefs = [macro_lef]
+    pdk.gds = [base_gds]
+    gds = filler.output.gds
+    target = step.output.gds
+    assert gds and target
+    gds.write_bytes(b"filler-gds")
+    merge = GdsMergeOutcome("complete", 2, 0, _file_sha256(gds)).to_dict()
+    assert json_write(gds_merge_metadata_path(gds), merge)
+    record_filler_provenance(workspace, filler)
+    assert reuse_filler_gds(workspace, step)
+    target.unlink()
+
+    # Modifying the discovered sibling macro GDS invalidates reuse.
+    original_macro = macro_gds.read_bytes()
+    changed = db.Layout()
+    changed.create_cell("CORE").shapes(changed.layer(2, 1)).insert(db.Box(0, 0, 200, 200))
+    changed.write(str(macro_gds))
+    assert not reuse_filler_gds(workspace, step)
+
+    # Restoring the sibling permits reuse again; deleting it invalidates reuse.
+    macro_gds.write_bytes(original_macro)
+    assert reuse_filler_gds(workspace, step)
+    target.unlink()
+    macro_gds.unlink()
+    assert not reuse_filler_gds(workspace, step)
+    macro_gds.write_bytes(original_macro)
+
+    # Adding a missing declared pdk.gds path invalidates reuse.
+    pdk.gds.append(tmp_path / "missing.gds")
+    assert not reuse_filler_gds(workspace, step)

@@ -1,8 +1,7 @@
 from pathlib import Path
 
+from ..artifacts.names import SYNTHETIC_TECHNOLOGY_NAME
 from .common import config_param
-
-SYNTHETIC_TECHNOLOGY_NAME = "ics55_synthetic.tech"
 
 
 def technology_file_problem(value: object) -> str | None:

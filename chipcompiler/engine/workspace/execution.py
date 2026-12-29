@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from chipcompiler.data.workspace.execution import declared_step_subprocess, save_step_subprocess
+from chipcompiler.data.flow.controls import declared_step_subprocess
 from chipcompiler.data.workspace.transaction import (
     WorkspaceFileTransaction,
     recover_workspace_file_transaction,
@@ -19,6 +19,7 @@ from chipcompiler.engine.workspace.lifecycle import (
     workspace_command_fingerprint,
     write_workspace_command,
 )
+from chipcompiler.storage.ledger.options import save_step_subprocess
 from chipcompiler.utility.workspace_lock import workspace_lock
 
 

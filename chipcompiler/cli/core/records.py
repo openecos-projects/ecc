@@ -1,17 +1,10 @@
-from chipcompiler.diagnostics.catalog import enrich_error_record as enrich_error_record
-
-
-def error_record(error: str, **fields: object) -> dict[str, object]:
-    record: dict[str, object] = {"kind": "error", "error": error}
-    record.update(fields)
-    return record
-
-
-def warning_record(warning: str, **fields: object) -> dict[str, object]:
-    record: dict[str, object] = {"kind": "warning", "warning": warning}
-    record.update(fields)
-    return record
-
+from chipcompiler.diagnostics.core.catalog import enrich_error_record as enrich_error_record
+from chipcompiler.diagnostics.core.catalog import (
+    error_record as error_record,
+)
+from chipcompiler.diagnostics.core.catalog import (
+    warning_record as warning_record,
+)
 
 # Every kind that workspace selection records in CommandContext.manifest_error:
 # build_context and _resolve_manifest_workspace (core/invocation.py) and the

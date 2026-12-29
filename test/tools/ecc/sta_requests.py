@@ -12,9 +12,9 @@ from chipcompiler.tools.ecc.sta_qor import temperature_token
 from test.flow_fixture import publish_response
 
 
-def sta_config(version: str = "v2", **overrides):
+def sta_config(**overrides):
     configs = Path(__file__).resolve().parents[3] / "chipcompiler/tools/ecc/configs"
-    config = tool_config(configs, "sta_ecc.json", PDK(name="ics55", version=version))
+    config = tool_config(configs, "sta_ecc.json", PDK(name="ics55", version="v2"))
     return {**config, **overrides}
 
 

@@ -67,10 +67,11 @@ def apply_cmd(
     command_id: CommandIdOption = "",
     no_wait: NoWaitOption = False,
     plain: PlainOption = False,
+    json_output: JsonOption = False,
 ) -> None:
     """Atomically apply a batch of Project or Workspace parameters."""
     command_input = ParamApplyInput(
-        output=output_options(plain=plain),
+        output=output_options(plain=plain, json_output=json_output),
         project=project_options(project),
         sets=tuple(sets or ()),
         unsets=tuple(unsets or ()),
@@ -188,6 +189,7 @@ def set_cmd(
     project: ProjectOption = None,
     workspace: WorkspaceOption = None,
     plain: PlainOption = False,
+    json_output: JsonOption = False,
 ) -> None:
     """Set a parameter override.
 
@@ -220,7 +222,7 @@ def set_cmd(
     See 'ecc doc config' for the full reference.
     """
     command_input = ParamSetInput(
-        output=output_options(plain=plain),
+        output=output_options(plain=plain, json_output=json_output),
         project=project_options(project),
         key=key,
         value=value,
@@ -236,6 +238,7 @@ def unset_cmd(
     project: ProjectOption = None,
     workspace: WorkspaceOption = None,
     plain: PlainOption = False,
+    json_output: JsonOption = False,
 ) -> None:
     """Remove a parameter override.
 
@@ -247,7 +250,7 @@ def unset_cmd(
     See 'ecc doc config' for the full reference.
     """
     command_input = ParamUnsetInput(
-        output=output_options(plain=plain),
+        output=output_options(plain=plain, json_output=json_output),
         project=project_options(project),
         key=key,
         workspace=workspace,

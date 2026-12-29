@@ -30,39 +30,97 @@ The GUI (ECOS Studio) has been moved to the [ecos-studio](https://github.com/ope
 
 ## Installation
 
-### Installer (recommended)
+### Install a signed 9T snapshot
 
-Install the `ecc` CLI (Linux x86_64, glibc 2.34+, fontconfig, libxcb):
+Use an existing [ecosup](https://github.com/openecos-projects/ecos-installer)
+installation on Linux x86_64 (glibc 2.34+, fontconfig, libxcb). Verify the
+client release and root keys through an independent trusted channel. Obtain
+the signed 9T snapshot's SHA-256 and ECC commit from the release provider.
+If the trusted client or a compatible snapshot is unavailable, use the
+source build below. Older public bootstrap scripts may install an incompatible PDK.
 
-```sh
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh
+Review the plan first. The standard backend includes ECC, Yosys, Sizer,
+Kepler Formal and the ICS55 v2 (9T) PDK. Five Liberty groups cover the
+13 default STA scenarios.
+
+```bash
+ecosup --json resolve --profile cli --with-toolchain --pdk-profile standard
 ```
 
-To also install Yosys (OSS CAD Suite) and the ICS55 PDK:
+In the `plan` event, check that `pdk_profile` is `ics55-9t-standard`,
+`disk_ok` is `true` and `snapshot_digest` matches the approved SHA-256.
+Enter that digest in Bash only after checking it. Use the same channel
+and mirror options for `resolve` and `install`. For a private service, use
+its `--mirror URL` and pass `--trust-root FILE` on every `ecosup` command
+if the service uses separate root keys.
 
-```sh
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --with-toolchain
+```bash
+read -r -p 'Verified snapshot SHA-256> ' digest &&
+[[ $digest =~ ^[0-9a-f]{64}$ ]] &&
+ecosup install --profile cli --with-toolchain --pdk-profile standard \
+  --expected-snapshot "$digest" &&
+ecosup doctor --verify-integrity
 ```
 
-To install the latest nightly build (ecc, ecc-sizer, kepler-formal, and the
-ICS55 PDK) instead of the pinned stable release:
+After installation and integrity checks succeed, run these commands outside
+any project or workspace so an existing `ecc.toml` cannot override the managed PDK.
 
-```sh
-curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | sh -s -- --nightly
+```bash
+ecosup exec --profile cli -- ecc version --json
+ecosup exec --profile cli -- ecc pdk verify --profile standard --json
 ```
 
-Add `--with-toolchain` to the same command to install Yosys (OSS CAD Suite)
-as well. Re-running the installer without `--nightly` switches back to the
-stable release; `--nightly-tag vX.Y.Z-nightly.YYYYMMDD` pins a specific
-nightly — browse the available tags on the [ecos-installer releases
-page](https://github.com/openecos-projects/ecos-installer/releases).
+Confirm that `commit` matches the expected ECC commit, `cli_protocol_version`
+is 2, `workspace_schema_version` is 3, `pdk_schema` is `ics55-v2` and
+`supported_pdk_profiles` includes `ics55-9t-standard`. Continue only if the
+PDK check passes. The version number alone cannot identify the PDK schema.
 
-The wrapper is installed to `~/.local/bin` by default. If that directory is not
-on `PATH`, add it:
+Define this function in the current Bash session so the `ecc` examples use
+the verified tools and `ECC_PDK_ROOT`. In a new shell, define it again or
+run `ecosup exec --profile cli -- ecc` directly.
+
+```bash
+ecc() { ecosup exec --profile cli -- ecc "$@"; }
+```
+
+The default channel is `alpha`. For a Nightly release, add `--channel nightly
+--version TAG` to `resolve` and `install` using a tag from the signed channel history. See the
+[distribution checks](docs/development.md#kepler-formal-lec-engine) for
+Kepler and KLayout licensing.
+
+### ICS55 9T profiles
+
+For ICS55, ECC requires the mainline v2 (9T) PDK. All NLDM profiles
+use the `ics55-v2` base, LEF, RCX and four GDS groups
+(three standard-cell files and two IO files). Each corner covers HVT, LVT and SVT.
+
+| Profile | Coverage | Add to an existing installation |
+|---|---|---|
+| `lite` | MAX, TYP and MIN (9 libraries) | `ecosup pdk add lite` |
+| `standard` (default) | Lite plus WCL and ML (15 libraries) | `ecosup pdk add standard` |
+| `full` | All 16 NLDM corners (48 libraries) | `ecosup pdk add extra` from standard, or `ecosup pdk add full` |
+| `ccs` | Optional current-source models, nine packages across Vt and process | `ecosup pdk add ccs` |
 
 ```sh
-export PATH="$HOME/.local/bin:$PATH"
+ecosup pdk status
+ecc pdk verify --profile standard --json
+ecc pdk verify --root /path/to/icsprout55-pdk --profile auto --json
+ecc doctor
+ecc version --json
+ecc check-update
 ```
+
+Verification defaults to `standard`. Choose `lite`, `standard` or `full` to require
+that level. `auto` accepts at least lite and reports the highest complete
+NLDM profile. The seven upstream v2 archives provide the full profile. CCS
+is checked separately. On failure, read the final JSON record for
+`missing_files`, `missing_pdk_tier` and `install_hint`. See [PDK validation](docs/pdk.md#9t-installation-validation).
+
+`ecc version --json` reports the build, protocol versions, supported PDK
+profiles and the PDK schema. `ecc --version` prints one line. `ecc check-update`
+checks the static Nightly index by default. Set `ECC_UPDATE_CHANNEL_URL`
+to an Alpha or Nightly index URL (or comma-separated mirrors) or set
+`ECC_OFFLINE=1` to skip network access.
 
 ### Nix
 
@@ -102,46 +160,56 @@ ECOS_PYINSTALLER_MODE=onedir uv run --no-sync --managed-python \
   pyinstaller ecc.spec --clean --noconfirm
 # rebuilds dist/ecc/ (onedir, ~0.9G; the first run triggers dreamplace's cmake install, which is normal)
 
-# Install locally (overwrite your install location, e.g. ~/.local/ecc;
-# a PATH symlink pointing at it needs no change)
-rm -rf ~/.local/ecc && mkdir -p ~/.local/ecc && cp -a dist/ecc/. ~/.local/ecc/
-ecc --help            # verify the expected commands are listed
+# Check the new build before selecting it for the current shell.
+dist/ecc/ecc version --json
+```
+
+Confirm the protocol fields listed above. A local bundle without CI build
+metadata can report an `unknown` commit. For a local build, verify the source
+commit with `git rev-parse HEAD`. Keep the
+bundle together. In a fresh shell in the checkout, use
+`export PATH="$PWD/dist/ecc:$PATH"` for the local build. Set up the PDK
+and backend tools as in [tutorial §2.3](docs/guides/ecc-tutorial.en.md).
+
+```bash
+ecc doctor
 ```
 
 ## Quick Start
 
 The commands below use the installed `ecc`. Without installing, prefix each
-command with `nix run . --` (e.g. `nix run . -- init gcd`).
+command with `nix run . --` (e.g. `nix run . -- init gcd --example gcd`).
 
-If you installed with `--with-toolchain`, Yosys and the ICS55 PDK are already
-configured by the `ecc` wrapper. Otherwise re-run the installer with
-`--with-toolchain`. The Nix flake provides Yosys itself; set `pdk.root` if you
-are not using the installer toolchain.
+The default ecosup backend configures Yosys and the ICS55 PDK.
+The Nix flake provides Yosys. Set `pdk.root` for an external PDK.
 
-Create a project and add your RTL:
+Create a project with the bundled GCD example. ECC writes the RTL and
+registers the source file.
 
 ```bash
-ecc init gcd
-ecc project set design.rtl /path/to/gcd.v --project gcd  # example: docs/examples/gcd/gcd.v
+ecc init gcd --example gcd
 ```
 
 `ecc init` generates `gcd/ecc.toml` and a five-field timing template at
 `gcd/timing_constraints_template.tcl` (default clock: `clk`, 100 MHz). Edit the
 template for your design; complete SDC files must first be converted to this input format.
-`pdk.root` is required
-unless `ECC_PDK_ROOT` is already set (the installer
-`--with-toolchain` wrapper does this):
+`ecc init` leaves `pdk.root` empty. In that case, ECC uses the first nonempty
+variable in the order `ECC_PDK_ROOT`, `CHIPCOMPILER_ICS55_PDK_ROOT`.
+`ecosup exec` sets `ECC_PDK_ROOT` in the managed environment. To save the path for this
+project, run `ecc pdk set-root /path/to/icsprout55-pdk --project gcd`.
 
 ```toml
 [design]
 name = "gcd"
 top = "gcd"
-rtl = ["/path/to/gcd.v"]
+rtl = ["rtl/gcd.v"]
+clock_port = "clk"
+frequency_mhz = 100.0
 sdc = "timing_constraints_template.tcl"
 
 [pdk]
 name = "ics55"
-root = "/path/to/icsprout55-pdk"
+root = "" # use the managed environment or set an external PDK path
 
 [flow]
 preset = "rtl2gds" # rtl2gds | syn_sta | synthesis_lec
@@ -185,46 +253,78 @@ new project and workspace with this ECC.
 | `ecc init <name>` | Create a project skeleton and `ecc.toml` |
 | `ecc check` | Validate RTL, constraints, PDK, tools, and config |
 | `ecc doctor` | Probe host environment: PDK, yosys (+slang), bundled tools |
-| `ecc doc <topic>` | Read the bundled guides (`config` reference, `ug` user guide, `tutorial`) in the terminal |
+| `ecc doc <topic>` | Read the bundled guides (`config` reference, `ug` user guide, `tutorial`, `tuning`) in the terminal |
+| `ecc rtl import` | Copy RTL, a filelist or a frontend handoff into the project |
+| `ecc capabilities` | List discovered tool adapters and flows |
+| `ecc area-estimate` | Estimate mapped cell area with Yosys |
+| `ecc timing-estimate` | Measure mapped area and zero-wireload timing |
 | `ecc run` | Run the configured RTL-to-GDS flow (`--preset` overrides for one run) |
 | `ecc status` | Show a quick run/step progress summary |
 | `ecc log [step]` | Show available logs or step log content |
 | `ecc config [step]` | Show resolved project or step configuration |
 | `ecc param` | Manage parameter overrides (`list`, `show`, `set`, `unset`, `diff`) |
-| `ecc pdk` | Manage the PDK path (`set-root`, `show`, `unset`) |
+| `ecc pdk` | Manage and verify PDK contents (`set-root`, `show`, `verify`, `inspect`, `unset`) |
 | `ecc project` | Edit project declarations in `ecc.toml` (`set`, `unset`, `add`, `remove`, `show`) |
-| `ecc workspace` | Import existing workspaces or refresh them from project configuration |
+| `ecc flow` | Inspect, validate or edit the flow and step selection |
+| `ecc macro` | Manage manual macro placement |
+| `ecc process` | Inspect, cancel or reconcile run processes |
+| `ecc workspace` | Create, fork, check, repair or refresh workspaces |
+| `ecc edit` | Inspect and edit layout wires and vias |
+| `ecc defview` | Generate geometry from a DEF |
 | `ecc signoff` | Inspect readiness and export the signoff package |
-| `ecc report` | Write design-summary, QoR, checklist, and step reports |
+| `ecc report` | Write summaries, QoR comparisons and checklists or inspect step evidence |
 | `ecc report snapshot` | Save the committed Engineering Snapshot to a new external JSON file |
 | `ecc report project` | Rank all declared workspaces by saved QoR and display flow/step/checker states |
+| `ecc report tuning` | [Compare measured PPA, choose the next experiment and preview resource costs](docs/guides/project-tuning.en.md) |
 | `ecc compare run` | Compare two saved Engineering Snapshot JSON files without running EDA |
+| `ecc sweep` | Run deterministic parameter sweeps |
+| `ecc explore` | Rank, export or promote sweep candidates |
+| `ecc diagnose run` | Diagnose workspace failures and review recovery options |
+| `ecc receipt` | Summarize saved experiment evidence |
+| `ecc repro` | Replay a quarantined attempt in isolation |
+| `ecc reproducible` | Export, inspect or verify evidence packages |
 | `ecc version` | Show ECC runtime and component versions |
 | `ecc gdsview` | Open a workspace step's GDS in the KLayout viewer |
 | `ecc chipview` | Open a workspace step's geometry snapshot in Chip Viewer |
-| `ecc check-update` | Check whether a newer nightly build is available |
+| `ecc check-update` | Check the configured static test channel for updates |
 | `ecc fe ...` | Run the ECC-FE RTL frontend; arguments go to `ecc-fe` unchanged |
 
-Project commands accept `--project <dir>` (defaults to the current directory).
+The estimate commands require `--project <dir>`.
 Most commands support `--plain` output for scripting.
 
 Inside a project root, `--project` defaults to the current directory. Inside a managed
 workspace root, commands infer the owning ancestor project and current workspace;
 explicit selectors take precedence. For external workspaces, pass `--project` if its
 owner cannot be discovered. Workspace-scoped parameter commands now default to that
-workspace when invoked there; invoke them from the project root for project scope.
+workspace when invoked there. Run them from the project root for project scope.
+See [user guide §1.1](docs/guides/ecc-user-guide.en.md).
 
-The full guides ship with the CLI and work offline: `ecc doc ug` (user guide,
-`--lang cn` for 中文), `ecc doc config` (configuration reference), and
-`ecc doc tutorial` (step-by-step first flow).
+Use `ecc doc ug`, `ecc doc config`, `ecc doc tutorial` and `ecc doc tuning`
+to read the bundled guides offline. Add `--lang cn` for Chinese.
+`ecc report quality` remains an alias for `ecc report tuning`.
 
+### Plan a trial from a completed workspace
+
+Run `ecc report tuning` in a registered workspace to inspect measured PPA and
+per-step costs. To improve setup slack while protecting hold slack, preview one
+edit with a minimum measured hold slack.
+
+```bash
+ecc report tuning --objective sta_setup_wns \
+  --constraint '{"metric":"sta_hold_wns","operator":">=","value":0.095,"unit":"ns"}' \
+  --set timing_opt.hold_margin=0.05
+```
+
+Both values are examples. Here `--set` only previews an edit. A valid edit can
+still miss the target in a measured trial. See [the worked example and rerun
+instructions](docs/guides/project-tuning.en.md) or run `ecc doc tuning`.
 
 ## Features
 
 - **Complete RTL-to-GDS Flow** - Synthesis, placement, routing, timing optimization
 - **Open-Source EDA Integration** - Yosys (synthesis), ECC-DreamPlace (placement), ECC-Tools (CTS, routing, signoff), KLayout (viewer)
 - **CLI Automation** - Scriptable flow execution from command line
-- **Portable Deployment** - Installer or Nix
+- **Portable Deployment** - Signed ecosup snapshots or Nix
 
 ## 🛠️ Integrated Tools
 

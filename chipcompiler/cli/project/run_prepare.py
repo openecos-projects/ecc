@@ -47,7 +47,7 @@ def _workspace_failed_result(run_name: str, run_dir: str, reason: str | None) ->
 
 def _materialize_rtl_filelist(cfg):
     """Write a temporary filelist and explicit freeze layout for multi-entry ``design.rtl``."""
-    from chipcompiler.cli.project.rtl_materialization import materialize_rtl_filelist
+    from chipcompiler.project.inputs.filelist import materialize_rtl_filelist
 
     return materialize_rtl_filelist(cfg)
 
@@ -125,10 +125,11 @@ def execute_fresh_run(
         to_parameters,
     )
     from chipcompiler.cli.project.effective_config import flow_config_selects_steps
-    from chipcompiler.data import create_workspace
     from chipcompiler.data.parameter import save_parameter, update_parameters
     from chipcompiler.data.workspace.config_overrides import CONFIG_OVERRIDES_KEY
     from chipcompiler.engine import EngineFlow
+    from chipcompiler.storage.generation.tree import remove_workspace_tree
+    from chipcompiler.storage.workspace import create_workspace
 
     project = ctx.project
     project_dir = ctx.project_dir
@@ -152,7 +153,7 @@ def execute_fresh_run(
         if backup_path is None:
             return None
         if not command_input.keep_backup:
-            shutil.rmtree(backup_path, ignore_errors=True)
+            remove_workspace_tree(Path(backup_path), ignore_errors=True)
             if workspace_registered:
                 _repoint_generation_pointers(
                     project_dir, run_name, None, warning_records, repair=write_back_repair
@@ -160,7 +161,7 @@ def execute_fresh_run(
             return None
         from chipcompiler.cli.core.records import error_record
         from chipcompiler.engine.workspace.backup import retain_replaced_tree
-        from chipcompiler.project import register_workspace_backup
+        from chipcompiler.project.registration.manifest import register_workspace_backup
 
         retained = retain_replaced_tree(Path(backup_path), Path(run_dir))
         if retained is None:
@@ -236,7 +237,7 @@ def execute_fresh_run(
             record["reason"] = "; ".join(rollback_problems)
         return CommandResult.err([record], exit_code=exit_code)
 
-    from chipcompiler.cli.project.design_inputs import resolve_design_inputs
+    from chipcompiler.project.inputs import resolve_design_inputs
 
     inputs = resolve_design_inputs(cfg)
     _, origin_verilog, input_filelist = resolve_rtl(cfg)
@@ -456,13 +457,11 @@ def execute_fresh_run(
             # add_step saves the ledger without the options projection.
             # Write it once here, so the first workspace load finds a
             # complete flow.json and has nothing to rewrite.
-            from chipcompiler.data.flow.options import (
-                sync_flow_options_projection,
-            )
+            from chipcompiler.storage.ledger.options import sync_flow_options_projection
 
             sync_flow_options_projection(workspace, persist=True)
             if command_input.step_subprocess is not None:
-                from chipcompiler.data.workspace.execution import save_step_subprocess
+                from chipcompiler.storage.ledger.options import save_step_subprocess
 
                 save_step_subprocess(workspace.flow, value=command_input.step_subprocess)
 
@@ -479,7 +478,7 @@ def execute_fresh_run(
                         workspace_command_fingerprint,
                         write_workspace_command,
                     )
-                    from chipcompiler.project.manifest import load_manifest
+                    from chipcompiler.project.records.manifest import load_manifest
 
                     command_spec = create_command_spec(command_input, run_name)
                     write_workspace_command(
@@ -657,7 +656,7 @@ def _repoint_generation_pointers(
 ) -> None:
     """Keep project generation pointers coherent after replacement."""
     from chipcompiler.cli.core.records import error_record
-    from chipcompiler.project import repoint_generation_pointers
+    from chipcompiler.project.registration.manifest import repoint_generation_pointers
 
     try:
         repoint_generation_pointers(project_dir, run_name, backup_workspace_id)

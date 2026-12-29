@@ -161,7 +161,7 @@ The default timing optimization flow after placement is
 Set `[flow] skip_steps = []` to insert the optional `diff_opt` step
 between `placement` and `diff_sizing`. It runs the placement-parasitic discrete sizing/buffering controller,
 The controller's ordered mode/flow tuple configuration is documented in
-[the configuration reference](../chipcompiler/docs/ecc-config-ref.en.md).
+[the configuration reference](guides/ecc-config-ref.en.md).
 `diff_sizing` remains the DreamPlace standalone GR S50 lane; `timing_optimization`
 is the separate ECC-Sizer step after CTS and legalization.
 
@@ -341,7 +341,7 @@ chipcompiler/cli/commands/        # typer command definition layer (thin)
   ├── param.py                    # param sub-app (list/show/set/unset/diff)
   ├── macro.py                    # macro sub-app (set/remove/show/import)
   ├── doc.py                      # doc command (render the bundled guides in the terminal)
-  ├── pdk.py                      # pdk sub-app (set-root/show/unset)
+  ├── pdk.py                      # pdk sub-app (set-root/show/verify/unset)
   ├── project_config.py           # project sub-app (set/unset/add/remove/show)
   ├── workspace.py                # workspace sub-app (import/refresh)
   ├── signoff.py                  # signoff sub-app (inspect/export)
@@ -354,7 +354,7 @@ chipcompiler/cli/command_handlers/  # business logic layer (stateful / heavy)
   ├── inspect.py                  # status / log / config
   ├── doctor.py                   # doctor (assembles env_probe results into records)
   ├── param.py                    # the five param subcommands (validation + TOML edits via cli/project/toml_edit.py)
-  ├── pdk.py                      # the three pdk subcommands (surgical TOML edit + root source resolution)
+  ├── pdk.py                      # the pdk subcommands (surgical TOML edit + root source resolution)
   ├── project_config.py           # the five project subcommands (declaration schema + TOML edits via cli/project/config_fields.py)
   ├── workspace_params.py         # workspace-scoped param set/unset/list/diff (home/params.toml mutation + step invalidation)
   ├── macro.py                    # macro set/remove/show/import (macro_location.tcl render + params.toml writes)
@@ -382,7 +382,7 @@ chipcompiler/params/              # parameter catalog interface, targets, journa
 chipcompiler/data/config_params/  # step and PDK parameter schemas
 chipcompiler/cli/rendering/       # output rendering (render / renderers / pretty / progress)
 chipcompiler/engine/signoff/      # signoff collector + design/checklist reports (package, see below)
-chipcompiler/analysis/qor/ # canonical QoR V4 analysis, scoring, and report contract
+chipcompiler/analysis/qor/ # canonical QoR V5 analysis, scoring, and report contract
 chipcompiler/analysis/qor/report.py # CLI QoR facade delegating to analysis.qor
 ```
 
@@ -394,9 +394,16 @@ read-only probing under `cli/inspection/`, and rendering under
 importable. Put new files in the matching subpackage — do not create modules at
 the `cli/` root.
 
+Maintain the bilingual `config`, `ug`, `tutorial` and `tuning` sources in [guides/](guides/).
+Use `chipcompiler.cli.core.docs.guide_filename` to resolve language-specific filenames.
+`ecc init --example gcd` uses [the shared RTL example](examples/gcd/gcd.v).
+The wheel installs `docs/` under the data prefix. Keep `ecc.spec` and the Nix
+fileset in sync when adding CLI resources. Check both languages with
+`pytest test/cli/test_doc.py test/packaging/test_wheel_contents.py`.
+
 Public command ownership is strict: `ecc signoff` owns package readiness and
-archive export (`inspect`, `export`); `ecc report` owns all report output
-(`summary`, `qor`, `checklist`, `step`); `ecc macro` owns manual macro
+archive export (`inspect`, `check`, `export`); `ecc report` owns all report output
+(`summary`, `qor`, `tuning`, `checklist`, `step`, `snapshot`, `project`); `ecc macro` owns manual macro
 placement (`set`, `remove`, `show`, `import`); `ecc doc` renders the bundled
 guides in the terminal. `ecc config [STEP]` always returns
 resolved data, so it has no `--resolved` switch. Do not introduce an alias in
@@ -436,6 +443,26 @@ Commands dispatched through `execute_command()` use a "list of records":
 `ecc version` formats version metadata directly; `--json` emits the versioned
 desktop CLI contract. `ecc gdsview` and `ecc chipview` use the normal result
 renderer and support `--plain`/`--json`.
+
+### Compatibility and update checks
+
+`ecc version --json` returns exactly seven fields under ADR-D7. They are
+`schema_version` (2), `version`, `commit`, `cli_protocol_version` (2),
+`workspace_schema_version` (3), `pdk_schema` (`ics55-v2`) and
+`supported_pdk_profiles` (`ics55-9t-lite`, `ics55-9t-standard`, `ics55-9t-full`).
+PDK verification reports CCS as an optional extension. The commit comes from
+the CI stamp, then the ECC checkout's Git HEAD, with `unknown` as the fallback.
+Run `ecc version` for the tool inventory.
+
+`ecc check-update` reads `/v1/channels/nightly.json` on GitHub Pages with OSS
+fallback. To select Alpha, point `ECC_UPDATE_CHANNEL_URL` at
+`https://openecos-projects.github.io/ecos-installer/v1/channels/alpha.json`.
+A comma-separated list tries mirrors in order. This override takes precedence
+over `ECC_UPDATE_RELEASES_URL`, which also accepts a static
+`/v1/compat/nightly-releases.json` array. `ECC_OFFLINE=1` skips all requests.
+Failures and offline checks report `unknown`. The advisory reads `payload.latest`
+or a bare channel payload. It makes no trust or installation decision.
+Use ecosup for signature verification, rollback protection and activation.
 
 ### Adding A New Command
 
@@ -688,7 +715,7 @@ required by doctor.
   / `report_text.py` formatting), all exposed through the package `__init__`.
   Add a report section through an `_extract_<family>(q)` in
   `report_sections.py` (or the timing chain) and register it from `report.py`.
-- `analysis/qor/`: the canonical QoR V4 Engine. It owns metric loading,
+- `analysis/qor/`: the canonical QoR V5 Engine. It owns metric loading,
   feature and dimension evaluation, feasibility gates, evidence, scoring,
   diagnoses, interventions, the bounded report schema, and text rendering.
   New QoR conclusions belong here; do not copy thresholds or formulas into
@@ -770,21 +797,22 @@ exit non-zero. `ecc run` performs the same probes for the tools the chosen
 preset needs and fails fast with `env_not_ready` before creating a workspace:
 
 ```bash
-uv run ecc doctor                  # inside a project for the PDK probe
+uv run ecc doctor                  # outside a project, set a PDK environment variable for this probe
 uv run ecc doctor --project gcd --plain
 ```
 
 ### PDK Path
 
-`ecc pdk set-root <path>` wires an already-ready ics55 PDK into the
-project (writes `[pdk] root` in `ecc.toml` as an absolute path; incomplete
-contents are advisory). `ecc pdk show` reports the effective root, which
-resolver won (ecc.toml / `ECC_PDK_ROOT` /
-repo default), and a contents check; `ecc pdk unset` clears the override:
+`ecc pdk set-root DIR` saves an existing directory as an absolute path in
+`ecc.toml` and reports missing content. With `[pdk] root` empty or absent,
+the CLI uses the first nonempty variable in the order `ECC_PDK_ROOT`,
+`CHIPCOMPILER_ICS55_PDK_ROOT`. `ecc pdk unset` returns to that selection.
+Use `show` to check the source and `verify` to enforce the required profile.
 
 ```bash
 uv run ecc pdk set-root ~/pdk/icsprout55-pdk
 uv run ecc pdk show
+uv run ecc pdk verify --profile standard
 ```
 
 ### Flow Preset Override
@@ -1026,7 +1054,25 @@ ledger transaction, so the ledger lock is the only lock to order.
 
 ### Reports
 
-`ecc report qor` delegates to the canonical QoR V4 Engine in
+`ecc report tuning` and the compatibility alias `ecc report quality` share
+`chipcompiler.cli.command_handlers.quality.review` and read committed evidence
+through `chipcompiler.analysis.quality`. Both preserve the
+`[0].quality` JSON payload. The project tuning view uses `quality.tuning`
+for the next experiment. QoR and signoff retain their own decisions.
+See [project tuning](guides/project-tuning.en.md) or `ecc doc tuning` for
+preview, resource and index behavior.
+
+`ecc param show KEY --json`, `ecc param list --all --json` and `parameters.records`
+share parameter support metadata. After updating the `ecc-tools` gitlink, run
+`python scripts/parameter_capabilities.py` in a source checkout with the submodule
+available. Review the iRT JSON entry point and native configuration reads,
+then commit the generated `chipcompiler/data/config_params/irt.py` with the new
+revision. Keep source compatibility, runtime consumption and measured gains separate.
+
+`ecc report qor --compare` adds a workspace delta to the [QoR report](guides/ecc-qor-ref.en.md).
+The V5 extensions retain schema 3 and the `qor-v4` engine identifier.
+
+`ecc report qor` delegates to the canonical QoR V5 Engine in
 `chipcompiler.analysis.qor`. The v7 Engineering Snapshot carries metric evidence in `qorAssessment` and the workspace scoring projection in `qorSnapshotExtension`.
 `ecc report checklist` renders the signoff checklist status, and `ecc report
 summary` writes the GUI-parity text design summary. All three write to
@@ -1097,10 +1143,10 @@ Runtime handling:
   builtin frontend (`yosys -p "help read_slang"`), then falls back to
   `yosys -p "plugin -i slang"` for older plugin-based builds.
 
-If Yosys is not found, install the managed toolchain with the ECC installer
-`--with-toolchain` flag (see the [README](../README.md#installation)). The
-installer wrapper exports `CHIPCOMPILER_OSS_CAD_DIR` and
-`ECC_PDK_ROOT`. To point at an existing OSS CAD Suite instead:
+Use the [signed 9T snapshot workflow](../README.md#installation) to set up
+the managed backend. Run `ecosup exec --profile cli -- ecc doctor` to inspect
+the tools in that environment. For a manual installation, set the path to
+the OSS CAD Suite directory.
 
 ```bash
 export CHIPCOMPILER_OSS_CAD_DIR=/path/to/oss-cad-suite
@@ -1110,16 +1156,32 @@ export CHIPCOMPILER_OSS_CAD_DIR=/path/to/oss-cad-suite
 
 Every LEC step (inserted `lec@<step>` checks and `post_route_lec`) runs the
 kepler-formal equivalence checker
-(GPL-3.0, invoked as a separate process). Resolution priority in
+(Apache-2.0 first-party code, invoked as a separate process). Resolution priority in
 `chipcompiler/tools/kepler_formal/utility.py`:
 
 1. Release root through `CHIPCOMPILER_KEPLER_FORMAL_ROOT` (root-level
    `kepler-formal` launcher, then `bin/kepler-formal`).
 2. System PATH through `kepler-formal`.
 
-Manual install builds from source: kepler-formal is GPL-3.0-only, so ECOS
-does not redistribute built binaries — each user builds their own copy (see
-the upstream [build instructions](https://github.com/keplertech/kepler-formal#build-instructions)):
+Upstream `keplertech/kepler-formal` relicensed first-party code under
+**Apache-2.0** on 2026-09-14 in [a6577824](https://github.com/keplertech/kepler-formal/commit/a6577824).
+On 2026-12-04 [252f7172](https://github.com/keplertech/kepler-formal/commit/252f7172)
+moved the remaining `regress/*` CNF benchmarks to Apache-2.0 and removed
+`LICENSES/GPL-3.0-only.txt`. Check that the distribution fork includes the
+second change. Older checkouts can still label those benchmarks GPL-only.
+
+Audit each pinned dependency and the linked binary before redistribution.
+For example, the `f025fa2` checkout has Apache-2.0 in naja (`1d33c24`) and
+MIT notices in kissat (`8af8e56`), cadical (`7b99c07`) and yaml-cpp (`a83cd31`).
+Glucose (`7f887ab`) has a top-level MIT license, but
+[`core/Solver.cc`](https://github.com/audemard/glucose/blob/7f887abba7cf13636a5ac2d28653668a20a91b25/core/Solver.cc)
+also carries a competition-use condition for the parallel implementation.
+Reconcile the source headers with the actual objects linked, confirm terms with
+the maintainers and compliance owner, and inventory dynamic system libraries.
+Record versions, notices and source provenance in the release SBOM.
+
+For a manual build, follow the upstream
+[build instructions](https://github.com/keplertech/kepler-formal#build-instructions).
 
 ```bash
 git clone --recurse-submodules https://github.com/keplertech/kepler-formal.git
@@ -1139,6 +1201,23 @@ tool's stdout evidence (`No difference was found.`, or for SEC
 `No binary-defined difference was found.`); upgrading kepler-formal requires
 rerunning the LEC integration tests, because the tool exits 0 even for an
 unequal netlist pair.
+
+### KLayout distribution audit
+
+The [klayout 0.30.2 Python distribution](https://pypi.org/project/klayout/0.30.2/)
+declares **GPL-3.0-or-later**. PyInstaller bundles it, and
+[`gds_merge.py`](../chipcompiler/tools/ecc/gds_merge.py) and the post-harden
+physical signoff modules (GDS DRC/LVS) import `klayout.db` in-process. Changing
+the thumbnail renderer alone leaves that dependency in the bundle.
+
+Before distribution, inventory bundled Python and native libraries, review the
+in-process integration with the compliance owner, and archive notices, license
+texts and matching build sources. For network distribution, review applicable
+[GPLv3 section 6(d)](https://www.gnu.org/licenses/gpl-3.0.html#section6)
+Corresponding Source access and retention with counsel. Track an independent
+C++ or Rust GDS merger as the decoupling path. Compare hierarchy, cell naming,
+layers, units and geometry against the existing merger, rerun the GCD Harden
+flow and inspect the frozen import graph before dropping KLayout.
 
 ### LEC Engine (`lec_engine`)
 
@@ -1213,12 +1292,20 @@ export ECC_PDK_ROOT=/path/to/ics55-pdk
 
 ### PDK
 
-See [PDK Selection and Configuration](pdk.md) for `ECC_PDK_ROOT`, ICS55
-`VERSION` release selection, and point-tool `configs/defaults` +
-`configs/pdk/<variant>` overrides.
+The [managed 9T setup](../README.md#installation) selects `ics55-9t-standard`.
+Run `ecc pdk verify --profile standard --json` for the default installation,
+or `ecc pdk verify --profile auto --json` to identify a local tree.
+The [9T validation guide](pdk.md#9t-installation-validation) describes
+`lite`, `standard`, `full` and the optional CCS packages.
+
+See [PDK Selection and Configuration](pdk.md) for `ECC_PDK_ROOT`, the
+ICS55 v2 (9T) layout, the `VERSION` marker and point-tool
+`configs/defaults` + `configs/pdk/<variant>` overrides.
 
 ```sh
-ECC_PDK_ROOT=/path/to/pdk ecc init /path/to/project
+ecc init demo
+ecc pdk set-root /path/to/pdk --project demo
+ecc pdk verify --profile standard --project demo
 ```
 
 ## Common Workflows

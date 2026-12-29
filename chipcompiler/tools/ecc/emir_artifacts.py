@@ -7,9 +7,12 @@ from math import isfinite
 from pathlib import Path
 from typing import Literal, TypedDict
 
+from chipcompiler.data.artifacts import names
 from chipcompiler.utility.compressed_io import move_file_atomic
 
 EMIR_REPORTER_DIRECTORY = "emir_reporter"
+SYNTHETIC_TECHNOLOGY_NAME = names.SYNTHETIC_TECHNOLOGY_NAME
+technology_is_synthetic = names.technology_is_synthetic
 
 
 def discard_ir_snapshot(data_dir: str | Path) -> None:
@@ -224,7 +227,7 @@ def read_supply_coverage(path: Path, *, allow_unmapped: bool) -> SupplyCoverage:
         "unmapped_power_current_a": measure("unmapped_power_current_a"),
         "unmapped_ground_current_a": measure("unmapped_ground_current_a"),
         "supplies_without_both_contacts": int(missing)
-        if missing is not None and missing.is_integer()
+        if missing is not None and float(missing).is_integer()
         else None,
     }
 

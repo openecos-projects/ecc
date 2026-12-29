@@ -1,14 +1,13 @@
 #!/usr/bin/env python
 from pathlib import Path
 
-from chipcompiler.data import StepMetrics, Workspace, YosysStep
+from chipcompiler.analysis.qor.power import read_sta_power_summary_json
+from chipcompiler.data.artifacts.names import POST_SYNTHESIS_STA_CORNER, STA_POWER_SUMMARY_FILENAME
+from chipcompiler.data.step import StepMetrics
+from chipcompiler.data.workspace.layout import YosysStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.tools.ecc.metrics import save_step_metrics
 from chipcompiler.tools.ecc.qor_gates import qor_number
-from chipcompiler.tools.ecc.sta_qor import (
-    POST_SYNTHESIS_STA_CORNER,
-    STA_POWER_SUMMARY_FILENAME,
-    read_sta_power_summary_json,
-)
 from chipcompiler.utility import dict_to_str, json_read
 
 
@@ -75,3 +74,18 @@ def build_step_metrics(workspace: Workspace, step: YosysStep) -> StepMetrics | N
     if save_step_metrics(workspace, step, step_metrics):
         return step_metrics
     return None
+
+
+def add_synthesis_run_facts(workspace: Workspace, step: YosysStep) -> bool:
+    """Enrich the workspace copy after completion without re-extracting synthesis metrics."""
+    from chipcompiler.tools.ecc.measurements.publication import save_qor_metrics, save_qor_summary
+    from chipcompiler.tools.ecc.measurements.records import add_run_facts
+
+    metrics = json_read(step.analysis.qor_metrics or "")
+    if not metrics:
+        return False
+    add_run_facts(step, metrics)
+    step_metrics = StepMetrics()
+    return save_qor_metrics(
+        workspace, step, step_metrics, qor_metrics=metrics
+    ) and save_qor_summary(workspace, step, step_metrics, qor_metrics=metrics)

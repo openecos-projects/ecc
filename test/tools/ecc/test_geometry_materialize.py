@@ -11,11 +11,11 @@ import pytest
 
 from chipcompiler.data import OriginDesign, Workspace
 from chipcompiler.data.handshake import StepInputs, StepRequest, write_request
+from chipcompiler.engine.workspace import geometry_materialize as materialize
 from chipcompiler.engine.workspace.edit import worker
+from chipcompiler.engine.workspace.geometry_materialize import materialize_step_geometry
 from chipcompiler.tools import geometry_display
-from chipcompiler.tools.ecc import geometry_materialize as materialize
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
-from chipcompiler.tools.ecc.geometry_materialize import materialize_step_geometry
 from chipcompiler.tools.ecc.runner import _save_geometry_snapshot
 from chipcompiler.tools.geometry import CLOCK_TREE_FILES, read_manifest, validate_manifest
 from chipcompiler.utility.workspace_lock import workspace_lock

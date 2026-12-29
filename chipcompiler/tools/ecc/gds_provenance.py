@@ -2,7 +2,8 @@
 
 from pathlib import Path
 
-from chipcompiler.data import EccStep, Workspace
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.utility import json_read, json_write
 from chipcompiler.utility.compressed_io import link_or_copy_atomic
 
@@ -10,7 +11,8 @@ from .gds_merge import (
     _file_sha256,
     gds_merge_metadata_path,
     harden_gds_merge_advisory,
-    workspace_gds_libraries,
+    missing_declared_gds_paths,
+    workspace_gds_sources,
 )
 from .geometry_reuse import accepted_design
 
@@ -30,7 +32,11 @@ def _identity(workspace: Workspace, layout: Path, merge: dict) -> dict:
         db_lefs = (db_cfg.get("INPUT") or {}).get("lef_paths") if isinstance(db_cfg, dict) else None
         if isinstance(db_lefs, list) and db_lefs:
             lefs = [*([pdk.tech] if pdk.tech else []), *(Path(p) for p in db_lefs if p)]
-    libraries = workspace_gds_libraries(workspace)
+    missing = missing_declared_gds_paths(workspace)
+    if missing:
+        raise ValueError(f"Declared PDK GDS libraries are missing: {', '.join(missing)}")
+    base, discovered = workspace_gds_sources(workspace)
+    libraries = [*base, *discovered]
     if not libraries:
         raise ValueError("Missing GDS libraries")
     return {
@@ -40,6 +46,10 @@ def _identity(workspace: Workspace, layout: Path, merge: dict) -> dict:
         "mapping_sha256": _file_sha256(pdk.mapping_file),
         "lef_sha256": [_file_sha256(path) for path in lefs],
         "gds_library_sha256": [_file_sha256(path) for path in libraries],
+        "discovered_macro_gds": [
+            {"sha256": _file_sha256(path), "masters": sorted(masters)}
+            for path, masters in discovered.items()
+        ],
         "merge": merge,
     }
 
@@ -57,7 +67,7 @@ def record_filler_provenance(workspace: Workspace, step: EccStep) -> None:
         identity = _identity(workspace, step.output.def_, merge)
         if not json_write(sidecar, identity):
             raise OSError(f"Cannot write {sidecar}")
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         workspace.logger.warning("Filler GDS reuse unavailable: %s", exc)
 
 
@@ -88,6 +98,6 @@ def reuse_filler_gds(workspace: Workspace, step: EccStep) -> bool:
         ):
             raise OSError("Cannot publish Harden GDS metadata")
         return True
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         workspace.logger.warning("Cannot reuse Filler GDS: %s", exc)
         return False

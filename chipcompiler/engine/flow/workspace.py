@@ -5,21 +5,11 @@ import os
 from contextlib import suppress
 from pathlib import Path
 
-from chipcompiler.data import (
-    LEC_STEP_TOOLS,
-    EccOutput,
-    FlowStepCategory,
-    SkippableStepEnum,
-    StateEnum,
-    StepBaseEnum,
-    StepEnum,
-    ToolName,
-    Workspace,
-    WorkspaceStep,
-    default_flow_step_category,
+from chipcompiler.analysis.diagnostics.failure import (
+    step_failure,
 )
+from chipcompiler.data.flow.controls import skip_display_plots_requested
 from chipcompiler.data.flow.document import FlowStepEntry, load_flow_document
-from chipcompiler.data.flow.ledger import ledger_lock
 from chipcompiler.data.flow.policy import (
     FlowInputResolver,
 )
@@ -28,19 +18,29 @@ from chipcompiler.data.step import (
     next_step_index,
     recorded_step_directory,
 )
-from chipcompiler.data.step.failure import (
-    FailureKind,
-    StepFailure,
-    step_failure,
+from chipcompiler.data.step.failure_types import FailureKind, StepFailure
+from chipcompiler.data.step.notice_types import StepNotice
+from chipcompiler.data.types import (
+    LEC_STEP_TOOLS,
+    FlowStepCategory,
+    SkippableStepEnum,
+    StateEnum,
+    StepBaseEnum,
+    StepEnum,
+    ToolName,
+    default_flow_step_category,
 )
-from chipcompiler.data.step.notices import StepNotice
+from chipcompiler.data.workspace.layout import EccOutput
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.data.workspace.sdc_inputs import clock_frequency
-from chipcompiler.engine import EngineDB
-from chipcompiler.engine.signoff import (
-    SignoffPackageCollector,
+from chipcompiler.engine.db import EngineDB
+from chipcompiler.engine.signoff.collector import SignoffPackageCollector
+from chipcompiler.engine.signoff.models import (
     SignoffPackageOptions,
     SignoffPackageResult,
 )
+from chipcompiler.storage.ledger.writer import ledger_lock
+from chipcompiler.tools.chain import apply_info_spef_override, chain_inputs
 from chipcompiler.tools.geometry import SNAPSHOT_STEPS, is_geometry_artifact_ready
 from chipcompiler.utility import file_digest
 
@@ -155,7 +155,7 @@ class FlowWorkspace:
         """
         save flow to workspace json
         """
-        from chipcompiler.data.flow.ledger import save_ledger
+        from chipcompiler.storage.ledger.writer import save_ledger
 
         return save_ledger(self.workspace.flow)
 
@@ -189,7 +189,7 @@ class FlowWorkspace:
         failure: StepFailure | None = None,
         notices: list[StepNotice] | None = None,
     ) -> bool:
-        from chipcompiler.data.flow.ledger import set_flow_state
+        from chipcompiler.storage.ledger.writer import set_flow_state
 
         return set_flow_state(
             self.workspace.flow,
@@ -205,7 +205,7 @@ class FlowWorkspace:
         )
 
     def clear_states(self) -> bool:
-        from chipcompiler.data.flow.ledger import clear_flow_states
+        from chipcompiler.storage.ledger.writer import clear_flow_states
 
         return clear_flow_states(self.workspace.flow, persist=self.save)
 
@@ -213,7 +213,7 @@ class FlowWorkspace:
         """
         check all steps success
         """
-        from chipcompiler.data import StateEnum
+        from chipcompiler.data.types import StateEnum
 
         for step in self.workspace.flow.data.get("steps", []):
             if step["state"] != StateEnum.Success.value:
@@ -235,7 +235,7 @@ class FlowWorkspace:
         )
 
     def _should_save_layout_image(self) -> bool:
-        return True
+        return not skip_display_plots_requested(self.workspace)
 
     def check_step_result(self, workspace_step: WorkspaceStep):
         """
@@ -258,6 +258,39 @@ class FlowWorkspace:
                 gate_verilog=getattr(step_input, "gate_verilog", None),
                 base_dir=self.workspace.directory if self.workspace is not None else None,
             )
+        from chipcompiler.tools.registry import get_tool_manifest
+
+        plugin_manifest = get_tool_manifest(str(workspace_step.tool or ""))
+        if plugin_manifest is not None and plugin_manifest.distribution == "plugin":
+            has_declared = bool(output.def_ or output.verilog)
+            if has_declared:
+                return bool(
+                    (not output.def_ or os.path.exists(output.def_))
+                    and (not output.verilog or os.path.exists(output.verilog))
+                )
+            if workspace_step.directory:
+                from chipcompiler.runtime.protocol.termination import get_active_attempt_id
+                from chipcompiler.storage.generation.store import GenerationStore
+
+                step_dir = Path(workspace_step.directory)
+                store = GenerationStore(step_dir, str(workspace_step.name or "step"))
+                active_att = get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID")
+                if active_att:
+                    staging_dir = store.staging_root / active_att
+                    if staging_dir.is_dir():
+                        has_staged_file = any(
+                            p.is_file() and not p.is_symlink() and p.stat().st_size > 0
+                            for p in staging_dir.rglob("*")
+                            if "logs" not in p.relative_to(staging_dir).parts
+                        )
+                        if has_staged_file:
+                            return True
+                    # F02 / R6-04: Never let an earlier Head satisfy an empty current staging
+                    # attempt!
+                    head = store.read_head()
+                    return head is not None and head.active_generation_id == active_att
+                return store.read_head() is not None
+            return False
         match workspace_step.name:
             case StepEnum.SYNTHESIS.value:
                 if os.path.exists(output.verilog or ""):
@@ -354,7 +387,6 @@ class FlowWorkspace:
         resolver = FlowInputResolver(records)
         for index, step in enumerate(records):
             input_source = resolver.input_source(index)
-            from chipcompiler.engine.step.chain import chain_inputs
             from chipcompiler.tools import create_step
 
             inputs = chain_inputs(
@@ -376,8 +408,6 @@ class FlowWorkspace:
             )
             # save workspace step
             if eda_step is not None:
-                from chipcompiler.engine.step.chain import apply_info_spef_override
-
                 apply_info_spef_override(step, eda_step)
                 rcx_step = resolver.created_step(StepEnum.RCX.value)
                 if (

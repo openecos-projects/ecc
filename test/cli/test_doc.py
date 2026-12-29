@@ -9,7 +9,7 @@ from chipcompiler.cli.core.docs import guides_root
 
 
 def test_guides_root_points_at_repository_docs_in_dev_mode():
-    repo_docs = Path(__file__).parents[2] / "chipcompiler" / "docs"
+    repo_docs = Path(__file__).parents[2] / "docs" / "guides"
 
     assert guides_root() == repo_docs
     assert (guides_root() / "ecc-config-ref.en.md").is_file()
@@ -29,12 +29,40 @@ def test_ug_guide_documents_the_doc_command_in_both_languages():
         assert "ecc doc config" in text
 
 
-def test_doc_config_plain_is_byte_identical_to_the_guide_file(capsysbinary):
-    rc = cli_main.run(["doc", "config", "--plain"])
+@pytest.mark.parametrize("topic", docs.GUIDE_STEMS)
+@pytest.mark.parametrize("lang", [None, "cn"])
+def test_doc_plain_is_byte_identical_to_the_guide_file(capsysbinary, topic, lang):
+    args = ["doc", topic, "--plain"]
+    if lang is not None:
+        args.extend(["--lang", lang])
+    rc = cli_main.run(args)
 
     out = capsysbinary.readouterr().out
     assert rc == 0
-    assert out == (guides_root() / "ecc-config-ref.en.md").read_bytes()
+    assert out == (guides_root() / docs.guide_filename(topic, lang or "en")).read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("lang", "filename"),
+    [
+        ("en", "project-tuning.en.md"),
+        ("cn", "project-tuning.md"),
+    ],
+)
+def test_frozen_tuning_guide_uses_the_packaged_language_file(
+    tmp_path, monkeypatch, capsysbinary, lang, filename
+):
+    guide = tmp_path / "docs/guides" / filename
+    guide.parent.mkdir(parents=True)
+    expected = (guides_root() / filename).read_bytes()
+    guide.write_bytes(expected)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+
+    assert cli_main.run(["doc", "tuning", "--lang", lang, "--plain"]) == 0
+    assert capsysbinary.readouterr().out == expected
+    guide.write_bytes(b"\xff")
+    assert cli_main.run(["doc", "tuning", "--lang", lang]) == 1
+    assert filename.encode() in capsysbinary.readouterr().err
 
 
 def test_doc_plain_preserves_crlf_line_endings(tmp_path, monkeypatch, capsysbinary):
@@ -69,9 +97,13 @@ def test_rendered_output_survives_non_utf8_stdout_via_plain_fallback(tmp_path, m
     assert "Error:" in captured.err
 
 
-def test_doc_uses_packaged_docs_when_frozen(tmp_path, monkeypatch, capsys):
-    guide = tmp_path / "docs" / "ecc-config-ref.en.md"
-    guide.parent.mkdir()
+@pytest.mark.parametrize("folder", ["docs", "docs/guides"])
+def test_doc_uses_packaged_docs_when_frozen(tmp_path, monkeypatch, capsys, folder):
+    guide = tmp_path / folder / "ecc-config-ref.en.md"
+    guide.parent.mkdir(parents=True)
+    example = tmp_path / "docs/examples/gcd/gcd.v"
+    example.parent.mkdir(parents=True)
+    example.write_bytes(b"module gcd; endmodule")
     guide.write_text("# Packaged guide\n", encoding="utf-8")
     monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
 
@@ -80,6 +112,7 @@ def test_doc_uses_packaged_docs_when_frozen(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert rc == 0
     assert out == "# Packaged guide\n"
+    assert docs.bundled_example_path("gcd") == example
 
 
 def test_missing_guide_resource_fails_with_exit_1(tmp_path, monkeypatch, capsys):
@@ -166,6 +199,7 @@ def test_doc_pager_defaults_less_and_restores_the_environment(monkeypatch, capsy
     "argv",
     [
         ["doc", "bogus"],
+        ["doc", "agent"],
         ["doc", "dev"],
         ["doc", "CONFIG"],
         ["doc"],

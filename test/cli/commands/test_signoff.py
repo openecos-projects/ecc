@@ -29,7 +29,7 @@ def workspace_stub(monkeypatch):
         seen.load_path = path
         return workspace
 
-    monkeypatch.setattr("chipcompiler.data.load_workspace", fake_load_workspace)
+    monkeypatch.setattr("chipcompiler.storage.workspace.load_workspace", fake_load_workspace)
     return SimpleNamespace(seen=seen, workspace=workspace)
 
 
@@ -156,7 +156,7 @@ class TestSignoffInspect:
         self, tmp_path, capsys, monkeypatch, create_cli_project, plain_records
     ):
         monkeypatch.setattr(
-            "chipcompiler.data.load_workspace",
+            "chipcompiler.storage.workspace.load_workspace",
             lambda _path: pytest.fail("missing workspaces must be rejected before workspace load"),
         )
 

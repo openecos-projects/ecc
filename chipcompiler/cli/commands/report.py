@@ -5,6 +5,7 @@ import typer
 from chipcompiler.cli.command_handlers import report as report_handlers
 from chipcompiler.cli.command_handlers import report_project as project_handlers
 from chipcompiler.cli.command_handlers import report_snapshot as snapshot_handlers
+from chipcompiler.cli.commands.quality import quality_cmd
 from chipcompiler.cli.core.apps import create_app
 from chipcompiler.cli.core.inputs import (
     ReportChecklistInput,
@@ -25,8 +26,12 @@ from chipcompiler.cli.core.project_report_inputs import ReportProjectInput
 from chipcompiler.cli.core.snapshot_inputs import ReportSnapshotInput
 
 report_app = create_app(
-    help="Generate design-summary, QoR score, checklist, step reports, and saved snapshots"
+    help="Review project tuning, QoR, checklists and step evidence or save reports and snapshots"
 )
+
+report_app.command("tuning")(quality_cmd)
+# Existing clients use the original spelling and the same JSON envelope.
+report_app.command("quality", hidden=True)(quality_cmd)
 
 OutputPathOption = Annotated[
     str | None,
@@ -80,10 +85,17 @@ def snapshot_cmd(
     _finish("snapshot", command_input, snapshot_handlers.snapshot)
 
 
-@report_app.command("qor", help="Show the overall QoR score report")
+@report_app.command("qor", help="Write a QoR report and optionally compare a baseline workspace")
 def qor_cmd(
     *,
     output_path: OutputPathOption = None,
+    compare: Annotated[
+        str | None,
+        typer.Option(
+            "--compare",
+            help="Baseline workspace name or path to compare QoR delta against",
+        ),
+    ] = None,
     project: ProjectOption = None,
     workspace: WorkspaceOption = None,
     plain: PlainOption = False,
@@ -94,6 +106,7 @@ def qor_cmd(
         project=project_options(project),
         workspace=workspace,
         output_path=output_path,
+        compare=compare,
     )
     _finish("qor", command_input, report_handlers.qor)
 

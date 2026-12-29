@@ -5,7 +5,9 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.data import EccStep, StepEnum, Workspace
+from chipcompiler.data.types import StepEnum
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.utility import JsonReadError, json_read_strict, json_write
 from chipcompiler.utility.compressed_io import compress_file_atomic, move_file_atomic
 from chipcompiler.utility.path import optional_path

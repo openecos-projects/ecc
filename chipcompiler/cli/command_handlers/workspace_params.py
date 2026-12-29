@@ -3,6 +3,13 @@
 from contextlib import contextmanager
 from pathlib import Path
 
+from chipcompiler.cli.command_handlers.param_step_values import (
+    ParameterContext,
+    parameter_metadata,
+    plain_support_fields,
+    support_fields,
+    workspace_context,
+)
 from chipcompiler.cli.core.errors import CommandError, command_handler
 from chipcompiler.cli.core.line_records import json_literal
 from chipcompiler.cli.core.output import disclosure_cmd
@@ -66,11 +73,16 @@ def param_show(args, ctx: CommandContext) -> CommandResult:
     try:
         with _query_workspace(ctx) as workspace:
             value = workspace_param_value(workspace, schema, step=step)
+            record = _record(ctx, _key(schema, step), value, "workspace")
+            if ctx.output_mode == OutputMode.JSON:
+                record.update(
+                    support_fields(schema, workspace_context(workspace), step, value=value)
+                )
     except ValueError as exc:
         return CommandResult.err(
             [error_record("workspace_param_refresh_required", param=args.key, reason=str(exc))]
         )
-    return CommandResult.ok([_record(ctx, _key(schema, step), value, "workspace")])
+    return CommandResult.ok([record])
 
 
 @command_handler
@@ -107,6 +119,11 @@ def _list_workspace_params(args, ctx: CommandContext, workspace) -> CommandResul
         return CommandResult.err([error_record("unknown_step", step=args.step)], exit_code=1)
     first_step = str(flow_steps[0]["name"]) if flow_steps else ""
     pdk = str(workspace.parameters.data.get("pdk") or "") or None
+    context = (
+        workspace_context(workspace)
+        if ctx.output_mode in (OutputMode.JSON, OutputMode.PLAIN)
+        else None
+    )
     records = []
     for schema in list_schemas():
         if schema.pdk_target is not None:
@@ -114,7 +131,9 @@ def _list_workspace_params(args, ctx: CommandContext, workspace) -> CommandResul
         if not selected_step and is_step_scoped(schema):
             # Without a step, a step-scoped parameter lists its step values.
             for step in _listed_steps(workspace, schema, show_all=bool(args.all)):
-                records.append(_list_row(ctx, workspace, schema, step, pdk, qualified=True))
+                records.append(
+                    _list_row(ctx, workspace, schema, step, pdk, context, qualified=True)
+                )
             continue
         if not args.all and schema.param not in overrides:
             continue
@@ -128,6 +147,7 @@ def _list_workspace_params(args, ctx: CommandContext, workspace) -> CommandResul
                     schema,
                     canonical_step or None,
                     pdk,
+                    context,
                     status="workspace" if schema.param in overrides else "base",
                 )
             )
@@ -182,7 +202,7 @@ def _snapshot_transaction(workspace) -> dict:
     """
     from pathlib import Path
 
-    from chipcompiler.data.workspace import workspace_config_paths
+    from chipcompiler.data.workspace.paths import workspace_config_paths
 
     workspace_dir = Path(workspace.directory)
     paths = [
@@ -236,7 +256,8 @@ def _mutate(
     *,
     resolve_value=None,
 ) -> CommandResult:
-    from chipcompiler.data import refresh_workspace_config, save_parameter
+    from chipcompiler.data.parameter import save_parameter
+    from chipcompiler.data.workspace.refresh import refresh_workspace_config
     from chipcompiler.engine import EngineFlow, rerun
     from chipcompiler.utility.workspace_lock import workspace_lock
 
@@ -305,9 +326,7 @@ def _mutate(
                 )
             try:
                 refresh_workspace_config(workspace)
-                from chipcompiler.data.flow.options import (
-                    sync_flow_options_projection,
-                )
+                from chipcompiler.storage.ledger.options import sync_flow_options_projection
 
                 sync_flow_options_projection(workspace, persist=True)
                 if schema.param == "macro.placements":
@@ -441,6 +460,7 @@ def _list_row(
     schema,
     step: str | None,
     pdk: str | None,
+    context: ParameterContext | None,
     *,
     status: str | None = None,
     qualified: bool = False,
@@ -454,12 +474,19 @@ def _list_row(
         )
         status = "workspace" if edited else "base"
     if ctx.output_mode != OutputMode.PLAIN:
-        return _record(ctx, _key(schema, step if qualified else None), value, status)
+        record = _record(ctx, _key(schema, step if qualified else None), value, status)
+        if context is not None:
+            record.update(parameter_metadata(schema, value, pdk, context, step))
+            record["default"] = workspace_param_default(workspace, schema)
+            record["source"] = status
+        return record
     record = _line_record(
         ctx, schema, value, workspace_param_default(workspace, schema), status, pdk
     )
     if step is not None:
         record["step_id"] = step
+    if context is not None:
+        record.update(plain_support_fields(schema, context, step, value=value))
     return record
 
 
@@ -523,7 +550,7 @@ def _query_workspace(ctx: CommandContext):
 
 def _load_workspace(ctx: CommandContext, *, read_only: bool = False):
     _workspace_scope_error(ctx)
-    from chipcompiler.data import load_workspace
+    from chipcompiler.storage.workspace import load_workspace
 
     try:
         workspace = (

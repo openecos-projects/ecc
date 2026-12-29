@@ -119,7 +119,9 @@ def test_workspace_lists_mode_dependent_pdn_defaults(
     config_path = Path(workspace.directory) / "floorplan_ecc.json"
     config_path.write_text(json.dumps(floorplan))
     workspace.config["floorplan"] = config_path
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _, **_kwargs: workspace)
+    monkeypatch.setattr(
+        "chipcompiler.storage.workspace.load_workspace", lambda _, **_kwargs: workspace
+    )
 
     assert (
         cli_main.run(
@@ -156,8 +158,12 @@ def test_replay_cli_parameter_persists_without_invalidating_or_reordering_flow(
     _write_manifest(project_dir)
     workspace = _workspace(Path(project_dir) / "baseline")
     before = deepcopy(workspace.flow.data["steps"])
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _, **_kwargs: workspace)
-    monkeypatch.setattr("chipcompiler.data.refresh_workspace_config", lambda _: True)
+    monkeypatch.setattr(
+        "chipcompiler.storage.workspace.load_workspace", lambda _, **_kwargs: workspace
+    )
+    monkeypatch.setattr(
+        "chipcompiler.data.workspace.refresh.refresh_workspace_config", lambda _: True
+    )
     monkeypatch.setattr("chipcompiler.engine.EngineFlow", _Flow)
     assert (
         cli_main.run(
@@ -193,7 +199,7 @@ def test_workspace_sta_setting_replays_into_config(
     create_cli_project, monkeypatch, parameter, key, setting, invalid
 ):
     from chipcompiler.data.workspace.config_overrides import apply_config_overrides
-    from chipcompiler.data.workspace.tool_configs import tool_config
+    from test.tools.ecc.sta_requests import sta_config
 
     project_dir = create_cli_project()
     workspace_dir = Path(project_dir) / "baseline"
@@ -203,13 +209,14 @@ def test_workspace_sta_setting_replays_into_config(
         {"name": "sta", "state": "Success", "runtime": "", "peak memory (mb)": 0}
     )
     config_path = workspace_dir / "sta.json"
-    configs = Path(__file__).resolve().parents[3] / "chipcompiler/tools/ecc/configs"
-    initial = tool_config(configs, "sta_ecc.json", PDK(name="ics55", version="v2"))
-    config_path.write_text(json.dumps(initial))
+    config = sta_config()
+    config_path.write_text(json.dumps(config))
     workspace.config["sta"] = config_path
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _, **_kwargs: workspace)
     monkeypatch.setattr(
-        "chipcompiler.data.refresh_workspace_config",
+        "chipcompiler.storage.workspace.load_workspace", lambda _, **_kwargs: workspace
+    )
+    monkeypatch.setattr(
+        "chipcompiler.data.workspace.refresh.refresh_workspace_config",
         lambda current: apply_config_overrides(current.config, current.parameters.data),
     )
     monkeypatch.setattr("chipcompiler.engine.EngineFlow", _Flow)
@@ -229,7 +236,7 @@ def test_workspace_sta_setting_replays_into_config(
         )
         == 0
     )
-    assert json.loads(config_path.read_text()) == {**initial, key: setting}
+    assert json.loads(config_path.read_text()) == {**config, key: setting}
     assert workspace.flow.data["steps"][-1]["state"] == "Unstart"
     assert workspace.parameters.data["config_overrides"] == {"sta": {key: setting}}
     before = workspace.parameters.path.read_bytes()
@@ -261,8 +268,12 @@ def test_workspace_param_set_persists_and_invalidates_suffix(
     workspace_dir = Path(project_dir) / "baseline"
     _write_manifest(project_dir)
     workspace = _workspace(workspace_dir)
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path, **_kwargs: workspace)
-    monkeypatch.setattr("chipcompiler.data.refresh_workspace_config", lambda _workspace: None)
+    monkeypatch.setattr(
+        "chipcompiler.storage.workspace.load_workspace", lambda _path, **_kwargs: workspace
+    )
+    monkeypatch.setattr(
+        "chipcompiler.data.workspace.refresh.refresh_workspace_config", lambda _workspace: None
+    )
     monkeypatch.setattr("chipcompiler.engine.EngineFlow", _Flow)
 
     rc = cli_main.run(
@@ -321,12 +332,16 @@ def test_workspace_param_refresh_failure_rolls_back_params(
     derived_manifest = workspace_dir / "home" / "config-derived-manifest.json"
     derived_manifest.write_text('{"files":{"cts_ecc.json":{"sha256":"before"}}}')
     manifest_before = derived_manifest.read_bytes()
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path, **_kwargs: workspace)
+    monkeypatch.setattr(
+        "chipcompiler.storage.workspace.load_workspace", lambda _path, **_kwargs: workspace
+    )
 
     def fail_refresh(_workspace):
         raise RuntimeError("config regeneration exploded")
 
-    monkeypatch.setattr("chipcompiler.data.refresh_workspace_config", fail_refresh)
+    monkeypatch.setattr(
+        "chipcompiler.data.workspace.refresh.refresh_workspace_config", fail_refresh
+    )
     monkeypatch.setattr("chipcompiler.engine.EngineFlow", _Flow)
 
     rc = cli_main.run(
@@ -369,7 +384,9 @@ def test_workspace_param_list_honors_step_filter(
     workspace.parameters.data["workspace_param_overrides"] = [
         {"key": "place.target_density", "baseline": 0.2, "value": 0.65}
     ]
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path, **_kwargs: workspace)
+    monkeypatch.setattr(
+        "chipcompiler.storage.workspace.load_workspace", lambda _path, **_kwargs: workspace
+    )
 
     rc = cli_main.run(
         [
@@ -398,7 +415,9 @@ def test_workspace_param_list_rejects_unknown_step(
     workspace_dir = Path(project_dir) / "baseline"
     _write_manifest(project_dir)
     workspace = _workspace(workspace_dir)
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path, **_kwargs: workspace)
+    monkeypatch.setattr(
+        "chipcompiler.storage.workspace.load_workspace", lambda _path, **_kwargs: workspace
+    )
 
     rc = cli_main.run(
         [
@@ -429,7 +448,9 @@ def test_workspace_param_list_matches_first_step_configuration(
     workspace_dir = Path(project_dir) / "baseline"
     _write_manifest(project_dir)
     workspace = _workspace(workspace_dir)
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path, **_kwargs: workspace)
+    monkeypatch.setattr(
+        "chipcompiler.storage.workspace.load_workspace", lambda _path, **_kwargs: workspace
+    )
 
     rc = cli_main.run(
         [
@@ -468,7 +489,9 @@ def test_workspace_param_list_hydrates_persisted_flow_ledger(
     assert workspace.flow.path is not None
     workspace.flow.path.parent.mkdir(parents=True, exist_ok=True)
     workspace.flow.path.write_text(json.dumps(flow_data), encoding="utf-8")
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _path, **_kwargs: workspace)
+    monkeypatch.setattr(
+        "chipcompiler.storage.workspace.load_workspace", lambda _path, **_kwargs: workspace
+    )
 
     rc = cli_main.run(
         [
@@ -503,8 +526,12 @@ def test_snapshot_toggle_persists_without_invalidating_successful_steps(
     workspace.parameters.data["geometry"] = {"clock_tree": True}
     workspace.flow.data["options"] = {"custom": "retained", "geometry": {"custom": "retained"}}
     steps = deepcopy(workspace.flow.data["steps"])
-    monkeypatch.setattr("chipcompiler.data.load_workspace", lambda _, **_kwargs: workspace)
-    monkeypatch.setattr("chipcompiler.data.refresh_workspace_config", lambda _: None)
+    monkeypatch.setattr(
+        "chipcompiler.storage.workspace.load_workspace", lambda _, **_kwargs: workspace
+    )
+    monkeypatch.setattr(
+        "chipcompiler.data.workspace.refresh.refresh_workspace_config", lambda _: None
+    )
     monkeypatch.setattr("chipcompiler.engine.EngineFlow", _Flow)
 
     for arguments, enabled in [

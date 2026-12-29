@@ -16,6 +16,7 @@ from chipcompiler.tools.ecc import ECCToolsModule, runner
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.clock_tree import clock_tree_stage_for_step
 from chipcompiler.tools.ecc.defview import run_defview
+from chipcompiler.tools.ecc.execution import database
 from chipcompiler.tools.geometry import is_geometry_artifact_ready
 from chipcompiler.utility import json_write
 from test.flow_fixture import current_flow_document
@@ -149,7 +150,7 @@ def test_headless_stage_only_completion_and_projection(
     tmp_path, native_snapshot, monkeypatch, step_name
 ):
     monkeypatch.setenv("ECC_GEOMETRY_MODE", "headless")
-    monkeypatch.setattr(runner, "publish_reused_geometry", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(database, "publish_reused_geometry", Mock(side_effect=AssertionError))
     workspace = Workspace(
         directory=tmp_path,
         design=OriginDesign(name="chip"),
@@ -276,3 +277,46 @@ def test_routing_replay_is_independent_of_automatic_snapshot(
         manifest = json.loads((root / pointer["manifest"]).read_text())
         assert manifest["frames"]
         assert ("shared_geometry" in manifest) is snapshot
+
+
+@pytest.mark.parametrize("skip", [False, True], ids=["default", "skip-display"])
+def test_display_policy_keeps_geometry_and_feature_extraction(tmp_path, native_snapshot, skip):
+    workspace = Workspace(
+        directory=tmp_path,
+        design=OriginDesign(name="gcd", top_module="gcd"),
+        parameters=Parameters(data={"skip_display_plots": skip}),
+    )
+    step = build_step(workspace, StepEnum.ROUTING.value, None, None)
+    build_step_space(step)
+    assert runner.save_data(workspace, step, native_snapshot)
+    assert step.output.geometry_manifest is not None
+    assert step.output.geometry_manifest.is_file()
+    assert native_snapshot.geometry_snapshot_save.call_args.kwargs["thumbnail_path"] == (
+        None if skip else step.output.image
+    )
+    native_snapshot.feature_step.assert_called_once_with(
+        step=step.name, json_path=step.feature.step
+    )
+    native_snapshot.report_summary.assert_called_once_with(path=step.report.db)
+
+
+def test_harden_layout_omits_thumbnail_only(tmp_path, native_snapshot):
+    from chipcompiler.tools.ecc.harden_layout import save_harden_layout
+
+    workspace = Workspace(
+        directory=tmp_path,
+        design=OriginDesign(name="gcd", top_module="gcd"),
+        parameters=Parameters(data={"skip_display_plots": True}),
+    )
+    step = build_step(workspace, StepEnum.HARDEN.value, None, None)
+    build_step_space(step)
+    if step.output.image is not None:
+        step.output.image.write_text("stale thumbnail")
+    save_harden_layout(workspace, step, native_snapshot)
+    native_snapshot.geometry_snapshot_save.assert_called_once_with(
+        output_dir=step.output.geometry,
+        thumbnail_path=None,
+    )
+    assert step.output.geometry_manifest is not None
+    assert step.output.geometry_manifest.is_file()
+    assert step.output.image is None or not step.output.image.exists()

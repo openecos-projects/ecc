@@ -10,9 +10,11 @@ import os
 import zlib
 from pathlib import Path
 
-from chipcompiler.data import EccStep, StepEnum, ToolName, Workspace, WorkspaceStep
 from chipcompiler.data.step import STEP_DIRECTORIES
 from chipcompiler.data.step.cleanup import unlink_owned_file, validated_step_subdir
+from chipcompiler.data.types import StepEnum, ToolName
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.utility.compressed_io import link_or_copy_atomic, verify_gzip_file
 from chipcompiler.utility.path import path_is_within
 

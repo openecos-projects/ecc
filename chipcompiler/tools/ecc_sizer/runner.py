@@ -2,11 +2,13 @@ import logging
 import os
 import shutil
 import signal
-import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
-from chipcompiler.data import EccOutput, EccStep, StateEnum, StepEnum, Workspace
+from chipcompiler.data.types import StateEnum, StepEnum
+from chipcompiler.data.workspace.layout import EccOutput, EccStep
+from chipcompiler.data.workspace.models import Workspace
+from chipcompiler.runtime.protocol.termination import FATAL_NATIVE_SIGNAL_CODES
 from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context
 from chipcompiler.tools.ecc_dreamplace.runner import legalize_layout, refine_layout_timing_dp
@@ -39,7 +41,9 @@ logger = logging.getLogger(__name__)
 
 
 def _has_staging_outputs(step: EccStep) -> bool:
-    return os.path.exists(sizer_staging_def(step)) and os.path.exists(sizer_staging_verilog(step))
+    def_p = Path(sizer_staging_def(step))
+    v_p = Path(sizer_staging_verilog(step))
+    return def_p.is_file() and def_p.stat().st_size > 0 and v_p.is_file() and v_p.stat().st_size > 0
 
 
 # Native crash banners glibc/libstdc++ write to the inherited stderr before
@@ -85,24 +89,141 @@ def _run_sizer_pass(
     output_dir: str | Path,
     log_path: str | Path,
     label: str,
+    pass_id: str,
+    invocation_id: str,
 ) -> bool:
     """Run one Sizer pass and require it to produce fresh staging outputs."""
     from chipcompiler.replay.capture import anchor_native_capture
 
     anchor_native_capture()
-    result = subprocess.run(
-        get_sizer_command() + ["-env", str(env_path), "-f", str(cmd_path)],
-        cwd=str(output_dir),
-        stdout=None,
-        stderr=subprocess.STDOUT,
-        check=False,
+    from chipcompiler.runtime.protocol.invocation import InvocationSpec
+    from chipcompiler.runtime.protocol.termination import (
+        get_active_attempt_id,
     )
-    if result.returncode != 0 or not _has_staging_outputs(step):
+    from chipcompiler.runtime.spi.tool import get_active_managed_runner
+    from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner, record_invocation
+
+    cmd = get_sizer_command() + ["-env", str(env_path), "-f", str(cmd_path)]
+    active_runner = get_active_managed_runner()
+    attempt_id = str(
+        get_active_attempt_id() or os.environ.get("ECOS_ATTEMPT_ID") or f"att_{step.name}"
+    )
+    tool_result_path = None
+    if active_runner is not None:
+        from chipcompiler.storage.generation.store import GenerationStore
+
+        step_root = Path(step.directory) if step.directory else Path(output_dir)
+        step_id = step.name
+        tool_result_path = GenerationStore(step_root, step_id).tool_result_path(
+            attempt_id, pass_id, invocation_id
+        )
+    spec = InvocationSpec(
+        argv=tuple(cmd),
+        cwd=Path(output_dir),
+        step_id=step.name,
+        step_kind="timing_optimization",
+        capability="timing.repair@1",
+        tool_id="sizer",
+        tool_version="0.1.0-alpha",
+        attempt_id=attempt_id,
+        invocation_id=invocation_id,
+        pass_id=pass_id,
+        expects_tool_result_json=tool_result_path is not None,
+        tool_result_path=tool_result_path,
+        log_dir=(Path(log_path).parent if log_path else Path(output_dir)) / invocation_id,
+    )
+    # Standalone Sizer inherits the worker's live stdout. Only SPI attempts
+    # have a trusted staging directory and require tool-result.v1.json.
+    runner = (
+        active_runner
+        if active_runner is not None
+        else ProcessManagedToolRunner(merge_stderr=True, stdout_fd=1)
+    )
+    inv_report = runner.invoke(spec)
+    raw_rc = record_invocation(spec, inv_report)
+    if active_runner is not None and log_path:
+        try:
+            lp = Path(log_path)
+            lp.parent.mkdir(parents=True, exist_ok=True)
+            chunks: list[str] = []
+            for src in (inv_report.stdout_log_path, inv_report.stderr_log_path):
+                if src and src.is_file() and src.resolve() != lp.resolve():
+                    text = src.read_text(encoding="utf-8", errors="replace")
+                    if text:
+                        chunks.append(text)
+            if chunks:
+                with lp.open("a", encoding="utf-8") as fh:
+                    fh.write("\n".join(chunks) + "\n")
+        except OSError:
+            pass
+    managed_tool_result_ok = (
+        not spec.expects_tool_result_json or inv_report.tool_result_status == "ok"
+    )
+    invalid_result = spec.expects_tool_result_json and inv_report.tool_result_status not in {
+        "ok",
+        "failed",
+    }
+    term_rec = inv_report.termination_record
+    managed_timed_out = bool(inv_report.timed_out) or any(
+        isinstance(ev, dict)
+        and ev.get("reason") in {"step_timeout", "job_timeout", "wall_timeout", "startup_timeout"}
+        and ev.get("dispatch_state") in {"sent", "effective"}
+        for ev in (term_rec.get("stop_events") or ())
+    )
+    if raw_rc < 0:
+        from chipcompiler.data.step.failure_types import FailureKind
+        from chipcompiler.diagnostics.core.model import StepDiagnosticError, StructuredStepError
+
+        signum = -raw_rc
+        if managed_timed_out and signum not in FATAL_NATIVE_SIGNAL_CODES:
+            code = "resource.step_timeout"
+            err_kind = FailureKind.TOOL_ERROR.value
+            conf = "confirmed"
+        else:
+            code = FATAL_NATIVE_SIGNAL_CODES.get(signum, "step.killed")
+            err_kind = FailureKind.TOOL_CRASH.value
+            conf = "confirmed" if signum in FATAL_NATIVE_SIGNAL_CODES else "unknown"
+        reason = _termination_reason(raw_rc)
         logger.error(
-            "%s failed for step %s: %s, staging present=%s, fatal_log_line=%r",
+            "%s crashed for step %s: %s, fatal_log_line=%r",
             label,
             step.name,
-            _termination_reason(result.returncode),
+            reason,
+            _first_fatal_log_line(log_path),
+        )
+        raise StepDiagnosticError(
+            StructuredStepError(
+                code=code,
+                message=f"{label} terminated with {reason}",
+                kind=err_kind,
+                substage=label,
+                confidence=conf,
+                facts={
+                    "raw_returncode": raw_rc,
+                    "signal_number": signum,
+                    "pass": label,
+                },
+            )
+        )
+    if managed_timed_out or invalid_result:
+        from chipcompiler.diagnostics.core.model import StepDiagnosticError, StructuredStepError
+
+        reason = "timeout" if managed_timed_out else "missing or invalid tool result"
+        raise StepDiagnosticError(
+            StructuredStepError(
+                code="resource.step_timeout" if managed_timed_out else "tool.protocol_violation",
+                kind="tool_error",
+                message=f"{label} failed: {reason}",
+                substage=invocation_id,
+            )
+        )
+    if raw_rc != 0 or not managed_tool_result_ok or not _has_staging_outputs(step):
+        logger.error(
+            "%s failed for step %s: %s, tool_result_ok=%s, staging present=%s, fatal_log_line=%r",
+            label,
+            step.name,
+            _termination_reason(raw_rc),
+            managed_tool_result_ok,
             _has_staging_outputs(step),
             _first_fatal_log_line(log_path),
         )
@@ -245,7 +366,7 @@ def _run_hold_with_drv_recovery(
 ) -> bool:
     log_path = step.log.file or ""
 
-    def run_hold() -> bool:
+    def run_hold(invocation_id: str) -> bool:
         _delete_pass_outputs(step)
         reports.mark_hold_start()
         return _run_sizer_pass(
@@ -255,9 +376,11 @@ def _run_hold_with_drv_recovery(
             output_dir=reports.directory,
             log_path=log_path,
             label="Sizer FF hold repair",
+            pass_id="hold",
+            invocation_id=invocation_id,
         )
 
-    if not run_hold():
+    if not run_hold("hold_initial"):
         return False
     after_dp = parse_opensta_drv_summary(
         log_path, start_offset=reports.log_offset, section="Initial"
@@ -276,15 +399,17 @@ def _run_hold_with_drv_recovery(
             output_dir=reports.directory,
             log_path=log_path,
             label="Sizer post-DP DRV repair",
+            pass_id="drv",
+            invocation_id="drv_post_dp",
         ):
             return False
         reports.collect_slew(update_before=False)
         shutil.copy2(sizer_staging_def(step), sizer_setup_staging_def(step))
         shutil.copy2(sizer_staging_verilog(step), sizer_setup_staging_verilog(step))
-        if not run_hold():
+        if not run_hold("hold_after_drv"):
             return False
 
-    _try_pre_dp_hold(reports, before_dp, run_hold)
+    _try_pre_dp_hold(reports, before_dp, lambda: run_hold("hold_pre_dp"))
     return True
 
 
@@ -347,17 +472,24 @@ def run_step(
     prepare_timing_context(workspace, step)
     from chipcompiler.replay.capture import capture_step_database
 
-    capture_step_database(workspace, step)
+    capture_step_database(workspace, step, create_db_engine=ecc_runner.create_db_engine)
     reports = SizerReports(step, Path(output_dir))
     setup_log_offset = reports.log_offset
-    if not _run_sizer_pass(
-        env_path,
-        cmd_path,
-        step=step,
-        output_dir=output_dir,
-        log_path=log_path,
-        label="Sizer",
-    ):
+    try:
+        passed = _run_sizer_pass(
+            env_path,
+            cmd_path,
+            step=step,
+            output_dir=output_dir,
+            log_path=log_path,
+            label="Sizer",
+            pass_id="setup",
+            invocation_id="preplace" if is_preplace else "setup",
+        )
+    except Exception:
+        sub_flow.update_step(step_name=run_sizer_step, state=StateEnum.Imcomplete)
+        raise
+    if not passed:
         sub_flow.update_step(step_name=run_sizer_step, state=StateEnum.Imcomplete)
         return False
 
@@ -384,7 +516,9 @@ def run_step(
         from chipcompiler.replay.capture import capture_step_database
 
         reports.publish()
-        capture_step_database(workspace, step, final=True)
+        capture_step_database(
+            workspace, step, final=True, create_db_engine=ecc_runner.create_db_engine
+        )
         return True
 
     hold_libs = min_corner_libs(workspace)

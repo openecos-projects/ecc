@@ -1,12 +1,9 @@
 """Inspect, cancel, and reconcile manifest-managed ECC run processes."""
 
-from __future__ import annotations
-
 from pathlib import Path
 
-from chipcompiler.engine.interrupted_run import recover_interrupted_run
-from chipcompiler.project.manifest import load_manifest
 from chipcompiler.project.manifest_write import manifest_lock, update_manifest_locked
+from chipcompiler.project.records.manifest import load_manifest
 from chipcompiler.project.runtime_processes import (
     RuntimeProcessError,
     identity_is_live,
@@ -16,6 +13,7 @@ from chipcompiler.project.runtime_processes import (
     validate_runtime_entry,
     write_run_result,
 )
+from chipcompiler.storage.ledger.recovery import recover_interrupted_run
 from chipcompiler.utility.workspace_lock import workspace_lock
 
 

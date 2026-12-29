@@ -8,7 +8,7 @@ from chipcompiler.cli.core.inputs import WorkspaceImportInput, WorkspaceListInpu
 from chipcompiler.cli.core.output import disclosure_cmd
 from chipcompiler.cli.core.records import error_record, manifest_error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
-from chipcompiler.project.manifest import (
+from chipcompiler.project.records.manifest import (
     CONFIG_FILENAME,
     ManifestError,
     find_manifest,
@@ -115,6 +115,7 @@ def refresh_workspace(command_input, ctx: CommandContext) -> CommandResult:
         read_engineering_snapshot_from_directory,
     )
     from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
+    from chipcompiler.storage.generation.tree import remove_workspace_tree
 
     backup_directory = None
     fallback_backup = None
@@ -150,7 +151,7 @@ def refresh_workspace(command_input, ctx: CommandContext) -> CommandResult:
             # is checked, but it is not part of the command's identity.
             update_kwargs["revision_pinned"] = False
         if spec.get("inputMode") == "rtl" and len(cfg.design_rtl) > 1:
-            from chipcompiler.cli.project.rtl_materialization import materialize_rtl_filelist
+            from chipcompiler.project.inputs.filelist import materialize_rtl_filelist
 
             # Keep the stable project bindings in the command fingerprint, not
             # the temporary path used to freeze these sources and include dirs.
@@ -176,7 +177,7 @@ def refresh_workspace(command_input, ctx: CommandContext) -> CommandResult:
         )
     except Exception as exc:
         if fallback_backup is not None:
-            shutil.rmtree(fallback_backup, ignore_errors=True)
+            remove_workspace_tree(fallback_backup, ignore_errors=True)
         return CommandResult.err([error_record("workspace_refresh_failed", reason=str(exc))])
     finally:
         if filelist_plan is not None:
@@ -187,7 +188,7 @@ def refresh_workspace(command_input, ctx: CommandContext) -> CommandResult:
     if backup_directory is not None and backup_directory.is_relative_to(
         Path(ctx.project_dir).resolve()
     ):
-        from chipcompiler.project import register_workspace_backup
+        from chipcompiler.project.registration.manifest import register_workspace_backup
 
         try:
             register_workspace_backup(
@@ -204,7 +205,7 @@ def refresh_workspace(command_input, ctx: CommandContext) -> CommandResult:
                     reason=f"replace backup could not be registered in project.json: {exc}",
                 )
             )
-    from chipcompiler.project import repoint_generation_pointers
+    from chipcompiler.project.registration.manifest import repoint_generation_pointers
 
     try:
         if ctx.run_id is not None:
@@ -269,7 +270,7 @@ def import_workspace(command_input: WorkspaceImportInput, ctx: CommandContext) -
     assert cfg is not None
 
     from chipcompiler.cli.project.config import resolve_pdk_root
-    from chipcompiler.cli.project.workspace_registration import (
+    from chipcompiler.project.registration import (
         WorkspaceRegistrationError,
         register_existing_workspace,
     )

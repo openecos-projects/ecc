@@ -5,9 +5,12 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from chipcompiler.data import StateEnum, StepEnum
+from chipcompiler.data.artifacts.names import technology_is_synthetic
+from chipcompiler.data.checklist import CHECKLIST_FILENAME
 from chipcompiler.data.step import StepDirectories
-from chipcompiler.utility.json import finite_number
+from chipcompiler.data.types import StateEnum, StepEnum
+from chipcompiler.data.workspace.paths import workspace_config_key_path
+from chipcompiler.utility.json import JsonObject, finite_number, json_read, json_read_object
 from chipcompiler.utility.path import path_is_within
 
 
@@ -25,6 +28,17 @@ class EmirFacts:
     em_applicable: int | None = None
     em_coverage_percent: float | None = None
     em_source_path: str | None = None
+    is_synthetic: bool = False
+    exploratory: bool = False
+    supply_power_coverage: float | None = None
+
+    @property
+    def advisory_only(self) -> bool:
+        return (
+            self.is_synthetic
+            or self.exploratory
+            or (self.supply_power_coverage is not None and self.supply_power_coverage < 0.95)
+        )
 
 
 def _samples(path: Path) -> Iterator[tuple[float, float]]:
@@ -95,9 +109,54 @@ def read_emir_report(root: Path, report: Path) -> EmirFacts:
     return ir
 
 
+def _detect_synthetic_emir(workspace_root: Path, emir_dir: Path) -> bool:
+    """Detect whether EMIR used the packaged placeholder technology file."""
+    checklist = emir_dir / CHECKLIST_FILENAME
+    if path_is_within(checklist, workspace_root) and checklist.is_file():
+        data = json_read(checklist)
+        items = data.get("checklist") if isinstance(data, dict) else None
+        if isinstance(items, list):
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("id") == "quality.emir.technology":
+                    summary = str(item.get("summary") or "").lower()
+                    if (
+                        item.get("state") == "warning"
+                        or "placeholder" in summary
+                        or "synthetic" in summary
+                    ):
+                        return True
+
+    emir_cfg = workspace_config_key_path(workspace_root, StepEnum.EMIR.value)
+    if emir_cfg and path_is_within(emir_cfg, workspace_root) and emir_cfg.is_file():
+        data = json_read(emir_cfg)
+        technology = data.get("technology_file_path") if isinstance(data, dict) else None
+        if isinstance(technology, str) and technology_is_synthetic(technology):
+            return True
+
+    return False
+
+
 def read_emir_facts(
     workspace_root: Path, directories: StepDirectories, flow_states: Mapping[str, str]
 ) -> EmirFacts | None:
     if flow_states.get(StepEnum.EMIR.value) != StateEnum.Success.value:
         return None
-    return read_emir_report(workspace_root, directories.path(StepEnum.EMIR.value) / "report")
+    emir_dir = directories.path(StepEnum.EMIR.value)
+    facts = read_emir_report(workspace_root, emir_dir / "report")
+    step_json = emir_dir / "feature" / "emir.step.json"
+    emir = JsonObject()
+    if path_is_within(step_json, workspace_root) and step_json.is_file():
+        emir = json_read_object(step_json).get_obj("emir")
+    supply = emir.get_obj("supply_coverage")
+    percent = finite_number(supply.get("coverage_percent"))
+    return replace(
+        facts,
+        is_synthetic=emir.get("technology_is_synthetic") is True
+        or _detect_synthetic_emir(workspace_root, emir_dir),
+        exploratory=emir.get("exploratory") is True or supply.get("allow_unmapped_pg_pins") is True,
+        supply_power_coverage=percent / 100
+        if percent is not None
+        else finite_number(emir.get("supply_power_coverage")),
+    )

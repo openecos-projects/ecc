@@ -4,8 +4,9 @@ import json
 import os
 import uuid
 
-from chipcompiler.data import EccStep, StepEnum
-from chipcompiler.data.handshake.files import REQ_FILE, load_request
+from chipcompiler.data.handshake.codec import REQ_FILE, load_request
+from chipcompiler.data.types import StepEnum
+from chipcompiler.data.workspace.layout import EccStep
 from chipcompiler.tools.geometry import declared_def, sidecars_path
 from chipcompiler.utility.file import write_text_atomic
 
@@ -21,7 +22,14 @@ def headless_requested() -> bool:
     )
 
 
-def save_headless(step: EccStep, module, stage: str | None, graph: dict | None) -> bool:
+def save_headless(
+    step: EccStep,
+    module,
+    stage: str | None,
+    graph: dict | None,
+    *,
+    skip_thumbnail: bool = False,
+) -> bool:
     manifest = step.output.geometry_manifest
     if not step.directory or not manifest or not step.output.def_:
         raise ValueError("Headless geometry requires a declared step output and DEF")
@@ -43,7 +51,7 @@ def save_headless(step: EccStep, module, stage: str | None, graph: dict | None) 
         attempt = uuid.uuid4().hex
     sidecars = sidecars_path(output, attempt)
     sidecars.mkdir(parents=True)
-    if step.output.image:
+    if step.output.image and not skip_thumbnail:
         module.thumbnail_save(step.output.image)
     if step.name == StepEnum.DRC.value:
         drc = sidecars / "geometry.drc.gdisplay"

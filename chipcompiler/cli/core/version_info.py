@@ -1,68 +1,65 @@
-from importlib import import_module, metadata
+"""ADR-D7 Single Strict 7-Field Version Probe Contract (Alpha Direct Cut).
 
-UNKNOWN_VERSION = "unknown"
-RUNTIME_LABEL = "ECC CLI"
-VERSION_SCHEMA = 2
-CLI_CONTRACT = 1
+Strips redundant aliases (`ecc`, `build_commit`, `cli_contract`, `tools`) from
+`ecc version --json`; exposes four independent version axes:
+`version`, `cli_protocol_version`, `workspace_schema_version`, `pdk_schema`.
+"""
+
+from collections.abc import Mapping
+from importlib import metadata
+
+from chipcompiler.utility import version as _version
+from chipcompiler.utility.version import (
+    CLI_PROTOCOL_VERSION,
+    PDK_SCHEMA,
+    RUNTIME_LABEL,
+    SUPPORTED_PDK_PROFILES,
+    UNKNOWN_VERSION,
+    VERSION_SCHEMA,
+    WORKSPACE_SCHEMA_VERSION,
+)
+
+__all__ = [
+    "CLI_PROTOCOL_VERSION",
+    "PDK_SCHEMA",
+    "RUNTIME_LABEL",
+    "SUPPORTED_PDK_PROFILES",
+    "UNKNOWN_VERSION",
+    "VERSION_SCHEMA",
+    "WORKSPACE_SCHEMA_VERSION",
+    "build_identity",
+    "distribution_version",
+    "ecc_version",
+    "metadata",
+    "root_version_line",
+    "version_payload",
+    "version_text",
+]
 
 
 def distribution_version(distribution: str, fallback: str | None = None) -> str:
-    try:
-        return metadata.version(distribution)
-    except metadata.PackageNotFoundError:
-        return fallback or UNKNOWN_VERSION
+    return _version.distribution_version(
+        distribution, fallback=fallback, version_reader=metadata.version
+    )
 
 
 def build_identity() -> tuple[str | None, str | None]:
-    """Return the (commit, yyyymmdd) pair CI stamps into packaged bundles.
-
-    Source and editable installs have no stamp, so both values are None there.
-    The module is generated at packaging time, hence the dynamic import.
-    """
-    try:
-        build_info = import_module("chipcompiler._build_info")
-    except ImportError:
-        return None, None
-    return build_info.BUILD_COMMIT, build_info.BUILD_DATE
+    """Return the (commit, yyyymmdd) pair CI stamps into packaged bundles."""
+    return _version.build_identity()
 
 
 def ecc_version() -> str:
-    try:
-        from chipcompiler import __version__
-    except ImportError:
-        fallback = None
-    else:
-        fallback = __version__
-    return distribution_version("ecc", fallback=fallback)
+    return _version.ecc_version(dist_version_fn=distribution_version)
 
 
-def version_payload() -> dict[str, int | str | None]:
-    build_commit, build_date = build_identity()
-    return {
-        "schema_version": VERSION_SCHEMA,
-        "runtime": RUNTIME_LABEL,
-        "ecc": ecc_version(),
-        "dreamplace": distribution_version("ecc-dreamplace"),
-        "ecc_tools": distribution_version("ecc-tools-bin"),
-        "cli_contract": CLI_CONTRACT,
-        "workspace_execution_config": 1,
-        "build_commit": build_commit,
-        "build_date": build_date,
-    }
+def version_payload() -> dict[str, int | str | list[str]]:
+    """Return the strict 7-field ADR-D7 `ecc version --json` payload."""
+    return _version.version_payload(ecc_version_fn=ecc_version, build_identity_fn=build_identity)
 
 
 def root_version_line() -> str:
-    return f"ecc {ecc_version()}"
+    return _version.root_version_line(ecc_version_fn=ecc_version)
 
 
-def version_text(payload: dict[str, int | str | None], tools: dict[str, str]) -> str:
-    tool_lines = tuple(f"{name} {version}" for name, version in tools.items())
-    return "\n".join(
-        (
-            f"ecc {payload['ecc']}",
-            f"dreamplace {payload['dreamplace']}",
-            f"ecc_tools {payload['ecc_tools']}",
-            f"runtime {payload['runtime']}",
-            *tool_lines,
-        )
-    )
+def version_text(payload: Mapping[str, object], tools: Mapping[str, str]) -> str:
+    return _version.version_text(payload, tools, dist_version_fn=distribution_version)

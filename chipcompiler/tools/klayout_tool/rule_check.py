@@ -8,7 +8,8 @@ and the step JSON the post-harden checklist gates on.
 from collections.abc import Mapping
 from pathlib import Path
 
-from chipcompiler.data import EccStep, Workspace
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.tools.klayout_tool.lyrdb import LyrdbReport, parse_lyrdb
 from chipcompiler.tools.klayout_tool.step_io import (
     discard,
@@ -72,7 +73,7 @@ def run_rule_check(
         files.log,
         timeout_s,
     )
-    report = parse_lyrdb(lyrdb)
+    report = parse_lyrdb(lyrdb, expected_top=cell)
     summary.write_text(
         format_lyrdb_summary(
             title=title, cell=cell, gds=gds, deck=deck, lyrdb=lyrdb, report=report

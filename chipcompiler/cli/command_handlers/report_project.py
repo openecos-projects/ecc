@@ -2,7 +2,7 @@ from chipcompiler.cli.core.project_report_inputs import ReportProjectInput
 from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
 from chipcompiler.cli.inspection.project_matrix import build_project_matrix
-from chipcompiler.project.manifest import ManifestError, load_manifest
+from chipcompiler.project.records.manifest import ManifestError, load_manifest
 
 
 def project(command_input: ReportProjectInput, ctx: CommandContext) -> CommandResult:

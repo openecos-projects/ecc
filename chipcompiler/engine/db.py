@@ -1,5 +1,6 @@
 #!/usr/bin/env python
-from chipcompiler.data import StepEnum, Workspace, WorkspaceStep
+from chipcompiler.data.types import StepEnum
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 
 
 class EngineDB:
@@ -52,6 +53,13 @@ class EngineDB:
         eda_module = load_tool("ecc")
         if eda_module is None:
             return False
+
+        from chipcompiler.runtime.protocol.termination import is_in_step_worker
+
+        if is_in_step_worker():
+            from chipcompiler.tools.ecc.runtime_contract import prepare_worker_binding
+
+            prepare_worker_binding(step.name)
 
         from chipcompiler.tools.ecc import create_db_engine
         from chipcompiler.tools.ecc.runner import EccDesignReadError

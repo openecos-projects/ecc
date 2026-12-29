@@ -296,6 +296,7 @@ class TestRunApplication:
         minimal_ics55_pdk_factory,
         monkeypatch,
         plain_records,
+        forbid_step_rebuild,
     ):
         pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
         project_dir = create_cli_project(pdk_root=pdk_root)
@@ -303,12 +304,6 @@ class TestRunApplication:
             os.path.join(project_dir, "default"), RTL2GDS_NAMES, pdk_root=pdk_root
         )
         _declare(project_dir, 2)
-
-        class Flow:
-            def __init__(self, workspace):
-                self.workspace = workspace
-
-        monkeypatch.setattr("chipcompiler.engine.EngineFlow", Flow)
 
         assert cli_main.run(["run", "--project", project_dir, "--plain"]) == 0
 

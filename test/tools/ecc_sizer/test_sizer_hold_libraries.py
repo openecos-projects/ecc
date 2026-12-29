@@ -129,6 +129,15 @@ def test_ambiguous_hold_libraries_are_rejected(hold_workspace):
         builder.min_corner_libs(hold_workspace)
 
 
+def test_sizer_names_missing_early_ccs_model(hold_workspace, tmp_path):
+    from chipcompiler.data.pdk.profiles import liberty_path
+
+    path = tmp_path / liberty_path("HVT", "ff_v1p32_-40c", "ccs")
+    _set_liberty(hold_workspace, [{"corner": "MIN", "path": ["ff.lib"], "min_path": [str(path)]}])
+    with pytest.raises(ValueError, match="ics55-9t-ccs.*ecosup pdk add ccs"):
+        builder.min_corner_libs(hold_workspace)
+
+
 @pytest.fixture
 def min_group():
     return next(group for group in sta_config()["liberty"] if group["corner"] == "MIN")

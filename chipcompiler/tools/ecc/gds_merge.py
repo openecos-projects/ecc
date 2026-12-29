@@ -7,7 +7,6 @@ module fills those cells from the PDK's own GDS libraries with KLayout.
 """
 
 import gzip
-import hashlib
 import logging
 import os
 import re
@@ -17,38 +16,25 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from chipcompiler.data import (
-    ChecklistItem,
-    CheckOwner,
-    CheckPolicy,
-    CheckState,
-    EccStep,
-    StepEnum,
-    Workspace,
+from chipcompiler.data.artifacts.gds import (
+    _ABSTRACT_GDS_ADVISORY,
+    gds_merge_metadata_path,
+    harden_gds_merge_advisory,
+    missing_master_summary,
 )
+from chipcompiler.data.artifacts.identity import file_fingerprint as _file_sha256
+from chipcompiler.data.checklist import ChecklistItem, CheckOwner, CheckPolicy, CheckState
 from chipcompiler.data.pdk import PDK
-from chipcompiler.utility import JsonReadError, json_read_strict, json_write
+from chipcompiler.data.types import StepEnum
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
+from chipcompiler.utility import json_write
 from chipcompiler.utility.log import Logger
 
 MASTER_PREFIX = "Master_"
 HARDEN_GDS_ARTIFACT_ITEM_ID = "artifact.harden.gds"
 HARDEN_GDS_MERGE_ITEM_ID = "quality.harden.gds_merge"
 _LEF_SUFFIXES = ("_ecos", "_ant")
-_ABSTRACT_GDS_ADVISORY = (
-    "Abstract/routing-only GDS (standard-cell and IO GDS not merged) - not foundry tapeout GDS"
-)
-_MISSING_METADATA_ADVISORY = (
-    "Harden GDS merge status was not recorded - cannot verify whether standard-cell and IO GDS"
-    " layouts were merged"
-)
-_UNREADABLE_METADATA_ADVISORY = (
-    "Harden GDS merge metadata is unreadable - cannot verify whether standard-cell and IO GDS"
-    " layouts were merged"
-)
-_MISMATCHED_METADATA_ADVISORY = (
-    "Harden GDS merge metadata does not match the current GDS file - cannot verify whether"
-    " standard-cell and IO GDS layouts were merged"
-)
 GdsMergeStatus = Literal["complete", "partial", "abstract"]
 # On a matched Master_<cell>, every abstract shape but the boundary marker is
 # cleared before the PDK layout is copied in, so LEF pin/obstruction rectangles
@@ -62,6 +48,7 @@ _PRESERVED_MASTER_LAYERS: frozenset[tuple[int, int]] = frozenset({(351, 12)})
 class GdsMergeResult:
     merged: list[str] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
+    instance_counts: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -117,8 +104,28 @@ def pdk_gds_files(pdk: PDK, *, include_bondpad: bool = False) -> list[Path]:
     return libraries
 
 
-def workspace_gds_libraries(workspace: Workspace) -> list[Path]:
-    """Effective PDK GDS libraries for *workspace*, adding ``bondpad_gds`` when enabled."""
+def missing_declared_gds_paths(workspace: Workspace) -> list[str]:
+    """Return declared PDK/bondpad GDS library paths that are missing on disk."""
+    from chipcompiler.data.workspace.floorplan_pdn import (
+        read_native_bondpad_settings,
+        workspace_floorplan_config_path,
+    )
+
+    missing = [str(path) for path in workspace.pdk.gds if not Path(path).is_file()]
+    native_enabled, _ = read_native_bondpad_settings(
+        workspace_floorplan_config_path(workspace), strict=False
+    )
+    if (
+        native_enabled
+        and workspace.pdk.bondpad_gds is not None
+        and not Path(workspace.pdk.bondpad_gds).is_file()
+    ):
+        missing.append(str(workspace.pdk.bondpad_gds))
+    return missing
+
+
+def workspace_gds_sources(workspace: Workspace) -> tuple[list[Path], dict[Path, set[str]]]:
+    """Return base PDK GDS libraries plus discovered sibling macro GDS layouts."""
     from chipcompiler.data.workspace.floorplan_pdn import (
         read_native_bondpad_settings,
         workspace_floorplan_config_path,
@@ -127,7 +134,24 @@ def workspace_gds_libraries(workspace: Workspace) -> list[Path]:
     native_enabled, _ = read_native_bondpad_settings(
         workspace_floorplan_config_path(workspace), strict=False
     )
-    return pdk_gds_files(workspace.pdk, include_bondpad=native_enabled)
+    base = pdk_gds_files(workspace.pdk, include_bondpad=native_enabled)
+    discovered, _ = _resolve_macro_layouts(workspace.pdk.lefs, base)
+    return base, discovered
+
+
+def workspace_gds_libraries(workspace: Workspace) -> list[Path]:
+    """Effective GDS libraries for *workspace*, including bondpad and sibling macro GDS."""
+    base, discovered = workspace_gds_sources(workspace)
+    return [*base, *discovered]
+
+
+def _sibling_macro_gds(lef: Path) -> Path:
+    stem = lef.with_suffix("") if lef.suffix.lower() == ".gz" else lef
+    return stem.with_suffix(".gds")
+
+
+def _has_unresolved_ghost_descendant(layout, cell) -> bool:
+    return any(layout.cell(idx).is_ghost_cell() for idx in cell.called_cells())
 
 
 def _block_masters(path: Path) -> set[str]:
@@ -146,11 +170,35 @@ def _block_masters(path: Path) -> set[str]:
     return masters
 
 
-def missing_macro_layouts(lefs: Iterable[Path], libraries: Iterable[Path]) -> list[str]:
-    """Check names available to stream-out, without loading layout geometry."""
-    missing = {name for lef in lefs for name in _block_masters(lef)}
+def _resolve_macro_layouts(
+    lefs: Iterable[Path],
+    libraries: list[Path],
+    *,
+    check_all: bool = False,
+) -> tuple[dict[Path, set[str]], list[str]]:
+    """Resolve uncovered LEF BLOCK masters from sibling GDS files."""
+    candidates: dict[Path, set[str]] = {}
+    missing: set[str] = set()
+    configured = {path.resolve() for path in libraries}
+
+    for lef in lefs:
+        lef_path = Path(lef)
+        sibling = _sibling_macro_gds(lef_path)
+        resolved_sibling = sibling.resolve()
+        candidate = (
+            sibling.is_file()
+            and resolved_sibling != lef_path.resolve()
+            and resolved_sibling not in configured
+        )
+        if not check_all and (not candidate or not lef_path.is_file()):
+            continue
+        names = _block_masters(lef_path)
+        missing.update(names)
+        if names and candidate:
+            candidates.setdefault(resolved_sibling, set()).update(names)
+
     if not missing:
-        return []
+        return {}, []
 
     import klayout.db as db
 
@@ -163,14 +211,43 @@ def missing_macro_layouts(lefs: Iterable[Path], libraries: Iterable[Path]) -> li
             cell.name for cell in layout.each_cell() if not cell.is_ghost_cell()
         )
         if not missing:
-            break
-    return sorted(missing)
+            return {}, []
+
+    discovered: dict[Path, set[str]] = {}
+    for path, declared in candidates.items():
+        wanted = declared & missing
+        if not wanted:
+            continue
+        if gds_merge_metadata_path(path).exists() and harden_gds_merge_advisory(path):
+            continue
+        layout = db.Layout()
+        layout.read(str(path), options)
+        matched = {
+            cell.name
+            for cell in layout.top_cells()
+            if cell.name in wanted
+            and not cell.is_ghost_cell()
+            and not _has_unresolved_ghost_descendant(layout, cell)
+        }
+        if matched:
+            discovered[path] = matched
+            missing -= matched
+
+    return discovered, sorted(missing)
+
+
+def missing_macro_layouts(lefs: Iterable[Path], libraries: Iterable[Path]) -> list[str]:
+    """Check names available to stream-out, without loading layout geometry."""
+    _, missing = _resolve_macro_layouts(lefs, list(libraries), check_all=True)
+    return missing
 
 
 def merge_pdk_gds(
     gds_path: str | Path,
     library_paths: Iterable[str | Path],
     logger: Logger | logging.Logger | None = None,
+    *,
+    macro_cells: Mapping[Path, set[str]] | None = None,
 ) -> GdsMergeResult:
     """Replace every ``Master_<cell>`` in ``gds_path`` with the full layout from the libraries.
 
@@ -184,6 +261,9 @@ def merge_pdk_gds(
     log = logger or logging.getLogger(__name__)
     gds_path = Path(gds_path)
     result = GdsMergeResult()
+    resolved_macro_cells = (
+        {Path(path).resolve(): cells for path, cells in macro_cells.items()} if macro_cells else {}
+    )
 
     layout = db.Layout()
     layout.read(str(gds_path))
@@ -199,19 +279,36 @@ def merge_pdk_gds(
     for library_path in library_paths:
         if not pending:
             break
+        lib_path = Path(library_path)
+        allowed = resolved_macro_cells.get(lib_path.resolve())
         library = db.Layout()
-        library.read(str(library_path))
-        for name in [name for name in pending if library.has_cell(name)]:
+        library.read(str(lib_path))
+        for name in list(pending):
+            if allowed is not None and name not in allowed:
+                continue
+            source = library.cell(name)
+            if source is None or source.is_ghost_cell():
+                continue
+            if allowed is not None and (
+                not source.is_top()
+                or source.bbox().empty()
+                or _has_unresolved_ghost_descendant(library, source)
+            ):
+                continue
             pending.pop(name)
             master = masters[name]
             for layer_idx in layout.layer_indexes():
                 info = layout.get_info(layer_idx)
                 if (info.layer, info.datatype) not in _PRESERVED_MASTER_LAYERS:
                     master.shapes(layer_idx).clear()
-            master.copy_tree(library.cell(name))
+            master.copy_tree(source)
             result.merged.append(name)
 
     result.missing = sorted(pending)
+    result.instance_counts = {
+        name: sum(parent.inst().size() for parent in master.each_parent_inst())
+        for name, master in pending.items()
+    }
     if result.missing:
         log.warning(
             "GDS merge: no PDK layout for %d cell(s), left abstract: %s",
@@ -238,24 +335,6 @@ def merge_pdk_gds(
     return result
 
 
-def gds_merge_metadata_path(gds_path: Path) -> Path:
-    return gds_path.with_suffix(".merge.json")
-
-
-def _file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _nonnegative_int(value: object) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        return None
-    return value
-
-
 def _merge_outcome(
     libraries: list[Path], result: GdsMergeResult | None, gds_sha256: str
 ) -> GdsMergeOutcome:
@@ -276,54 +355,6 @@ def _merge_outcome(
     return GdsMergeOutcome("complete", len(result.merged), 0, gds_sha256)
 
 
-def harden_gds_merge_advisory(gds_path: Path) -> str | None:
-    """Return a non-signoff warning for a Harden GDS, or None only for a verified complete merge."""
-    metadata = gds_merge_metadata_path(gds_path)
-    try:
-        document = json_read_strict(metadata)
-    except FileNotFoundError:
-        return _MISSING_METADATA_ADVISORY
-    except (JsonReadError, OSError):
-        return _UNREADABLE_METADATA_ADVISORY
-    if not isinstance(document, dict):
-        return _UNREADABLE_METADATA_ADVISORY
-    schema_version = document.get("schema_version")
-    if type(schema_version) is not int or schema_version != 1:
-        return _UNREADABLE_METADATA_ADVISORY
-    status = document.get("status")
-    merged_count = _nonnegative_int(document.get("merged_count"))
-    missing_count = _nonnegative_int(document.get("missing_count"))
-    recorded_sha = document.get("gds_sha256")
-    advisory = document.get("advisory")
-    if (
-        merged_count is None
-        or missing_count is None
-        or not isinstance(recorded_sha, str)
-        or len(recorded_sha) != 64
-        or not isinstance(advisory, str)
-    ):
-        return _UNREADABLE_METADATA_ADVISORY
-    try:
-        current_sha = _file_sha256(gds_path)
-    except OSError:
-        return _UNREADABLE_METADATA_ADVISORY
-    if recorded_sha != current_sha:
-        return _MISMATCHED_METADATA_ADVISORY
-    if status == "complete":
-        if missing_count != 0 or advisory != "":
-            return _UNREADABLE_METADATA_ADVISORY
-        return None
-    if status == "partial":
-        if merged_count == 0 or missing_count == 0:
-            return _UNREADABLE_METADATA_ADVISORY
-        return advisory if advisory.strip() else _ABSTRACT_GDS_ADVISORY
-    if status == "abstract":
-        if merged_count != 0:
-            return _UNREADABLE_METADATA_ADVISORY
-        return advisory if advisory.strip() else _ABSTRACT_GDS_ADVISORY
-    return _UNREADABLE_METADATA_ADVISORY
-
-
 def harden_gds_merge_item(gds_path: Path, display_path: str) -> dict | None:
     """Build the Harden GDS merge warning item, or None when merge verification passes."""
     advisory = harden_gds_merge_advisory(gds_path)
@@ -338,6 +369,24 @@ def harden_gds_merge_item(gds_path: Path, display_path: str) -> dict | None:
         state=CheckState.WARNING,
         title="Harden GDS cell layouts",
         summary=advisory,
+        evidence=[{"kind": "output", "path": display_path}],
+    ).to_record()
+
+
+def gds_completeness_item(step: str, gds: Path, display_path: str) -> dict | None:
+    summary = missing_master_summary(gds_merge_metadata_path(gds))
+    if not summary:
+        return None
+    harden = step == StepEnum.HARDEN.value
+    return ChecklistItem(
+        id="quality.gds.macro_complete",
+        step=step,
+        category="quality",
+        owner=CheckOwner.CHECKLIST,
+        policy=CheckPolicy.BLOCK if harden else CheckPolicy.WARN,
+        state=CheckState.FAILED if harden else CheckState.WARNING,
+        title="GDS master layouts",
+        summary=summary,
         evidence=[{"kind": "output", "path": display_path}],
     ).to_record()
 
@@ -364,7 +413,12 @@ def reconcile_harden_gds_merge_items(
 ) -> list[dict]:
     """Re-evaluate the Harden GDS artifact and merge warning against live files."""
     records = [dict(item) for item in items if isinstance(item, Mapping)]
-    filtered = [item for item in records if item.get("id") != HARDEN_GDS_MERGE_ITEM_ID]
+    filtered = [
+        item
+        for item in records
+        if item.get("id") != HARDEN_GDS_MERGE_ITEM_ID
+        and not (item.get("id") == "quality.gds.macro_complete" and item.get("step") == "harden")
+    ]
     display_path = _harden_gds_evidence_path(filtered)
     if display_path is None:
         return filtered
@@ -380,6 +434,9 @@ def reconcile_harden_gds_merge_items(
                 item["blocked"] = True
                 item["summary"] = summary
         return filtered
+    complete = gds_completeness_item("harden", gds_path, display_path)
+    if complete:
+        filtered.append(complete)
     live_item = harden_gds_merge_item(gds_path, display_path)
     if live_item is not None:
         filtered.append(live_item)
@@ -401,22 +458,9 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
     if not gds_path.is_file():
         return True
     if harden:
-        from chipcompiler.data.workspace.floorplan_pdn import (
-            read_native_bondpad_settings,
-            workspace_floorplan_config_path,
-        )
-        from chipcompiler.diagnostics.origin import tool_error
+        from chipcompiler.analysis.diagnostics.origin import tool_error
 
-        missing = [str(path) for path in workspace.pdk.gds if not Path(path).is_file()]
-        native_enabled, _ = read_native_bondpad_settings(
-            workspace_floorplan_config_path(workspace), strict=False
-        )
-        if (
-            native_enabled
-            and workspace.pdk.bondpad_gds is not None
-            and not Path(workspace.pdk.bondpad_gds).is_file()
-        ):
-            missing.append(str(workspace.pdk.bondpad_gds))
+        missing = missing_declared_gds_paths(workspace)
         if missing:
             raise tool_error(
                 "harden.export_failed",
@@ -425,17 +469,22 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
                 "Declared PDK GDS libraries are missing",
                 {"paths": missing, "reason": "missing_pdk_gds"},
             )
-    libraries = workspace_gds_libraries(workspace)
-    if not libraries and not harden:
-        workspace.logger.warning(
-            "No PDK GDS libraries configured (pdk.gds); %s keeps abstract cells", gds_path
-        )
-        return True
     try:
-        result = merge_pdk_gds(gds_path, libraries, workspace.logger) if libraries else None
+        base, discovered = workspace_gds_sources(workspace)
+        libraries = [*base, *discovered]
+        if not libraries and not harden:
+            workspace.logger.warning(
+                "No PDK GDS libraries configured (pdk.gds); %s keeps abstract cells", gds_path
+            )
+            return True
+        result = (
+            merge_pdk_gds(gds_path, libraries, workspace.logger, macro_cells=discovered)
+            if libraries
+            else None
+        )
     except Exception as exc:
         if harden:
-            from chipcompiler.diagnostics.origin import tool_error
+            from chipcompiler.analysis.diagnostics.origin import tool_error
 
             raise tool_error(
                 "harden.export_failed",
@@ -451,7 +500,13 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
         outcome = _merge_outcome(libraries, result, _file_sha256(gds_path))
         if outcome.advisory:
             workspace.logger.warning("%s: %s", gds_path, outcome.advisory)
-        if not json_write(metadata, outcome.to_dict()):
+        document = outcome.to_dict()
+        if result and result.missing:
+            document["unmerged_abstract_masters"] = [
+                {"master": name, "instance_count": result.instance_counts.get(name)}
+                for name in result.missing
+            ]
+        if not json_write(metadata, document):
             workspace.logger.error("Failed to record GDS merge outcome in %s", metadata)
             return False
     return True

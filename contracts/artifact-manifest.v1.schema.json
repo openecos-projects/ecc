@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ecos.openecos.org/contracts/ecc/artifact-manifest.v1.schema.json",
+  "title": "ArtifactManifest",
+  "description": "Immutable per-generation artifact manifest for ADR-D2 Pure Generation Storage.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "step_id",
+    "attempt_id",
+    "writer_generation",
+    "upstream_generation_ids",
+    "files"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "step_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "attempt_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "writer_generation": { "type": "integer", "minimum": 1 },
+    "upstream_generation_ids": {
+      "type": "object",
+      "maxProperties": 64,
+      "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 128 }
+    },
+    "files": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["relative_path", "sha256", "size_bytes"],
+        "properties": {
+          "relative_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "^(?!/)(?!.*\\.\\.(?:/|$)).+$"
+          },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "size_bytes": { "type": "integer", "minimum": 0 },
+          "dev": { "type": "integer", "minimum": 0 },
+          "ino": { "type": "integer", "minimum": 0 }
+        }
+      }
+    }
+  }
+}

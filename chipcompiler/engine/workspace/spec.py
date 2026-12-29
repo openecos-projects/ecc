@@ -2,16 +2,19 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.data import DEFAULT_SKIP_STEPS, POST_HARDEN_STEPS, StepBaseEnum
+from chipcompiler.data.flow.selection import BuiltStep
+from chipcompiler.data.pdk.model import is_ics55_version
+from chipcompiler.data.types import DEFAULT_SKIP_STEPS, POST_HARDEN_STEPS, StepBaseEnum
 from chipcompiler.engine.pdk_binding import pdk_binding_content_hash
 from chipcompiler.params import (
     display_key_for,
     knob_id_for,
     list_schemas,
 )
+from chipcompiler.project.records.mpc import resolve_workspace_mpc_adapter
 from chipcompiler.rtl2gds import get_flow_builders, preset_flow
-from chipcompiler.rtl2gds.builder import BuiltStep
 from chipcompiler.utility.filelist import validate_filelist
+from chipcompiler.utility.version import PDK_SCHEMA
 
 SCHEMA_VERSION = 1
 _INPUT_ROLES = frozenset({"rtl", "filelist", "netlist", "goldenNetlist", "def", "sdc", "spef"})
@@ -134,11 +137,23 @@ def validate_workspace_spec(spec: object, bindings: object) -> dict[str, Any]:
             issues.append(_issue("invalid_type", "/pdk/overrides/abc_load", expected="number"))
     pdk_bindings = _mapping(bindings.get("pdk"), "/bindings/pdk", issues)
     root = pdk_bindings.get("root")
-    if not isinstance(root, str) or not root.strip() or not Path(root).is_dir():
+    root_path = Path(root) if isinstance(root, str) and root.strip() else None
+    if root_path is None or not root_path.is_dir():
         issues.append(_issue("pdk_binding_missing", "/bindings/pdk/root"))
     _validate_pdk_files(pdk, pdk_bindings, issues)
     requested_version = pdk.get("version")
     bound_version = pdk_bindings.get("version")
+    if str(pdk.get("familyId")).strip().lower() == "ics55":
+        version = requested_version or bound_version
+        if version and version != "unversioned" and not is_ics55_version(version):
+            issues.append(
+                _issue(
+                    "pdk_binding_mismatch",
+                    "/pdk/version" if requested_version else "/bindings/pdk/version",
+                    expected=PDK_SCHEMA,
+                    actual=version,
+                )
+            )
     if requested_version and bound_version and requested_version != bound_version:
         issues.append(
             _issue(
@@ -166,21 +181,28 @@ def validate_workspace_spec(spec: object, bindings: object) -> dict[str, Any]:
     mpc = spec.get("mpc")
     if mpc is not None:
         mpc = _mapping(mpc, "/mpc", issues)
-        _unknown_fields(mpc, {"resourceId", "version", "designId"}, "/mpc", issues)
-        for key in ("resourceId", "version", "designId"):
-            _required_string(mpc, key, f"/mpc/{key}", issues)
-        mpc_binding = _mapping(bindings.get("mpc"), "/bindings/mpc", issues)
-        if not isinstance(mpc_binding.get("template"), dict):
-            issues.append(_issue("mpc_binding_missing", "/bindings/mpc/template"))
+        adapter = resolve_workspace_mpc_adapter(mpc)
+        issues.extend(
+            _issue(issue.code, issue.path, **issue.details)
+            for issue in adapter.validate_workspace_spec(mpc, bindings.get("mpc"))
+        )
 
     if any(issue["severity"] == "error" for issue in issues):
         return {"issues": issues}
+
+    try:
+        content_hash = pdk_binding_content_hash(pdk, pdk_bindings)
+    except (OSError, ValueError) as exc:
+        details = {"reason": str(exc)}
+        if pdk["familyId"].strip().lower() == "ics55":
+            details["expected"] = PDK_SCHEMA
+        return {"issues": [_issue("pdk_binding_mismatch", "/bindings/pdk/root", **details)]}
 
     resolved = deepcopy(spec)
     resolved["pdk"] = {
         **deepcopy(pdk),
         "version": requested_version or bound_version or "unversioned",
-        "contentHash": pdk_binding_content_hash(pdk, pdk_bindings),
+        "contentHash": content_hash,
     }
     return {"resolvedWorkspaceSpec": resolved, "issues": issues}
 

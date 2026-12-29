@@ -1,4 +1,5 @@
-from chipcompiler.data import Checklist, CheckState, Workspace, WorkspaceStep
+from chipcompiler.data.checklist import Checklist, CheckState
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.tools.ecc.signoff_checklist import refresh_step_checklist
 
 

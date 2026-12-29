@@ -41,9 +41,7 @@ from pathlib import Path
 
 from chipcompiler.utility.file import write_text_atomic
 
-# Industry-conventional physical-only tokens; they cover the PDK filler lists
-# (FILLER<width>...), prefixed IO fillers (P65_1233_FILLER50), IO corners
-# (P65_1233_CORNER), plus tap and decap cells that no Liberty models.
+# Fallbacks for physical-only masters missing from the PDK's LEF and Liberty views.
 _PHYSICAL_CELL_PREFIXES = ("FILLER", "FILLTAP", "FILLCAP", "CORNER")
 
 # Only inspect the macro header: a PIN's PORT can also declare CLASS CORE.
@@ -306,8 +304,7 @@ def _strip_pattern(physical_cells: set[str]) -> re.Pattern:
     masters = sorted(
         name for name in physical_cells if not name.startswith(_PHYSICAL_CELL_PREFIXES)
     )
-    # A leading ``name_`` segment admits PDK-prefixed physical cells such as
-    # ``P65_1233_FILLER50`` without matching unrelated functional names.
+    # Allow a PDK prefix separated from the physical cell name by an underscore.
     prefixes = [f"[A-Za-z0-9_$]*_{prefix}\\S*|{prefix}\\S*" for prefix in _PHYSICAL_CELL_PREFIXES]
     alternatives = [*(re.escape(name) for name in masters), *prefixes]
     return re.compile(_INSTANCE_LINE % "|".join(alternatives), re.MULTILINE)

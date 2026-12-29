@@ -2,18 +2,18 @@
 
 import json
 import re
-import shutil
 from pathlib import Path
 
 from chipcompiler.engine.snapshot.store import read_engineering_snapshot_from_directory
+from chipcompiler.engine.workspace.clone import remove_workspace_copy
 from chipcompiler.engine.workspace.lifecycle import (
     WorkspaceLifecycleError,
     workspace_command_fingerprint,
     write_workspace_command,
 )
-from chipcompiler.project.api import project_manifest_mutator
-from chipcompiler.project.manifest import load_manifest
 from chipcompiler.project.manifest_write import manifest_lock, update_manifest_locked
+from chipcompiler.project.records.manifest import load_manifest
+from chipcompiler.project.registration.manifest import project_manifest_mutator
 from chipcompiler.project.retention import record_workspace_unregistration
 from chipcompiler.utility.workspace_lock import workspace_lock
 
@@ -144,7 +144,7 @@ def delete_managed_workspace(
                 staging.rename(workspace)
             raise
     if delete_directory:
-        shutil.rmtree(staging)
+        remove_workspace_copy(staging)
     return workspace
 
 
@@ -235,7 +235,7 @@ def reconcile_workspace_deletes(project_dir: str | Path, *, blocking: bool) -> t
                     recovered.append(f"restored:{workspace_id}")
                     continue
                 _reject_runtime_key(current.raw, workspace_id)
-            shutil.rmtree(staging)
+            remove_workspace_copy(staging)
             recovered.append(f"removed:{workspace_id}")
     return tuple(recovered)
 

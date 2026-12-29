@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from chipcompiler.data import SkippableStepEnum, StepEnum
+from chipcompiler.data.types import SkippableStepEnum, StepEnum
 
 # Step-level gates emitted by tools/ecc/metrics.py into analysis/qor_summary.json.
 QOR_STEP_GATE_IDS = {
@@ -98,6 +98,15 @@ WORKSPACE_GATES = (
         ("qor.antenna.clean",),
         coverage_metrics=("antenna_signal_net_count", "antenna_gate_pin_count"),
         only_if_in_flow=True,
+    ),
+    WorkspaceGateSpec(
+        "GATE_LEC",
+        "LEC",
+        SkippableStepEnum.POST_ROUTE_LEC.value,
+        "",
+        (),
+        only_if_in_flow=True,
+        blocks_tapeout=True,
     ),
     WorkspaceGateSpec(
         "GATE_SETUP_SLACK",

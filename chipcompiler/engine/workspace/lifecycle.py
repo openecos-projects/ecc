@@ -1,6 +1,5 @@
 import ctypes
 import errno
-import hashlib
 import json
 import os
 import shutil
@@ -12,21 +11,42 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.data import DEFAULT_ABC_LOAD, PDK, create_workspace, get_pdk, load_workspace
+from chipcompiler.data.pdk import DEFAULT_ABC_LOAD, PDK, get_pdk
+from chipcompiler.data.pdk.model import is_ics55_version
+from chipcompiler.data.workspace.errors import (
+    WorkspaceLifecycleError as WorkspaceLifecycleError,
+)
 from chipcompiler.engine.snapshot.store import SNAPSHOT_FILENAME, create_engineering_snapshot
 from chipcompiler.engine.workspace.backup import complete_refresh_exchange
+from chipcompiler.engine.workspace.commands import (
+    _copy_workspace_commands as _copy_workspace_commands,
+)
+from chipcompiler.engine.workspace.commands import (
+    _workspace_commands as _workspace_commands,
+)
+from chipcompiler.engine.workspace.commands import (
+    command_retry_matches as command_retry_matches,
+)
+from chipcompiler.engine.workspace.commands import (
+    command_retry_record as command_retry_record,
+)
+from chipcompiler.engine.workspace.commands import (
+    request_revision as request_revision,
+)
+from chipcompiler.engine.workspace.commands import (
+    workspace_command_fingerprint as workspace_command_fingerprint,
+)
+from chipcompiler.engine.workspace.commands import (
+    write_workspace_command as write_workspace_command,
+)
 from chipcompiler.engine.workspace.spec import spec_flow_steps, validate_workspace_spec
 from chipcompiler.params import carried_parameters, invalid_carried_parameters
+from chipcompiler.storage.generation.tree import remove_workspace_tree
+from chipcompiler.storage.workspace import create_workspace, load_workspace
 from chipcompiler.utility.filelist import MaterializedFilelist
+from chipcompiler.utility.log import close_workspace_logger
 
 PENDING_REFRESH_SNAPSHOT = "engineering-snapshot.refresh-pending.json"
-
-
-class WorkspaceLifecycleError(RuntimeError):
-    def __init__(self, code: str, message: str, details: dict[str, Any] | None = None):
-        super().__init__(message)
-        self.code = code
-        self.details = details or {}
 
 
 @dataclass(frozen=True)
@@ -62,46 +82,45 @@ def assess_execution_readiness(
         workspace = read_committed_workspace(Path(workspace_directory).expanduser().resolve())
     except (OSError, ValueError, WorkspaceLifecycleError):
         return {"ready": False, "code": "workspace_invalid"}
-    binding_map = _string_keyed_dict(bindings)
-    pdk_binding = _string_keyed_dict(binding_map.get("pdk"))
-    root = pdk_binding.get("root")
-    if not isinstance(root, str) or not Path(root).is_dir():
-        return {"ready": False, "code": "pdk_binding_missing"}
     try:
-        if workspace.parameters.data.get("pdk_config"):
-            if workspace.pdk.root is None or Path(root).resolve() != workspace.pdk.root.resolve():
-                return {"ready": False, "code": "pdk_binding_mismatch"}
-            workspace.pdk.validate()
-        else:
-            get_pdk(
-                workspace.pdk.name,
-                pdk_root=root,
-                overrides=workspace.parameters.data.get("pdk_overrides", {}),
-            ).validate()
+        _execution_pdk(workspace, bindings)
+    except WorkspaceLifecycleError as exc:
+        return {"ready": False, "code": exc.code}
     except (OSError, ValueError):
         return {"ready": False, "code": "pdk_binding_mismatch"}
     return {"ready": True}
 
 
-def apply_workspace_bindings(workspace, bindings: object) -> None:
+def _execution_pdk(workspace, bindings: object) -> PDK:
     binding_map = _string_keyed_dict(bindings)
     pdk_binding = _string_keyed_dict(binding_map.get("pdk"))
     root = pdk_binding.get("root")
     if not isinstance(root, str) or not Path(root).is_dir():
         raise WorkspaceLifecycleError("pdk_binding_missing", "PDK binding root is required")
-    sdc, spef = workspace.pdk.sdc, workspace.pdk.spef
+    version = pdk_binding.get("version")
+    if (
+        workspace.pdk.name.lower() == "ics55"
+        and version not in (None, "", "unversioned")
+        and not is_ics55_version(version)
+    ):
+        raise WorkspaceLifecycleError("pdk_binding_mismatch", "Expected an ICS55 9T release")
     if workspace.parameters.data.get("pdk_config"):
         if workspace.pdk.root is None or Path(root).resolve() != workspace.pdk.root.resolve():
             raise WorkspaceLifecycleError("pdk_binding_mismatch", "PDK binding root does not match")
         workspace.pdk.validate()
-    else:
-        workspace.pdk = get_pdk(
-            workspace.pdk.name,
-            pdk_root=root,
-            overrides=workspace.parameters.data.get("pdk_overrides", {}),
-        )
+        return workspace.pdk
+    return get_pdk(
+        workspace.pdk.name,
+        pdk_root=root,
+        overrides=workspace.parameters.data.get("pdk_overrides", {}),
+    )
+
+
+def apply_workspace_bindings(workspace, bindings: object) -> None:
+    sdc, spef = workspace.pdk.sdc, workspace.pdk.spef
+    workspace.pdk = _execution_pdk(workspace, bindings)
     workspace.pdk.sdc, workspace.pdk.spef = sdc, spef
-    from chipcompiler.data import refresh_workspace_config
+    from chipcompiler.data.workspace.refresh import refresh_workspace_config
 
     refresh_workspace_config(workspace)
 
@@ -197,22 +216,26 @@ def _create_workspace_from_spec(
 
     generated_filelist: str | None = None
     generated_pdk_config: str | None = None
-    if filelist_plan is not None:
-        input_paths["filelist"] = str(filelist_plan.path)
-    elif len(rtl_paths) > 1:
-        with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", suffix=".f", delete=False
-        ) as handle:
-            handle.write("\n".join(rtl_paths) + "\n")
-            generated_filelist = handle.name
-    if isinstance(pdk, PDK):
-        with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", suffix=".json", delete=False
-        ) as handle:
-            json.dump(_pdk_config(pdk), handle)
-            generated_pdk_config = handle.name
-
     try:
+        if filelist_plan is not None:
+            input_paths["filelist"] = str(filelist_plan.path)
+        elif len(rtl_paths) > 1:
+            from chipcompiler.project.inputs.filelist import render_sources
+
+            with tempfile.NamedTemporaryFile(
+                "w", encoding="utf-8", suffix=".f", delete=False
+            ) as handle:
+                generated_filelist = handle.name
+                filelist_plan = render_sources(
+                    str(target.parent), rtl_paths, Path(handle.name), handle.file
+                )
+        if isinstance(pdk, PDK):
+            with tempfile.NamedTemporaryFile(
+                "w", encoding="utf-8", suffix=".json", delete=False
+            ) as handle:
+                json.dump(_pdk_config(pdk), handle)
+                generated_pdk_config = handle.name
+
         workspace = create_workspace(
             directory=target,
             origin_def=input_paths.get("def", ""),
@@ -246,14 +269,20 @@ def _create_workspace_from_spec(
                 "Carried Workspace parameters name steps outside the new flow",
                 {"issues": step_errors},
             )
+        from chipcompiler.data.workspace.inputs import bind_frozen_filelist
+
         workspace.parameters.data["_input_mode"] = resolved["inputMode"]
-        from chipcompiler.data import save_parameter
+        if source := input_paths.get("filelist") or generated_filelist:
+            if workspace.design.input_filelist is None:
+                raise FileNotFoundError(f"Missing frozen RTL filelist for {source}")
+            bind_frozen_filelist(workspace)
+        from chipcompiler.data.parameter import save_parameter
 
         if not save_parameter(workspace.parameters):
             raise OSError(f"Failed to persist input mode: {workspace.parameters.path}")
         _create_workspace_step_workspaces(workspace)
         if "stepSubprocess" in resolved["flow"]:
-            from chipcompiler.data.workspace.execution import save_step_subprocess
+            from chipcompiler.storage.ledger.options import save_step_subprocess
 
             save_step_subprocess(workspace.flow, value=resolved["flow"]["stepSubprocess"])
         if record_snapshot:
@@ -265,8 +294,10 @@ def _create_workspace_from_spec(
                 snapshot["workspaceId"],
                 snapshot["workspaceRevision"],
             )
+        close_workspace_logger(workspace.design.name, target)
         return workspace
     except Exception:
+        close_workspace_logger(resolved["design"]["name"], target)
         shutil.rmtree(target, ignore_errors=True)
         raise
     finally:
@@ -284,7 +315,7 @@ def _create_workspace_step_workspaces(workspace: Any) -> None:
     build every step workspace; spec-based create and update paths must do the
     same or they leave a valid Flow ledger with no step directories.
     """
-    from chipcompiler.engine import EngineFlow
+    from chipcompiler.engine.flow.runner import EngineFlow
 
     engine_flow = EngineFlow(workspace=workspace)
     if not engine_flow.has_init():
@@ -408,10 +439,8 @@ def _update_workspace_from_spec(
             record_snapshot=False,
             filelist_plan=filelist_plan,
         )
-        from chipcompiler.data.workspace.execution import (
-            declared_step_subprocess,
-            save_step_subprocess,
-        )
+        from chipcompiler.data.flow.controls import declared_step_subprocess
+        from chipcompiler.storage.ledger.options import save_step_subprocess
 
         if declared_step_subprocess(staged.flow.data) is None:
             inherited_execution = declared_step_subprocess(current.flow.data)
@@ -449,6 +478,7 @@ def _update_workspace_from_spec(
         )
         relocate_staged_workspace_metadata(staging, target)
         # Only publish the snapshot once the whole staging tree is ready to exchange.
+        close_workspace_logger(current.design.name, target)
         pending_snapshot.replace(staging / "home" / SNAPSHOT_FILENAME)
         exchange_directories(target, staging)
         try:
@@ -471,7 +501,7 @@ def _require_readable_configuration(current: Any) -> None:
     """Refuse to rebuild a Workspace whose managed configuration is unreadable."""
     from chipcompiler.utility import JsonReadError
 
-    from .configuration import read_workspace_configuration
+    from .inspection import read_workspace_configuration
 
     try:
         read_workspace_configuration(current, strict=True)
@@ -484,7 +514,7 @@ def _require_readable_configuration(current: Any) -> None:
 
 def _preserve_workspace_config_extensions(source: Path, destination: Path) -> None:
     """Copy old JSON extension fields that the regenerated config does not define."""
-    from chipcompiler.data.workspace import workspace_config_paths
+    from chipcompiler.data.workspace.paths import workspace_config_paths
     from chipcompiler.utility import JsonReadError, json_read_strict, json_write
 
     source_paths = workspace_config_paths(source)
@@ -609,103 +639,14 @@ def _sweep_staging_siblings(target: Path) -> None:
                     "workspace_refresh_recovery_required",
                     "An interrupted refresh needs reconciliation before another refresh",
                 )
-            shutil.rmtree(sibling, ignore_errors=True)
+            remove_workspace_tree(sibling, ignore_errors=True)
 
 
 def _remove_refresh_staging(staging: Path) -> None:
     if staging.exists() or staging.is_symlink():
-        shutil.rmtree(staging)
+        remove_workspace_tree(staging)
     if not staging.exists() and not staging.is_symlink():
         Path(f"{staging}.lock").unlink(missing_ok=True)
-
-
-def request_revision(expected_revision: int, *, pinned: bool) -> int | None:
-    """The revision that belongs to the identity of a command.
-
-    A caller that names the revision it expects makes it part of the request.
-    A caller that names none is given the current revision for the check only:
-    that number changes when the command succeeds, so it must not tell a retry
-    of the same command apart from its first execution.
-    """
-    return expected_revision if pinned else None
-
-
-def workspace_command_fingerprint(
-    kind: str,
-    spec: object,
-    bindings: object,
-    expected_revision: int | None = None,
-) -> str:
-    payload = json.dumps(
-        {
-            "kind": kind,
-            "spec": spec,
-            "bindings": bindings,
-            "expectedWorkspaceRevision": expected_revision,
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode()
-    return hashlib.sha256(payload).hexdigest()
-
-
-def _workspace_commands(path: Path) -> dict[str, Any]:
-    command_path = path / "home" / "workspace-commands.json"
-    try:
-        payload = json.loads(command_path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {"schemaVersion": 1, "commands": {}}
-    if payload.get("schemaVersion") != 1 or not isinstance(payload.get("commands"), dict):
-        raise WorkspaceLifecycleError("workspace_invalid", "Invalid Workspace command ledger")
-    return payload
-
-
-def command_retry_record(path: Path, command_id: str, fingerprint: str) -> dict | None:
-    record = _workspace_commands(path)["commands"].get(command_id)
-    if record is None:
-        return None
-    if not isinstance(record, dict) or record.get("fingerprint") != fingerprint:
-        raise WorkspaceLifecycleError(
-            "idempotency_conflict", f"command id reused with different input: {command_id}"
-        )
-    return record
-
-
-def command_retry_matches(path: Path, command_id: str, fingerprint: str) -> bool:
-    return command_retry_record(path, command_id, fingerprint) is not None
-
-
-def write_workspace_command(
-    path: Path,
-    command_id: str,
-    fingerprint: str,
-    workspace_id: str,
-    workspace_revision: int,
-    metadata: dict[str, Any] | None = None,
-) -> None:
-    if not command_id:
-        return
-    from chipcompiler.utility import json_write
-
-    payload = _workspace_commands(path)
-    record = {
-        "fingerprint": fingerprint,
-        "result": {
-            "workspaceId": workspace_id,
-            "workspaceRevision": workspace_revision,
-        },
-    }
-    if metadata is not None:
-        record["metadata"] = deepcopy(metadata)
-    payload["commands"][command_id] = record
-    if not json_write(path / "home" / "workspace-commands.json", payload):
-        raise OSError("Failed to persist Workspace command ledger")
-
-
-def _copy_workspace_commands(source: Path, destination: Path) -> None:
-    source_path = source / "home" / "workspace-commands.json"
-    if source_path.is_file():
-        shutil.copy2(source_path, destination / "home" / "workspace-commands.json")
 
 
 def exchange_directories(left: Path, right: Path) -> None:

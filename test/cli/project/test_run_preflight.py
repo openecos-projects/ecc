@@ -341,3 +341,51 @@ def test_macro_gds_check_is_advisory_and_limited_to_streamout(tmp_path):
     pdk.gds = [bad_gds]
     (warning,) = run_preflight_module.streamout_warnings(pdk, ["filler"])
     assert warning["warning"] == "macro_gds_unverified"
+
+
+def test_macro_gds_warning_accepts_matching_sibling_and_rejects_wrong_name(tmp_path):
+    db = pytest.importorskip("klayout.db")
+
+    from chipcompiler.cli.project.readiness import macro_gds_warnings
+
+    lef = tmp_path / "ram_harden.lef"
+    lef.write_text("MACRO RAM\n CLASS BLOCK ;\nEND RAM\n")
+    base = tmp_path / "std.gds"
+    base_layout = db.Layout()
+    base_layout.create_cell("INV")
+    base_layout.write(str(base))
+
+    sibling = lef.with_suffix(".gds")
+    wrong = db.Layout()
+    wrong.create_cell("OTHER").shapes(wrong.layer(2, 1)).insert(db.Box(0, 0, 100, 100))
+    wrong.write(str(sibling))
+    (warning,) = macro_gds_warnings([lef], [base])
+    assert warning["warning"] == "missing_macro_gds"
+    assert warning["masters"] == ["RAM"]
+
+    right = db.Layout()
+    right.create_cell("RAM").shapes(right.layer(2, 1)).insert(db.Box(0, 0, 100, 100))
+    right.write(str(sibling))
+    assert macro_gds_warnings([lef], [base]) == []
+
+
+def test_preflight_carries_selected_missing_pdk_tier(tmp_path, minimal_ics55_pdk_factory):
+    from chipcompiler.cli.project.config import ProjectConfig
+    from chipcompiler.data.pdk.profiles import liberty_path
+
+    root = minimal_ics55_pdk_factory(tmp_path / "pdk")
+    path = liberty_path("LVT", "ss_v0p9_125c")
+    config = ProjectConfig(
+        pdk_name="ics55",
+        pdk_root=str(root),
+        params_overrides={
+            "sta.liberty": [{"corner": "LOW", "temperature": 125, "path": [f"/{path}"]}],
+            "sta.signoff": [{"LOW": ["Cworst"]}],
+        },
+    )
+    assert pdk_issues_for_config(config, ["synthesis"]) == []
+    issues = pdk_issues_for_config(config, ["sta"])
+    assert len(issues) == 1
+    assert issues[0]["missing_pdk_tier"] == "ics55-9t-nldm-extra"
+    assert issues[0]["missing_files"] == [str(path)]
+    assert issues[0]["install_hint"] == "ecosup pdk add extra"

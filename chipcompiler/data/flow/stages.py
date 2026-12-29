@@ -41,7 +41,7 @@ def plan_stages(steps: Sequence[PlannedStep]) -> tuple[StepStage, ...]:
         {
             "name": step.name,
             "tool": step.tool,
-            "category": flow_step_policy(step.name).category.value,
+            "category": flow_step_policy(step.name, tool=step.tool).category.value,
         }
         for step in enabled
     ]

@@ -24,6 +24,16 @@ def _pct(value):
     return None if value is None else value * 100.0
 
 
+def render_markdown(analysis, text: str, delta=None) -> str:
+    """Lead Markdown exports with signoff verdicts, preserving the full text report."""
+    lines = ["# ECC QoR", "", "| Workspace | Verdict | Closure gap |", "|---|---|---|"]
+    if delta:
+        lines.append(f"| Baseline | {delta.verdict_before} | {delta.closure_gap_before or '-'} |")
+    feasibility = analysis.feasibility
+    lines.append(f"| Current | {feasibility.verdict} | {feasibility.closure_gap or '-'} |")
+    return "\n".join([*lines, "", "```text", text.rstrip(), "```", ""])
+
+
 def render(analysis, inputs=None) -> str:
     feasibility = analysis.feasibility
     evidence = analysis.evidence
@@ -37,6 +47,9 @@ def render(analysis, inputs=None) -> str:
     lines.append("=" * WIDTH)
 
     lines.append(f"  FEASIBILITY STATUS : {_feasibility_line(feasibility)}")
+    closure_gap = getattr(feasibility, "closure_gap", None)
+    if closure_gap:
+        lines.append(f"  CLOSURE GAP        : {closure_gap}")
 
     evidence_detail = (
         f"Integrity: {_fmt(_pct(evidence.integrity))}%, "
@@ -53,6 +66,17 @@ def render(analysis, inputs=None) -> str:
         f"  QoR COMPOSITE      : {_fmt(summary.score)} / 100 "
         f"(Status: {summary.status}{provisional}, Profile: {summary.profile}{coverage})"
     )
+    potential = getattr(analysis, "quality_potential_summary", None)
+    if potential is not None:
+        pot_cov = (
+            f", Coverage: {_fmt(_pct(potential.coverage))}%"
+            if potential.coverage is not None
+            else ""
+        )
+        lines.append(
+            f"  QUALITY POTENTIAL  : {_fmt(potential.score)} / 100 "
+            f"({potential.status}, Profile: {potential.profile}{pot_cov})"
+        )
     if analysis.calibration_preset != "default":
         lines.append(f"  Calibration        : {analysis.calibration_preset}")
     if analysis.interim_summary is not None:
@@ -61,6 +85,10 @@ def render(analysis, inputs=None) -> str:
             f"  INTERIM PROGRESS   : {_fmt(interim.score)} / 100 ({interim.status}, "
             f"Coverage: {_fmt(_pct(interim.coverage))}%)"
         )
+    priors_src = getattr(analysis, "priors_source", None)
+    if isinstance(priors_src, dict) and priors_src.get("active"):
+        rel = priors_src.get("release_id") or "external"
+        lines.append(f"  Calibration Priors : {rel} ({priors_src.get('match_level', 'active')})")
     for warning in analysis.config_warnings:
         lines.append(f"  CONFIG WARNING     : {warning}")
     lines.append("-" * WIDTH)
@@ -78,6 +106,62 @@ def render(analysis, inputs=None) -> str:
             f"    {label}: {_fmt(dimension.value)} / 100 [{dimension.state}] {note}".rstrip()
         )
     lines.append("-" * WIDTH)
+
+    early_warning = getattr(analysis, "pre_route_early_warning", None)
+    if early_warning is not None and getattr(early_warning, "triggered", False):
+        lines.append("  [PRE-ROUTE EARLY WARNING]")
+        lines.append(f"    Severity : {early_warning.severity}")
+        for reason in early_warning.reasons:
+            lines.append(f"    Reason   : {reason}")
+        if early_warning.recommended_action:
+            lines.append(f"    Action   : {early_warning.recommended_action}")
+        lines.append("-" * WIDTH)
+
+    anatomy = getattr(analysis, "critical_path_anatomy", None)
+    if anatomy is not None:
+        lines.append("  [CRITICAL PATH ANATOMY]")
+        io_tag = " [IO]" if anatomy.is_io_path else ""
+        lines.append(
+            f"    Worst {anatomy.analysis_type.title()} : {_fmt_signed(anatomy.slack_ns)} "
+            f"({anatomy.worst_corner or '-'}, "
+            f"Class: {anatomy.bottleneck_class}){io_tag}"
+        )
+        lines.append(f"    Endpoints   : {anatomy.start_point} -> {anatomy.end_point}")
+        lines.append(
+            f"    Structure   : {anatomy.logic_levels} logic levels "
+            f"({anatomy.buffer_count} buf/inv), "
+            f"Cell {anatomy.cell_delay_ns:.3f}ns ({anatomy.cell_delay_pct:.2f}%) / "
+            f"Net {anatomy.net_delay_ns:.3f}ns ({anatomy.net_delay_pct:.2f}%)"
+        )
+        lines.append("-" * WIDTH)
+
+    trajectory = getattr(analysis, "stage_trajectory", None)
+    if trajectory is not None and len(getattr(trajectory, "points", ())) >= 2:
+        lines.append("  [STAGE TRAJECTORY]")
+        stage_bits = []
+        for pt in trajectory.points:
+            detail = []
+            if pt.cell_growth_vs_synth is not None:
+                detail.append(f"{pt.cell_growth_vs_synth:.2f}x")
+            if pt.std_ut is not None:
+                detail.append(f"ut={pt.std_ut:.2f}")
+            if pt.setup_wns_ns is not None:
+                detail.append(f"wns={pt.setup_wns_ns:+.3f}ns")
+            if detail:
+                stage_bits.append(f"{pt.step}({', '.join(detail)})")
+        if stage_bits:
+            lines.append("    " + " -> ".join(stage_bits))
+        summary_bits = []
+        if trajectory.final_cell_growth is not None:
+            summary_bits.append(f"Final logic growth: {trajectory.final_cell_growth:.2f}x")
+        if trajectory.sharpest_growth_step and trajectory.sharpest_growth_delta is not None:
+            summary_bits.append(
+                f"Sharpest jump: {trajectory.sharpest_growth_step} "
+                f"(+{trajectory.sharpest_growth_delta:.2f}x)"
+            )
+        if summary_bits:
+            lines.append("    " + " | ".join(summary_bits))
+        lines.append("-" * WIDTH)
 
     blockers = [d for d in analysis.diagnoses if d.state == "FAIL"]
     watches = [d for d in analysis.diagnoses if d.state != "FAIL"]
@@ -118,13 +202,33 @@ def render(analysis, inputs=None) -> str:
         tier_label = tier_label.replace("_BOTTLENECK", " (Quality Limiter)")
         tier_label = tier_label.replace("_OPPORTUNITY", " (Opportunity)")
         lines.append(f"    {index}. [{tier_label}] {intervention.hypothesis}")
+
+    prescriptions = getattr(analysis, "prescriptions", None) or []
+    if prescriptions:
+        lines.append("-" * WIDTH)
+        lines.append("  [ACTIONABLE PRESCRIPTIONS]")
+        for rx in prescriptions[:5]:
+            rerun = f"rerun_from={rx.rerun_from_step}" if rx.rerun_from_step else "review"
+            lines.append(
+                f"    #{rx.priority_rank} [P{rx.priority_tier}] {rx.title} "
+                f"({rx.root_cause_code}, {rerun}, Confidence: {rx.confidence})"
+            )
+            lines.append(f"       {rx.summary}")
+            if rx.param_patch:
+                lines.append(f"       Command : {rx.cli_command}")
+            lines.append(f"       Impact  : {rx.expected_impact}")
+            for guardrail in rx.guardrails[:2]:
+                lines.append(f"       Guard   : {guardrail}")
+            if rx.escalation:
+                lines.append(f"       Escalate: {rx.escalation}")
     lines.append("=" * WIDTH)
     return "\n".join(lines)
 
 
 def _feasibility_line(feasibility) -> str:
     blocking = [gate for gate in feasibility.gates if gate.blocks_tapeout]
-    if feasibility.status == "PASS":
+    verdict = feasibility.verdict or feasibility.status
+    if verdict == "PASS":
         advisory_failed = [
             gate.id
             for gate in feasibility.gates
@@ -140,13 +244,15 @@ def _feasibility_line(feasibility) -> str:
         return f"PASS [All {len(feasibility.gates)} Physical Signoff Gates Clean]"
     failed = [gate.id for gate in blocking if gate.state == "failed"]
     if failed:
-        return f"PHYSICAL_FAIL [Failed gates: {', '.join(failed)}]"
+        domain = feasibility.failure_domain
+        detail = f" ({domain})" if domain != "none" else ""
+        return f"{verdict}{detail} [Failed gates: {', '.join(failed)}]"
     unverified = [
         f"{gate.id}({gate.availability}{': ' + gate.reason if gate.reason else ''})"
         for gate in blocking
         if gate.state == "unavailable"
     ]
-    return f"{feasibility.status} [Gates awaiting evidence: {', '.join(unverified) or 'none'}]"
+    return f"{verdict} [Gates awaiting evidence: {', '.join(unverified) or 'none'}]"
 
 
 def _timing_note(analysis):
@@ -227,6 +333,13 @@ def _power_note(analysis, inputs):
     if total is not None:
         if budget is not None:
             return f"(Ptotal: {_fmt_power(total)} of {_fmt_power(budget)})"
+        norm = getattr(observation, "normalized_uw_per_mhz_kgate", None)
+        band = getattr(observation, "advisory_band", "UNKNOWN")
+        if norm is not None:
+            return (
+                f"(Ptotal: {_fmt_power(total)}; no budget declared; "
+                f"{norm:.2f} uW/MHz/kCell [{band}])"
+            )
         return f"(Ptotal: {_fmt_power(total)}; no budget declared)"
     if budget is None:
         if observation is None and inputs is None:
@@ -245,6 +358,13 @@ def _robustness_note(analysis, inputs):
     ):
         value = _feature_value(analysis, "robustness", feature)
         if value is not None:
+            if (
+                feature.startswith("F_EMIR_")
+                and inputs
+                and inputs.emir
+                and inputs.emir.advisory_only
+            ):
+                label += " (advisory only)"
             parts.append(f"{label}: {value:.2%}")
     imbalance = None
     for feature in analysis.qor_record["robustness"].features:
