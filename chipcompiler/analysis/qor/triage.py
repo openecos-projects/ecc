@@ -6,13 +6,25 @@ from chipcompiler.analysis.qor.context import DEFAULT_HOLD_MARGIN
 from chipcompiler.analysis.qor.models import CriticalPathAnatomy
 from chipcompiler.analysis.qor.physical import measured_la
 from chipcompiler.analysis.qor.priors import PriorsOverlay
-from chipcompiler.data.flow.definition import rtl2gds_step_names
-from chipcompiler.data.types import StateEnum, StepEnum
+from chipcompiler.data.types import SkippableStepEnum, StateEnum, StepEnum
 from chipcompiler.utility.json import JsonObject, finite_number
 
 _INCOMPLETE_STATES = frozenset({StateEnum.Imcomplete, StateEnum.Invalid, "Failed", "Error"})
-_FLOW = rtl2gds_step_names()
-PNR_FLOW_STEPS = _FLOW[_FLOW.index(StepEnum.PRE_FLOORPLAN) : _FLOW.index(StepEnum.FILLER)]
+# Include both current 3-stage ecc-placeopt PNR steps and retired legacy PNR
+# steps so historical workspaces retain accurate pre-filler density readings.
+PNR_FLOW_STEPS: tuple[str, ...] = (
+    StepEnum.PRE_FLOORPLAN.value,
+    StepEnum.MACRO_PLACEMENT.value,
+    StepEnum.POST_FLOORPLAN.value,
+    StepEnum.PREPLACE.value,
+    StepEnum.PLACEMENT.value,
+    SkippableStepEnum.DIFF_OPT.value,
+    StepEnum.DIFF_SIZING.value,
+    StepEnum.CTS.value,
+    StepEnum.LEGALIZATION.value,
+    SkippableStepEnum.TIMING_OPT.value,
+    StepEnum.ROUTING.value,
+)
 
 
 # Explicit trial policy. This leaves catalog ranges and user settings untouched.

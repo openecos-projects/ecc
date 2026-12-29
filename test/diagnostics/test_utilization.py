@@ -32,10 +32,19 @@ def test_replay_overflow(project, set_flow, inspect_project, kind, code, message
     failure = {"kind": kind, "code": code, "message": message, "summary": message}
     if kind == "input_error":
         failure["facts"] = {"utilization_pct": measured, "limit_pct": 99.0}
-    set_flow(
-        ["pre_floorplan", "timing_optimization"],
-        timing_optimization={"state": "Incomplete", "failure": failure},
+    set_flow(["pre_floorplan"])
+    flow_path = workspace / "home/flow.json"
+    flow_doc = json.loads(flow_path.read_text())
+    flow_doc["steps"].append(
+        {
+            "name": "timing_optimization",
+            "tool": "sizer",
+            "directory": "timing_optimization_sizer",
+            "state": "Incomplete",
+            "failure": failure,
+        }
     )
+    flow_path.write_text(json.dumps(flow_doc))
     _, report = inspect_project("diagnose", "--workspace", "source")
     root = report["root_cause"]
     live = step_failure(

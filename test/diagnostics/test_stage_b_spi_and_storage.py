@@ -104,11 +104,12 @@ def test_fi15_prewrite_readonly_schema_probe_zero_mutations(tmp_path: Path) -> N
 def test_spi_registry_discovery_untrusted_rejection_and_version_extractors() -> None:
     """SPI-01, SPI-02, SPI-03, SPI-04, SPI-16, SPI-17."""
     manifests = list_tool_manifests()
-    assert len(manifests) == 6
+    assert len(manifests) == 7
     assert {m.tool_id for m in manifests} == {
         "ecc",
         "sizer",
         "dreamplace",
+        "placeopt",
         "yosys",
         "kepler_formal",
         "klayout",
@@ -134,7 +135,7 @@ def test_spi_registry_discovery_untrusted_rejection_and_version_extractors() -> 
         ),
     )
     providers = resolve_capability_providers("placement.global@1", extra_manifests=(extra,))
-    assert {p.tool_id for p in providers} == {"dreamplace", "placer_v3"}
+    assert {p.tool_id for p in providers} == {"dreamplace", "placeopt", "placer_v3"}
 
     # SPI-04: unknown tool raises typed ToolLoadError (never returns None)
     with pytest.raises(ToolLoadError) as unknown_err:
@@ -651,7 +652,7 @@ def test_cli_capabilities_json_and_exit_code_projection(capsys) -> None:
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["schema_version"] == 1
-    assert len(payload["tools"]) == 6
+    assert len(payload["tools"]) == 7
     assert "default_plan" in payload
 
     assert (

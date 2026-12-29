@@ -47,7 +47,7 @@ def test_invalid_sizer_rc_is_atomic_across_workspace_edits(
         elif entry == "configuration":
             update_workspace_configuration(root, revision, {"parameters": patch}, bindings)
         else:
-            update_workspace_step_configuration(root, revision, "timing_optimization", patch)
+            update_workspace_step_configuration(root, revision, "cts", patch)
     assert error.value.code == "invalid_parameter"
     assert all(path.read_bytes() == raw for path, raw in before.items())
 

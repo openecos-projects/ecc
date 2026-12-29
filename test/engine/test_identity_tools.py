@@ -36,6 +36,8 @@ def _environment(root, monkeypatch):
     monkeypatch.setenv("PATH", str(root / "bin"))
     monkeypatch.setenv("CHIPCOMPILER_OSS_CAD_DIR", str(root / "oss"))
     monkeypatch.setenv("CHIPCOMPILER_ECC_SIZER_ROOT", str(root / "sizing"))
+    monkeypatch.setenv("CHIPCOMPILER_ECC_PLACEOPT_ROOT", str(root / "placeopt"))
+    monkeypatch.delenv("ECC_PLACEOPT_BINARY", raising=False)
     monkeypatch.setenv("CHIPCOMPILER_KEPLER_FORMAL_ROOT", str(root / "formal"))
     monkeypatch.setenv("KLAYOUT_BIN", str(root / "bin/klayout"))
     monkeypatch.delenv("YOSYS_PLUGINPATH", raising=False)
@@ -56,6 +58,7 @@ def installed(tmp_path, monkeypatch):
     _write(root / "sizing/bin/Sizer")
     _write(root / "sizing/src/sizer_os.tcl", b"set setting 1\n")
     _write(root / "sizing/submit/env_base_file", b"default\n")
+    _write(root / "placeopt/bin/ecc-placeopt")
     _wrapped(root / "oss", "yosys")
     _wrapped(root / "oss", "yosys-abc")
     _write(root / "oss/share/yosys/plugins/slang.so")
@@ -99,6 +102,7 @@ def test_relocation_and_cache_files_do_not_change_the_build(installed, monkeypat
         ("sizer", "sizing/bin/Sizer"),
         ("sizer", "sizing/src/sizer_os.tcl"),
         ("sizer", "sizing/submit/env_base_file"),
+        ("placeopt", "placeopt/bin/ecc-placeopt"),
         ("yosys", "oss/libexec/yosys"),
         ("yosys", "oss/libexec/yosys-abc"),
         ("yosys", "oss/share/yosys/plugins/slang.so"),

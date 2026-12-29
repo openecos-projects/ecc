@@ -186,6 +186,24 @@ def _identify(build: _Build, tool: ToolName) -> None:
         template = sizer / "submit/env_base_file"
         if os.path.lexists(template):
             build.file("env", template)
+    elif tool == ToolName.PLACEOPT:
+        from chipcompiler.tools.ecc_placeopt.utility import get_placeopt_runtime
+
+        command, env = get_placeopt_runtime()
+        path = _resolve(command, env)
+        if not path.is_absolute() or not os.access(path, os.X_OK):
+            raise ValueError("unresolved command")
+        path = path.resolve(strict=True)
+        prefix = build.file(tool, path)
+        if not prefix.startswith(_ELF):
+            target = path.parent.parent / "libexec/ecc-placeopt/ecc-placeopt"
+            if (
+                path.parent.name != "bin"
+                or not prefix.startswith(b"#!")
+                or not os.access(target, os.X_OK)
+                or not build.file(f"{tool}/elf", target).startswith(_ELF)
+            ):
+                raise ValueError("unverified wrapper payload")
     elif tool == ToolName.YOSYS:
         from chipcompiler.tools.yosys.utility import get_yosys_runtime
 

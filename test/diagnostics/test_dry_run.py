@@ -1,6 +1,6 @@
 def test_create_plan_and_step_scoping(inspect_project, monkeypatch):
     from chipcompiler.data import StepEnum, ToolName
-    from chipcompiler.rtl2gds import builder as rtl2gds_builder
+    from chipcompiler.data.flow import definition as flow_definition
 
     rc, report = inspect_project(
         "workspace", "create", "has space", "--dry-run", "--from", "synthesis", "--to", "synthesis"
@@ -15,9 +15,9 @@ def test_create_plan_and_step_scoping(inspect_project, monkeypatch):
         (step, ToolName.SIZER.value)
         if step in {StepEnum.PLACEMENT, StepEnum.ROUTING}
         else (step, tool)
-        for step, tool in rtl2gds_builder._RTL2GDS_CHAIN
+        for step, tool in flow_definition._RTL2GDS_CHAIN
     )
-    monkeypatch.setattr(rtl2gds_builder, "_RTL2GDS_CHAIN", sizer_chain)
+    monkeypatch.setattr(flow_definition, "_RTL2GDS_CHAIN", sizer_chain)
     rc, report = inspect_project("workspace", "create", "has space", "--dry-run")
     assert rc == 1
     assert any(d["code"] == "workspace_path_whitespace" for d in report["diagnostics"])

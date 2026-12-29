@@ -430,12 +430,12 @@ def test_r11_06_skipped_dependency_invalidates_downstream_across_all_selectors(t
     ledger = cast(
         "dict[str, Any]",
         build_dynamic_flow_data(
-            {"start_step": "placement", "end_step": "diff_sizing", "skip_steps": []}
+            {"start_step": "placement", "end_step": "routing", "skip_steps": []}
         ),
     )
     pl_rec = next(s for s in ledger["steps"] if s["name"] == "placement")
-    do_rec = next(s for s in ledger["steps"] if s["name"] == "diff_opt")
-    ds_rec = next(s for s in ledger["steps"] if s["name"] == "diff_sizing")
+    do_rec = next(s for s in ledger["steps"] if s["name"] == "cts")
+    ds_rec = next(s for s in ledger["steps"] if s["name"] == "routing")
 
     pl_dir = ws_dir / recorded_step_directory(pl_rec)
     ds_dir = ws_dir / recorded_step_directory(ds_rec)
@@ -447,10 +447,10 @@ def test_r11_06_skipped_dependency_invalidates_downstream_across_all_selectors(t
     (s1 / "p.def").write_text("P", encoding="utf-8")
     pl_c = pl_store.commit_generation("pl_1")
 
-    ds_store = GenerationStore(ds_dir, "diff_sizing")
+    ds_store = GenerationStore(ds_dir, "routing")
     s2 = ds_store.prepare_staging("ds_1")
     (s2 / "d.def").write_text("D", encoding="utf-8")
-    ds_c = ds_store.commit_generation("ds_1", upstream_generation_ids={"diff_opt": "oldopt"})
+    ds_c = ds_store.commit_generation("ds_1", upstream_generation_ids={"cts": "oldcts"})
 
     pl_rec.update(
         {
@@ -469,7 +469,7 @@ def test_r11_06_skipped_dependency_invalidates_downstream_across_all_selectors(t
     )
     (ws_dir / "home" / "flow.json").write_text(json.dumps(ledger), encoding="utf-8")
     (ws_dir / "home" / "params.toml").write_text(
-        'schema_version = 4\n\n[flow]\nstart = "placement"\nend = "diff_sizing"\n',
+        'schema_version = 4\n\n[flow]\nstart = "placement"\nend = "routing"\n',
         encoding="utf-8",
     )
 
@@ -477,9 +477,9 @@ def test_r11_06_skipped_dependency_invalidates_downstream_across_all_selectors(t
     flow = EngineFlow(ws)
     flow.workspace.flow.path = ws_dir / "home" / "flow.json"
     flow.workspace.flow.data = cast("FlowDocument", ledger)
-    assert selected_step_names(flow) == ["diff_sizing"]
-    assert selected_step_names(flow, through="diff_sizing") == ["diff_sizing"]
-    assert selected_step_names(flow, only="diff_sizing") == ["diff_sizing"]
+    assert selected_step_names(flow) == ["routing"]
+    assert selected_step_names(flow, through="routing") == ["routing"]
+    assert selected_step_names(flow, only="routing") == ["routing"]
     assert classify_workspace(ws_dir).outcome == "resume"
 
     called: list[list[str]] = []
@@ -498,10 +498,10 @@ def test_r11_06_skipped_dependency_invalidates_downstream_across_all_selectors(t
     flow.run_steps = (  # type: ignore[method-assign]
         lambda *, steps, **_k: (called.append([s.name for s in steps]), True)[1]
     )
-    res_only = run_only(flow, "diff_sizing")
+    res_only = run_only(flow, "routing")
     assert res_only.ok is True
-    assert res_only.executed == ("diff_sizing",)
-    assert called == [["diff_sizing"]]
+    assert res_only.executed == ("routing",)
+    assert called == [["routing"]]
 
 
 def test_r11_07_r11_08_precommitted_rsp_mismatch_and_malformed_or_nested_stop_evidence(
