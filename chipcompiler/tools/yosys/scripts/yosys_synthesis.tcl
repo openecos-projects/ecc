@@ -37,7 +37,10 @@ set exclude_cells [concat {*}[lmap cell $dont_use_cells {concat "-dont_use" $cel
 
 yosys -import
 
-source [file join $script_dir replay.tcl]
+set estimating [info exists area_estimate]
+if {!$estimating} {
+  source [file join $script_dir replay.tcl]
+}
 
 if {[info exists no_clock] && $no_clock eq "true"} {
   log "\[INFO\]: NO_CLOCK = true (using nominal ABC delay target: $clk_freq_mhz MHz)"
@@ -379,6 +382,10 @@ log "\[INFO\]: ABC script: $strategy_script"
 #   main running
 #===========================================================
 
+set top_args [list --top $top_design]
+if {$estimating && $top_design eq ""} {
+  set top_args {}
+}
 # Use Slang only for input forms that require its filelist/SystemVerilog support.
 if {$use_slang} {
   # yosys v0.67+ enables the slang frontend by default
@@ -399,7 +406,10 @@ if {$use_slang} {
   if {![info exists slang_extra_args]} {
     set slang_extra_args {}
   }
-  yosys read_slang {*}$arg --top $top_design \
+  if {$estimating} {
+    lappend slang_extra_args --empty-blackboxes
+  }
+  yosys read_slang {*}$arg {*}$top_args \
     --compat=vcs --keep-hierarchy \
     +define+SYNTHESIS \
     --allow-use-before-declare \
@@ -427,8 +437,24 @@ attrmvcp -copy -attr keep
 #===========================================================
 # Keep hierarchy through Yosys' coarse/fine passes so FSM extraction and
 # memory mapping see the same structure as the original synthesis flow.
-synth -top $top_design -run :fine
-replay_logical generic_synthesis
+if {$estimating} {
+  # Preserve undeclared instances for the physical inventory.
+  hierarchy -generate * io:*
+}
+if {$estimating && $top_design eq ""} {
+  synth -auto-top -run :fine
+} else {
+  synth -top $top_design -run :fine
+}
+if {$estimating} {
+  # The parent inspects the coarse design. EOF must never admit memory_map.
+  write_json coarse.json
+  puts "ECC_COARSE_READY"
+  flush stdout
+  if {[gets stdin] ne "map"} { return }
+} else {
+  replay_logical generic_synthesis
+}
 
 # Preserve the existing keep_hierarchy policy, but defer flattening until
 # after FSM extraction and memory mapping have completed.
@@ -452,29 +478,12 @@ opt -fast -purge
 #===========================================================
 # Generic synthesis (fine)
 #===========================================================
-# Yosys's `abc` inside `synth -run fine:` partitions unmapped $_DFFE_* cells
-# by {clk, en, arst, srst} domain and spawns one yosys-abc process per domain.
-# On small/medium designs this is fast and helps pre-mapping simplification;
-# on large designs with hundreds of enable domains (e.g. cva6: 1,522 domains)
-# it can spend >400s before dfflibmap. Skip intermediate abc when coarse FF
-# count is high, since dedicated dfflibmap + technology-mapping abc follow.
-set fine_ff_count_rpt "${tmp_dir}/fine_ff_count.rpt"
-tee -q -o "${fine_ff_count_rpt}" select -count t:\$*dff*
-set fine_ff_count 0
-if {[file exists "${fine_ff_count_rpt}"]} {
-  set fine_ff_fh [open "${fine_ff_count_rpt}" r]
-  set fine_ff_txt [read $fine_ff_fh]
-  close $fine_ff_fh
-  if {[regexp {([0-9]+)\s+objects} $fine_ff_txt -> parsed_ff_count]} {
-    set fine_ff_count $parsed_ff_count
-  }
-}
-if {$fine_ff_count >= 256} {
-  log "Skipping intermediate abc in synth -run fine: (${fine_ff_count} coarse FF cells >= 256)"
-  synth -noabc -run fine:
-} else {
-  synth -run fine:
-}
+# Always skip Yosys's intermediate `abc` inside `synth -run fine:`:
+# 1. Dedicated `dfflibmap` and full liberty technology-mapping `abc` follow below.
+# 2. Yosys 0.70+16 partitions unmapped `$_DFFE_*` cells across clock/enable domains
+#    and spawns persistent multi-threaded `yosys-abc -s` workers that deadlock on
+#    Linux pipes on multi-domain designs (and spend >400s on large designs).
+synth -noabc -run fine:
 
 # Preserve RTL tri-state semantics before simplemap lowers muxes to gate
 # primitives. The resulting $_TBUF_ cells are mapped to the target library
@@ -630,7 +639,7 @@ abc -D "$abc_delay_target" \
   -script "$strategy_script" \
   -showtmp
 
-replay_logical technology_mapping
+if {!$estimating} { replay_logical technology_mapping }
 
 # Logical-only profiles may retain constants as wires. Physical profiles declare
 # both tie roles explicitly; never synthesize an empty module or infer masters.
@@ -659,11 +668,7 @@ opt_clean -purge
 clean -purge
 opt_clean -purge
 
-# Generate public names for the various nets, resulting in very long names that include
-# the full heirarchy, which is preferable to the internal names that are simply
-# sequential numbers such as `_000019_`. Renamed net names can be very long, such as:
-#     io_master_rvalid_AOI21X0P5H7R_A1_Y_NOR3BX0P5H7R_C_Y_ \
-#     NAND4X1P4H7L_D_Y_NOR2X0P5H7R_A_Y_ICGX0P5H7R_E/E
+# Use hierarchical public net names in place of sequential internal IDs.
 autoname
 
 # Write plain Verilog when the target ends in .gz so runner.py can stream-compress
@@ -674,6 +679,18 @@ proc write_verilog_safe {target_path} {
     } else {
         write_verilog -attr2comment -noexpr -nohex -nodec $target_path
     }
+}
+
+if {$estimating} {
+  # Keep original vector port boundaries for area and port accounting.
+  tee -q -o $synth_stat_json stat -json {*}$liberty_args
+  write_json mapped.json
+  if {[info exists timing_estimate]} {
+    splitnets -format _ -ports
+    opt_clean -purge
+    write_verilog_safe $final_netlist_file
+  }
+  return
 }
 
 # write synthesized design for netlist simulation without splitting module ports

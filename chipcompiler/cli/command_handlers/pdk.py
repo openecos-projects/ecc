@@ -1,13 +1,14 @@
 """Handlers for the `ecc pdk` command group (PDK path configuration)."""
 
 import os
+from dataclasses import asdict
 from pathlib import Path
 
 from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
 from chipcompiler.cli.project import effective_config
 from chipcompiler.cli.project.toml_edit import set_pdk_root
-from chipcompiler.project.manifest import CONFIG_FILENAME
+from chipcompiler.project.records.manifest import CONFIG_FILENAME
 from chipcompiler.utility.file import write_text_atomic
 
 
@@ -76,22 +77,37 @@ def _resolve_root_source(cfg, project_dir: str) -> tuple[str, str]:
     return "", "unbound"
 
 
-def _contents_record(cfg, root: str, name: str, *, flow_config=None) -> dict:
+def _contents_record(
+    cfg, root: str, name: str, profile: str | None = None, *, flow_config=None
+) -> dict:
     from chipcompiler.cli.project.config import resolve_pdk_overrides
     from chipcompiler.cli.project.run_preflight import pdk_problem_for_project
     from chipcompiler.data.pdk import get_pdk
+    from chipcompiler.data.pdk.profiles import SCHEMA, inspect_profile
+    from chipcompiler.utility import JsonReadError
 
     overrides = resolve_pdk_overrides(cfg) if cfg else {}
+    report = None
     views = None
     missing = []
     try:
         views = get_pdk(name, root, overrides=overrides, validate=False)
+        if profile and views.config_variant == SCHEMA:
+            report = inspect_profile(
+                views,
+                profile,
+                params=cfg.params_overrides if cfg else {},
+                check_hashes=True,
+                require_rcx=cfg is None,
+            )
         missing = views.missing_files(overrides)
         problem = pdk_problem_for_project(cfg, flow_config, missing_files=missing) if cfg else None
         views.validate(overrides)
-    except (OSError, ValueError) as exc:
+    except (JsonReadError, OSError, ValueError) as exc:
         problem = str(exc)
 
+    if report and report.problem:
+        problem = report.problem
     record = {
         "pdk": "contents",
         "status": "incomplete" if problem else "pass",
@@ -102,6 +118,9 @@ def _contents_record(cfg, root: str, name: str, *, flow_config=None) -> dict:
         "gds_paths": [str(path) for path in views.gds] if views else [],
         "missing_files": list(dict.fromkeys(os.path.relpath(path, root) for path in missing)),
     }
+    if report:
+        missing = list(dict.fromkeys([*record["missing_files"], *report.missing_files]))
+        record.update(asdict(report), missing_files=missing)
     if not os.path.isdir(root):
         record.update(
             status="missing", reason=f"{root} does not exist", set_root="ecc pdk set-root <path>"
@@ -230,7 +249,9 @@ def show(command_input, ctx: CommandContext) -> CommandResult:
             "set_root": "ecc pdk set-root <path>",
         }
     ]
-    records.append(_contents_record(cfg, root, pdk_name, flow_config=flow_config))
+    records.append(
+        _contents_record(cfg, root, pdk_name, command_input.profile, flow_config=flow_config)
+    )
     return CommandResult.ok(records)
 
 

@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from typing import Protocol
 
 import typer
 
@@ -13,6 +14,14 @@ class OutputOptions:
 @dataclass(frozen=True)
 class ProjectOptions:
     project: str | None = None
+
+
+class CommandInput(Protocol):
+    # Read-only members: the frozen input dataclasses satisfy these.
+    @property
+    def output(self) -> OutputOptions: ...
+    @property
+    def project(self) -> ProjectOptions: ...
 
 
 @dataclass(frozen=True)
@@ -64,6 +73,11 @@ class InitInput:
     mpc_root: str | None = None
     mpc_design_index: int | None = None
     example: str | None = None
+    mpc_contract_version: str | None = None
+    mpc_interface: str | None = None
+    mpc_uid: str | None = None
+    mpc_cell: str | None = None
+    mpc_macro_json: str | None = None
 
 
 @dataclass(frozen=True)
@@ -216,6 +230,7 @@ class PdkShowInput:
     project: ProjectOptions = ProjectOptions()
     root: str | None = None
     pdk: str | None = None
+    profile: str | None = None
 
 
 @dataclass(frozen=True)
@@ -230,6 +245,7 @@ class ReportQorInput:
     project: ProjectOptions = ProjectOptions()
     workspace: str | None = None
     output_path: str | None = None
+    compare: str | None = None
 
 
 @dataclass(frozen=True)

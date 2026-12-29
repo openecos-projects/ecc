@@ -9,27 +9,40 @@ disk, and stale suffixes must not report obsolete metrics as current.
 import dataclasses
 from collections.abc import Mapping
 from pathlib import Path
-from typing import cast
 
-from chipcompiler.analysis.qor import artifacts
-from chipcompiler.analysis.qor.calibration import CalibrationConfig, resolve_calibration
+from chipcompiler.analysis.qor import artifacts, context
+from chipcompiler.analysis.qor.calibration import (
+    CalibrationConfig,
+    apply_priors_to_calibration,
+    resolve_calibration,
+)
 from chipcompiler.analysis.qor.gate_catalog import gate_metric_ids
 from chipcompiler.analysis.qor.metric_registry import SCORED_STEP_VALUES, metric_range_violation
-from chipcompiler.analysis.qor.metrics_contract import index_metric_records
-from chipcompiler.data import StateEnum, StepEnum
-from chipcompiler.data.flow.document import FlowStepEntry
-from chipcompiler.data.step import StepDirectories
-from chipcompiler.data.workspace.sdc import NO_CLOCK_FREQUENCY_MHZ
-from chipcompiler.rtl2gds.builder import resolve_no_clock
-from chipcompiler.tools.ecc.power_artifacts import power_step_path
-from chipcompiler.tools.ecc.sta_qor import (
-    POST_SYNTHESIS_STA_CORNER,
-    STA_POWER_SUMMARY_FILENAME,
-    configured_sta_artifact_directories,
+from chipcompiler.analysis.qor.metrics_contract import (
+    QOR_METRICS_SCHEMA_VERSION,
+    index_metric_records,
+)
+from chipcompiler.analysis.qor.models import CriticalPathAnatomy, StageTrajectory
+from chipcompiler.analysis.qor.power import (
     read_power_step_summary_json,
     read_sta_power_summary_json,
-    read_sta_qor_summary,
 )
+from chipcompiler.analysis.qor.priors import PriorsOverlay, load_priors_overlay
+from chipcompiler.analysis.qor.sta import configured_sta_artifact_directories, read_sta_qor_summary
+from chipcompiler.analysis.qor.trajectory import (
+    extract_critical_path_anatomy,
+    extract_stage_trajectory,
+)
+from chipcompiler.data.artifacts.lec import lec_result_status
+from chipcompiler.data.artifacts.names import (
+    POST_SYNTHESIS_STA_CORNER,
+    QOR_METRICS_PATH,
+    STA_POWER_SUMMARY_FILENAME,
+)
+from chipcompiler.data.artifacts.power import power_step_path
+from chipcompiler.data.flow.policy import is_skipped_record
+from chipcompiler.data.step import StepDirectories
+from chipcompiler.data.types import SkippableStepEnum, StateEnum, StepEnum
 from chipcompiler.utility.json import JsonObject, finite_number, json_read
 from chipcompiler.utility.path import path_is_within
 
@@ -82,9 +95,7 @@ class QorInputs:
     profile: str = "balanced"
     power_budget_uw: float | None = None
     config_warnings: list = dataclasses.field(default_factory=list)
-    # Global-route union overflow grid read from the persisted placement
-    # ``place_map_metrics`` detail record: total GCell count, GCells with
-    # positive overflow, and source path.
+    # Global-route union overflow totals and source from placement place_map_metrics.
     egr_gcell_count: int | None = None
     egr_overflowed_gcell_count: int | None = None
     egr_grid_source_path: str | None = None
@@ -92,10 +103,26 @@ class QorInputs:
     calibration: CalibrationConfig = CalibrationConfig()
     calibration_preset: str = "default"
     power_baseline_uw: float | None = None
+    power_budget_source: str = "none"  # user_budget | user_baseline | none
     core_egr: artifacts.CoreEgrFacts | None = None
     layout_route: artifacts.LayoutRouteFacts | None = None
     emir: artifacts.EmirFacts | None = None
     clock_skew: artifacts.ClockSkewFacts | None = None
+    priors: PriorsOverlay = dataclasses.field(default_factory=PriorsOverlay)
+    skipped_steps: frozenset[str] = frozenset()
+    lec_status: str | None = None
+    lec_reason: str | None = None
+    missing_macro_gds: str | None = None
+    is_mpc66: bool = False
+    current_params: dict[str, object] = dataclasses.field(default_factory=dict)
+    current_hold_margin: float = context.DEFAULT_HOLD_MARGIN
+    current_core_util_param: float | None = None
+    fixed_outline: bool | None = None
+    verified_congestion_counts: bool = False
+    current_cts_max_fanout: int | None = None
+    lvt_active: bool = False
+    critical_path_anatomy: CriticalPathAnatomy | None = None
+    stage_trajectory: StageTrajectory | None = None
 
     def value(self, metric_id: str) -> float | None:
         record = self.metrics.get(metric_id)
@@ -111,54 +138,11 @@ class QorInputs:
         return self.flow_states.get(step_value)
 
 
-def _flow_records(workspace, workspace_root: Path) -> list[FlowStepEntry]:
-    flow = getattr(workspace, "flow", None)
-    data = getattr(flow, "data", None)
-    if not isinstance(data, dict) or not data:
-        # load_workspace leaves flow.data empty; the persisted ledger is the
-        # source of truth and enforces the current schema.
-        from chipcompiler.data.flow.document import load_flow_document
-
-        path = workspace_root / "home/flow.json"
-        data = load_flow_document(path) if path_is_within(path, workspace_root) else {}
-    steps = data.get("steps") if isinstance(data, dict) else None
-    if not isinstance(steps, list):
-        return []
-    return [
-        cast(FlowStepEntry, raw)
-        for raw in steps
-        if isinstance(raw, dict) and isinstance(raw.get("name"), str)
-    ]
-
-
-def _flow_states(records: list[FlowStepEntry]) -> dict:
-    states = {}
-    for raw in records:
-        state = raw.get("state")
-        states[raw["name"]] = state if isinstance(state, str) else ""
-    return states
-
-
-def _parameters(workspace, workspace_root: Path) -> dict:
-    parameters = getattr(getattr(workspace, "parameters", None), "data", None)
-    if isinstance(parameters, dict):
-        return parameters
-    from chipcompiler.data.workspace.config import load_workspace_config
-
-    try:
-        if path_is_within(workspace_root / "home/params.toml", workspace_root):
-            return load_workspace_config(workspace_root)
-        return {}
-    except (OSError, ValueError):
-        return {}
-
-
 def _payload_metrics(payload: dict) -> list:
-    if not isinstance(payload, dict):
+    data = JsonObject(payload)
+    if data.get("schema_version") != QOR_METRICS_SCHEMA_VERSION:
         return []
-    if payload.get("schema_version") != 3 or not isinstance(payload.get("metrics"), list):
-        return []
-    return [raw for raw in payload["metrics"] if isinstance(raw, dict)]
+    return [raw for raw in data.get_list("metrics") if isinstance(raw, dict)]
 
 
 # Evidence may be written a moment after the cached metrics; allow clock/fs granularity.
@@ -212,7 +196,7 @@ def _evidence_problem(step_dir: Path, cache: Path, raw: dict) -> str | None:
         and isinstance(source, dict)
         and source.get("kind") == "feature"
     ):
-        from chipcompiler.tools.ecc.feature_evidence import lvs_count
+        from chipcompiler.analysis.qor.physical import lvs_count
 
         payload = json_read(artifact)
         measured = lvs_count(payload) if isinstance(payload, dict) else None
@@ -331,7 +315,7 @@ def _corner_slack(
 ) -> tuple[list, bool, int]:
     if flow_states.get(StepEnum.STA.value) != StateEnum.Success.value:
         return [], False, 0
-    corners = []
+    corners: list[CornerSlack] = []
     feature_root = directories.path(StepEnum.STA.value) / "feature"
     if not path_is_within(feature_root, directories.root) or not feature_root.is_dir():
         return corners, False, 0
@@ -480,49 +464,57 @@ def _egr_overflow_grid(placement_payload: dict | None) -> tuple[int | None, int 
     return total, overflowed, source
 
 
-def _is_no_clock_parameters(parameters: dict) -> bool:
-    raw_flow = parameters.get("_flow")
-    flow_config = raw_flow if isinstance(raw_flow, Mapping) else None
-    materials = parameters if ("clock" in parameters or "clock_port" in parameters) else None
-    try:
-        return resolve_no_clock(flow_config, materials=materials).enabled
-    except ValueError:
-        return False
+def _read_lec_status(
+    workspace_root: Path,
+    directories: StepDirectories,
+    flow_states: Mapping[str, str],
+    design: str,
+) -> tuple[str | None, str | None]:
+    lec_step = SkippableStepEnum.POST_ROUTE_LEC.value
+    if flow_states.get(lec_step) != StateEnum.Success.value:
+        return None, None
+    lec_dir = directories.path(lec_step)
+    if not path_is_within(lec_dir, workspace_root) or not lec_dir.is_dir():
+        return "corrupt", "post_route_lec step directory missing"
 
+    candidates: list[Path] = [lec_dir / "result.json"]
+    if design:
+        candidates.append(lec_dir / "output" / f"{design}_{lec_step}_result.json")
+    output_dir = lec_dir / "output"
+    if path_is_within(output_dir, workspace_root) and output_dir.is_dir():
+        candidates.extend(sorted(output_dir.glob("*post_route_lec*result.json")))
+        candidates.extend(sorted(output_dir.glob("*result.json")))
 
-def _resolve_parameters(parameters: dict, warnings: list) -> tuple:
-    """Resolve (tclk_ns, profile, power_budget_uw) from flat parameters."""
-    tclk_ns = None
-    frequency_max = parameters.get("frequency_max")
-    no_clock_enabled = _is_no_clock_parameters(parameters)
-    if frequency_max is not None:
-        freq = finite_number(frequency_max)
-        if freq is not None and freq > 0:
-            tclk_ns = 1000.0 / float(freq)
-        elif no_clock_enabled and freq == 0:
-            tclk_ns = 1000.0 / NO_CLOCK_FREQUENCY_MHZ
-        elif isinstance(frequency_max, (int, float)) and not isinstance(frequency_max, bool):
-            warnings.append("frequency_max must be positive; timing quality is UNKNOWN")
-    elif no_clock_enabled:
-        tclk_ns = 1000.0 / NO_CLOCK_FREQUENCY_MHZ
+    result_path = next(
+        (
+            candidate
+            for candidate in dict.fromkeys(candidates)
+            if path_is_within(candidate, workspace_root) and candidate.is_file()
+        ),
+        None,
+    )
+    if result_path is None:
+        return "corrupt", "post_route_lec result.json missing"
 
-    profile = parameters.get("qor_profile")
-    if profile is None or profile == "":
-        profile = "balanced"
-    elif profile not in ("balanced", "timing_critical", "low_power", "area_optimized"):
-        warnings.append(f"unknown qor_profile {profile!r}; using 'balanced'")
-        profile = "balanced"
+    data = json_read(result_path)
+    if not isinstance(data, dict):
+        return "corrupt", f"unparseable post_route_lec result: {result_path.name}"
 
-    budget = parameters.get("qor_power_budget_w")
-    power_budget_uw = None
-    if budget is not None:
-        finite_budget = finite_number(budget)
-        if finite_budget is not None and finite_budget > 0:
-            power_budget_uw = float(finite_budget) * 1e6
-        elif finite_budget != 0:
-            # 0 disables the budget; anything else non-positive is invalid.
-            warnings.append("qor_power_budget_w must be a positive number; power quality UNKNOWN")
-    return tclk_ns, profile, power_budget_uw
+    raw_status = data.get("status")
+    if not isinstance(raw_status, str) or not raw_status.strip():
+        return "corrupt", f"post_route_lec result missing status: {result_path.name}"
+
+    normalized = raw_status.strip().lower()
+    if normalized in ("not_equivalent", "failed", "falsified", "incomplete"):
+        return normalized, f"post_route_lec reported status={normalized!r}"
+    if normalized != "proven":
+        return "corrupt", f"unknown post_route_lec status={normalized!r}"
+
+    if not data.get("golden_sha256") or not data.get("gate_sha256"):
+        return "corrupt", "post_route_lec result missing netlist identities"
+    if lec_result_status(result_path, base_dir=workspace_root) != "proven":
+        return "stale", "post_route_lec proof is stale because a netlist is missing or changed"
+    return "proven", None
 
 
 def load_workspace_qor_inputs(workspace) -> QorInputs:
@@ -531,25 +523,62 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
         workspace, "name", ""
     )
     warnings: list = []
-    persisted = artifacts.workspace_params(workspace_root)
-    parameters = _parameters(workspace, workspace_root)
+    raw_toml = context.read_raw_params_toml(workspace_root)
+    persisted = JsonObject(raw_toml.get("params"))
+    parameters = context.parameters(workspace, workspace_root)
     parameters = {**persisted, **JsonObject(parameters.get("params")), **parameters}
     if not design:
-        design = parameters.get("design") or parameters.get("Design") or ""
+        design_table = raw_toml.get("design")
+        design = (
+            parameters.get("design")
+            or parameters.get("Design")
+            or (design_table.get("name") if isinstance(design_table, Mapping) else "")
+            or ""
+        )
     nested = JsonObject(parameters.get("qor"))
-    for key in ("profile", "power_budget_w", "power_baseline_w", "calibration_preset"):
+    for key in (
+        "profile",
+        "power_budget_w",
+        "power_baseline_w",
+        "calibration_preset",
+        "agent_priors_path",
+    ):
         if key in nested:
             parameters.setdefault(f"qor_{key}", nested[key])
     preset, calibration, warning = resolve_calibration(parameters.get("qor_calibration_preset"))
     if warning:
         warnings.append(warning)
+    pdk_id, pdk_version = context.detect_pdk_identity(workspace, raw_toml)
+    priors = load_priors_overlay(
+        parameters,
+        workspace_root=workspace_root,
+        pdk_id=pdk_id,
+        pdk_version=pdk_version,
+    )
+    calibration = apply_priors_to_calibration(calibration, priors)
     baseline = finite_number(parameters.get("qor_power_baseline_w"))
     baseline_uw = baseline * 1e6 if baseline is not None and baseline > 0 else None
     if "qor_power_baseline_w" in parameters and baseline_uw is None:
         warnings.append("qor_power_baseline_w must be a positive number")
-    tclk_ns, profile, power_budget_uw = _resolve_parameters(parameters, warnings)
-    records = _flow_records(workspace, workspace_root)
-    flow_states = _flow_states(records)
+    tclk_ns, profile, power_budget_uw = context.resolve_parameters(parameters, warnings)
+    has_explicit_budget = parameters.get("qor_power_budget_w") is not None
+    if has_explicit_budget and power_budget_uw is not None:
+        resolved_budget_uw = power_budget_uw
+        power_budget_source = "user_budget"
+    elif not has_explicit_budget and baseline_uw is not None:
+        resolved_budget_uw = baseline_uw
+        power_budget_source = "user_baseline"
+    else:
+        resolved_budget_uw = None
+        power_budget_source = "none"
+
+    records = context.flow_records(workspace, workspace_root)
+    flow_states = context.flow_states(records)
+    skipped_steps = frozenset(
+        raw["name"]
+        for raw in records
+        if raw.get("state") == StateEnum.Skipped.value or is_skipped_record(raw)
+    )
     directories = StepDirectories.from_records(workspace_root, records)
 
     step_payloads: list = []
@@ -557,25 +586,28 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
     parse_failures = 0
     invalid_selector_count = 0
     placement_payload: dict | None = None
+    physical_payloads = {}
     for step_value in SCORED_STEP_VALUES:
         if flow_states.get(step_value) != StateEnum.Success.value:
             continue
         step_dir = directories.path(step_value)
-        cache = step_dir / "analysis" / "qor_metrics.json"
+        cache = step_dir / QOR_METRICS_PATH
         payload = json_read(cache) if path_is_within(cache, workspace_root) else {}
         if step_value == StepEnum.PLACEMENT.value and isinstance(payload, dict):
             placement_payload = payload
-        records = _payload_metrics(payload)
-        if payload is None or not records:
+        payload_records = _payload_metrics(payload)
+        if payload is None or not payload_records:
             parse_failures += 1
             continue
-        records = _drop_unverified_gate_metrics(step_dir, cache, records, warnings)
+        if step_value in (StepEnum.ROUTING, StepEnum.DRC):
+            physical_payloads[step_value] = payload
+        payload_records = _drop_unverified_gate_metrics(step_dir, cache, payload_records, warnings)
         analyzed_steps.append(step_value)
-        integrity = payload.get("integrity")
-        if isinstance(integrity, dict):
-            invalid_selector_count += len(integrity.get("invalid_metric_source_ids") or [])
-            invalid_selector_count += len(integrity.get("invalid_detail_ids") or [])
-        step_payloads.append((step_value, records))
+        integrity = JsonObject(payload.get("integrity"))
+        for field in ("invalid_metric_source_ids", "invalid_detail_ids"):
+            failures = integrity.get(field, [])
+            invalid_selector_count += len(failures) if isinstance(failures, list) else 1
+        step_payloads.append((step_value, payload_records))
 
     metrics, metric_integrity_failures = _select_metrics(step_payloads, warnings)
 
@@ -590,6 +622,12 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
         workspace, directories, flow_states
     )
     egr_gcells, egr_overflowed, egr_source = _egr_overflow_grid(placement_payload)
+    lec_status, lec_reason = _read_lec_status(workspace_root, directories, flow_states, design)
+    knobs, lvt_active = context.extract_knobs_and_vt(workspace_root, parameters)
+    hold = finite_number(knobs["timing_opt.hold_margin"])
+    fanout = finite_number(knobs["cts.max_fanout"])
+    anatomy = extract_critical_path_anatomy(workspace, directories, flow_states, tclk_ns=tclk_ns)
+    trajectory = extract_stage_trajectory(workspace_root, directories, flow_states)
 
     return QorInputs(
         design=design,
@@ -612,10 +650,9 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
         sta_setup_only=sta_setup_only,
         tclk_ns=tclk_ns,
         profile=profile,
-        power_budget_uw=power_budget_uw
-        if parameters.get("qor_power_budget_w") is not None
-        else baseline_uw,
+        power_budget_uw=resolved_budget_uw,
         power_baseline_uw=baseline_uw,
+        power_budget_source=power_budget_source,
         calibration=calibration,
         calibration_preset=preset,
         core_egr=artifacts.read_core_egr_facts(
@@ -631,6 +668,23 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
             workspace_root, directories, flow_states, metrics
         ),
         emir=artifacts.read_emir_facts(workspace_root, directories, flow_states),
+        priors=priors,
+        skipped_steps=skipped_steps,
+        lec_status=lec_status,
+        lec_reason=lec_reason,
+        missing_macro_gds=artifacts.read_missing_master_summary(directories, flow_states, design),
+        is_mpc66=context.detect_mpc66(workspace_root, design),
+        current_params=knobs,
+        current_hold_margin=hold if hold is not None else context.DEFAULT_HOLD_MARGIN,
+        current_core_util_param=finite_number(knobs["floorplan.core_util"]),
+        current_cts_max_fanout=int(fanout) if fanout is not None else None,
+        fixed_outline=context.fixed_outline(workspace_root, parameters),
+        verified_congestion_counts=artifacts.verified_congestion_counts(
+            workspace_root, directories, metrics, physical_payloads
+        ),
+        lvt_active=lvt_active,
+        critical_path_anatomy=anatomy,
+        stage_trajectory=trajectory,
         config_warnings=warnings,
         egr_gcell_count=egr_gcells,
         egr_overflowed_gcell_count=egr_overflowed,

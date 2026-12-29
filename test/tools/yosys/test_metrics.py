@@ -1,12 +1,15 @@
 import json
 from typing import Any
 
+import pytest
+
 from chipcompiler.data import OriginDesign, StepEnum, Workspace
 from chipcompiler.tools.yosys.builder import build_step, build_step_space
-from chipcompiler.tools.yosys.metrics import build_step_metrics
+from chipcompiler.tools.yosys.metrics import add_synthesis_run_facts, build_step_metrics
 
 
-def test_synthesis_metrics_write_v2_qor_files_without_legacy_metrics(tmp_path):
+@pytest.mark.parametrize("facts_after_synthesis", [False, True])
+def test_synthesis_metrics_include_run_facts(tmp_path, facts_after_synthesis):
     workspace = Workspace(
         directory=tmp_path,
         design=OriginDesign(name="gcd", top_module="gcd"),
@@ -19,25 +22,24 @@ def test_synthesis_metrics_write_v2_qor_files_without_legacy_metrics(tmp_path):
     )
     build_step_space(step)
     assert step.feature.step is not None
-    step.feature.step.write_text(
-        json.dumps(
-            {
-                "run": {
-                    "state": "Success",
-                    "runtime_seconds": 12.345,
-                    "peak_memory_mb": 256.5,
-                },
-                "constraints": {
-                    "sdc": {
-                        "availability": "available",
-                        "sha256": "a" * 64,
-                        "size_bytes": 128,
-                    }
-                },
-            }
-        ),
-        encoding="utf-8",
+    run_facts = json.dumps(
+        {
+            "run": {
+                "state": "Success",
+                "runtime_seconds": 12.345,
+                "peak_memory_mb": 256.5,
+            },
+            "constraints": {
+                "sdc": {
+                    "availability": "available",
+                    "sha256": "a" * 64,
+                    "size_bytes": 128,
+                }
+            },
+        }
     )
+    if not facts_after_synthesis:
+        step.feature.step.write_text(run_facts)
     assert step.feature.stat is not None
     step.feature.stat.write_text(
         json.dumps(
@@ -70,6 +72,9 @@ def test_synthesis_metrics_write_v2_qor_files_without_legacy_metrics(tmp_path):
     metrics = build_step_metrics(workspace, step)
 
     assert metrics is not None
+    if facts_after_synthesis:
+        step.feature.step.write_text(run_facts)
+        assert add_synthesis_run_facts(workspace, step)
     assert step.analysis.metrics is not None
     assert step.analysis.metrics.name == "qor_metrics.json"
     assert step.analysis.metrics.is_file()

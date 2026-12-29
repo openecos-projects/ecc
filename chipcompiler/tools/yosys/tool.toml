@@ -1,0 +1,16 @@
+schema_version = 1
+tool_id = "yosys"
+distribution = "yosys"
+ownership = "third_party"
+adapter_api = 1
+entry = "chipcompiler.tools.yosys.adapter:YosysToolAdapter"
+deferred = false
+skip_dependency_check = false
+db_lifetime = "none"
+
+[[provides]]
+capability = "synthesis.rtl"
+major = 1
+transport = "exec"
+result_protocol = "adapter_log"
+extractor = "chipcompiler.tools.yosys.extractor:YosysDiagnosticExtractor"

@@ -31,8 +31,9 @@ def test_discovery_lists_the_klayout_signoff_steps_for_rtl2gds_only():
     assert not set(POST_HARDEN_STEPS) & set(flows["rtl2gds"]["stepIds"])
 
 
-def test_klayout_signoff_admits_post_harden_flow_boundaries():
+def test_klayout_signoff_admits_post_harden_flow_boundaries(tmp_path, minimal_ics55_pdk_factory):
     spec, bindings = _valid_fixture()
+    bindings["pdk"]["root"] = str(minimal_ics55_pdk_factory(tmp_path / "pdk"))
     flow: dict[str, object] = {
         "flowId": "rtl2gds",
         "fromStepId": "harden",

@@ -107,7 +107,7 @@ def rejected_run_overrides(run_name: str, run_dir: str) -> CommandResult:
 
 def half_range_error(from_step: str, *, fresh_target: bool) -> CommandResult:
     """Error for ``--from`` without ``--to`` on a fresh run or ``workspace create``."""
-    from chipcompiler.rtl2gds.builder import rtl2gds_step_names
+    from chipcompiler.data.flow.selection import rtl2gds_step_names
 
     if fresh_target:
         chain = rtl2gds_step_names()
@@ -309,13 +309,13 @@ def _execute_existing_run(
     project = ctx.project
     project_dir = ctx.project_dir
     warnings = list(warning_records)
-    from chipcompiler.data import load_workspace
     from chipcompiler.data.schema_versions import UnsupportedSchemaVersionError
     from chipcompiler.data.workspace.config import (
         WorkspaceConfigError,
         WorkspaceFlowTargetError,
     )
     from chipcompiler.engine.reconcile import classify_workspace
+    from chipcompiler.storage.workspace import load_workspace
 
     def mismatch_error(reason: str) -> CommandResult:
         if reason.startswith("unsupported_schema_version"):
@@ -515,33 +515,35 @@ def _execute_existing_run(
                 flow_ok = True
                 failed_step = None
                 ran_steps: tuple[str, ...] = ()
+                selected: list[str] = []
+                executed_any = False
                 explicit_selector = (
                     command_input.only is not None or command_input.from_step is not None
                 )
-                if result.outcome != "no_op" or explicit_selector:
-                    # Re-read the ledger: reconcile may have appended suffix steps
-                    # after load_workspace populated the in-memory copy.
-                    engine_flow.load()
-
-                    if command_input.only is not None:
-                        selected = selected_step_names(
-                            engine_flow,
-                            only=command_input.only,
-                            force=command_input.force,
-                        )
-                    elif command_input.from_step is not None:
-                        selected = selected_step_names(
-                            engine_flow,
-                            from_step=command_input.from_step,
-                            through=command_input.to_step,
-                        )
+                # F06 / R10-06: Re-read the ledger and verify generation resume eligibility BEFORE
+                # accepting a no-op decision so a corrupted committed prefix is re-executed.
+                engine_flow.load()
+                if command_input.only is not None:
+                    selected = selected_step_names(
+                        engine_flow,
+                        only=command_input.only,
+                        force=command_input.force,
+                    )
+                elif command_input.from_step is not None:
+                    selected = selected_step_names(
+                        engine_flow,
+                        from_step=command_input.from_step,
+                        through=command_input.to_step,
+                    )
+                else:
+                    through = result.target[-1] if result.target else None
+                    if through is not None:
+                        selected = bounded_resume_names(engine_flow, through)
                     else:
-                        through = result.target[-1] if result.target else None
-                        if through is not None:
-                            selected = bounded_resume_names(engine_flow, through)
-                        else:
-                            selected = selected_step_names(engine_flow)
+                        selected = selected_step_names(engine_flow)
 
+                if result.outcome != "no_op" or explicit_selector or selected:
+                    executed_any = bool(selected)
                     from chipcompiler.cli.project.run_preflight import (
                         build_run_preflight,
                         preflight_failure,
@@ -658,8 +660,11 @@ def _execute_existing_run(
                     json_output=ctx.output_mode is OutputMode.JSON,
                 )
             )
-        if result.outcome == "no_op" and not (
-            command_input.only is not None or command_input.from_step is not None
+        if (
+            result.outcome == "no_op"
+            and not explicit_selector
+            and not executed_any
+            and not ran_steps
         ):
             record["no_op"] = True
         if result.appended:
@@ -667,5 +672,8 @@ def _execute_existing_run(
         notices = run_notice_records(engine_flow, (*ran_steps, failed_step))
         records = warnings + [record] + notices
         if not flow_ok:
-            return CommandResult.err(records)
+            from chipcompiler.cli.core.exit_codes import resolve_flow_failure_exit_code
+
+            exit_code = resolve_flow_failure_exit_code(engine_flow.workspace.flow.data, failed_step)
+            return CommandResult.err(records, exit_code=exit_code)
         return CommandResult.ok(records)

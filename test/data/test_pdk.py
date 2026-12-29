@@ -1,6 +1,5 @@
 import json
 from dataclasses import replace
-from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
@@ -52,20 +51,13 @@ def test_get_pdk_raises_on_missing_pdk_files(tmp_path):
         get_pdk("ics55", pdk_root=str(invalid_root))
 
 
-@pytest.mark.parametrize("cell", ["SDFFSRQX2H7H", "ESDFFQX1H7H"])
-def test_ics55_v1_excludes_flip_flops_missing_from_a_liberty_corner(tmp_path, cell):
-    from chipcompiler.data.pdk import PDK_ICS55
-
-    pdk = PDK_ICS55(pdk_root=tmp_path)
-
-    assert pdk.version == "v1"
-    assert any(fnmatchcase(cell, pattern) for pattern in pdk.dont_use)
-
-
-def test_pdk_ics55_version_v2_marker_resolves_to_v2(tmp_path, minimal_ics55_pdk_factory):
+@pytest.mark.parametrize("marker", [None, "ics55-v2"])
+def test_pdk_ics55_resolves_9t_layout(tmp_path, minimal_ics55_pdk_factory, marker):
     from chipcompiler.data.pdk import PDK_ICS55
 
     pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
+    if marker is None:
+        (pdk_root / "VERSION").unlink()
 
     pdk = PDK_ICS55(pdk_root=pdk_root)
 
@@ -450,7 +442,7 @@ def test_pdk_validate_optional_paths_absent_ok(tmp_path, minimal_ics55_pdk_facto
 def test_get_pdk_detects_layer_map_directly(tmp_path, minimal_ics55_pdk_factory):
     pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
     layer_map = pdk_root / "techfile" / "icsprout55.layermap"
-    layer_map.parent.mkdir()
+    layer_map.parent.mkdir(exist_ok=True)
     layer_map.write_text("MET1 drawing 11 0\n", encoding="utf-8")
 
     pdk = get_pdk("ics55", pdk_root=pdk_root)
@@ -490,3 +482,38 @@ def test_get_pdk_keeps_the_root_of_a_pdk_it_has_no_built_in_entry_for(tmp_path):
 
 def test_get_pdk_leaves_the_root_unset_when_no_root_was_resolved(tmp_path):
     assert get_pdk("my-asic", validate=False).root is None
+
+
+def test_pdk_ics55_defaults_to_v2_without_a_known_layout(tmp_path):
+    assert get_pdk("ics55", pdk_root=tmp_path, validate=False).version == "v2"
+
+
+@pytest.mark.parametrize("version", ["v2", "ics55-v2", "2.0.0", "v2-2026.10.28-r1"])
+def test_external_ics55_config_selects_shipped_tool_settings(
+    tmp_path, minimal_ics55_pdk_factory, version
+):
+    pdk_root = minimal_ics55_pdk_factory(tmp_path / "pdk")
+    config = tmp_path / "pdk.json"
+    config.write_text(json.dumps({"name": "ics55", "version": version}))
+
+    assert get_pdk("ics55", pdk_root=pdk_root, pdk_config=config) == get_pdk(
+        "ics55", pdk_root=pdk_root
+    )
+
+
+def test_external_ics55_config_rejects_incompatible_version(tmp_path):
+    config = tmp_path / "pdk.json"
+    config.write_text(json.dumps({"name": "ics55", "version": "v3"}))
+
+    with pytest.raises(ValueError, match="expected ics55-v2"):
+        get_pdk("ics55", pdk_root=tmp_path, pdk_config=config, validate=False)
+
+
+def test_complete_ics55_pdk_available_checks_required_views(tmp_path, minimal_ics55_pdk_factory):
+    from test.pdk_runtime import complete_ics55_pdk_available
+
+    minimal_ics55_pdk_factory(tmp_path)
+    assert complete_ics55_pdk_available(str(tmp_path))
+
+    get_pdk("ics55", pdk_root=tmp_path).libs[-1].unlink()
+    assert not complete_ics55_pdk_available(str(tmp_path))

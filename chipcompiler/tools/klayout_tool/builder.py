@@ -2,7 +2,9 @@
 
 from pathlib import Path
 
-from chipcompiler.data import EccStep, ToolName, Workspace
+from chipcompiler.data.types import ToolName
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.tools.ecc import builder as ecc_builder
 
 

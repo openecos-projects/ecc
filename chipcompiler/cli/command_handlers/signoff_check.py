@@ -2,6 +2,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+from chipcompiler.analysis.diagnostics.evidence import flow_status
+from chipcompiler.analysis.diagnostics.qor import read_workspace_qor
 from chipcompiler.cli.core.exit_codes import EXIT_GATE_FAILED, EXIT_GATE_UNKNOWN
 from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult
@@ -10,11 +12,10 @@ from chipcompiler.cli.inspection.discovery import (
     resolve_loaded_workspace,
     workspace_display,
 )
-from chipcompiler.cli.inspection.evidence_summary import flow_status
-from chipcompiler.cli.inspection.qor_evidence import read_workspace_qor
-from chipcompiler.data import CheckState, StepEnum
+from chipcompiler.data.checklist import CheckState
 from chipcompiler.data.flow.policy import FlowInputStepError
 from chipcompiler.data.step import StepDirectories, recorded_step_directory
+from chipcompiler.data.types import StepEnum
 from chipcompiler.engine.signoff.lec_evidence import PostRouteLecVerdict, evaluate_post_route_lec
 from chipcompiler.engine.signoff.lineage import SignoffLineageContext, resolve_signoff_lineage
 from chipcompiler.engine.signoff.models import CLOSURE_GATES
@@ -24,7 +25,7 @@ from chipcompiler.engine.signoff.readiness import (
     reconcile_checker_qor,
     resolve_final_gds,
 )
-from chipcompiler.project.import_journal import read_without_recovery
+from chipcompiler.project.records.journal import read_without_recovery
 from chipcompiler.utility import JsonObject
 
 _PROFILES = {
@@ -221,7 +222,7 @@ def _flow_gate(
     top_module: str = "",
     lineage: SignoffLineageContext | None = None,
 ) -> dict:
-    data = _read(root / "home" / "flow.json") if flow_data is None else flow_data
+    data = _read_reconciled_flow(root) if flow_data is None else flow_data
     steps = data.get("steps") if isinstance(data, dict) else None
     if not isinstance(steps, list) or not steps:
         return {"status": "unknown", "reason": "flow_unavailable", "source": "home/flow.json"}
@@ -292,7 +293,7 @@ def _step_directories(root: Path, *, flow_data: dict | None = None) -> StepDirec
         try:
             return StepDirectories.at(root)
         except ValueError:
-            flow_data = _read(root / "home" / "flow.json")
+            flow_data = _read_reconciled_flow(root)
     steps = flow_data.get("steps", []) if isinstance(flow_data, dict) else []
     usable = []
     for step in steps if isinstance(steps, list) else ():
@@ -380,7 +381,7 @@ def _metric_checker_gate(
     lineage: SignoffLineageContext | None = None,
 ) -> dict:
     """Build a signoff gate from the canonical checker metric evidence."""
-    flow = _read(root / "home" / "flow.json") if flow_data is None else flow_data
+    flow = _read_reconciled_flow(root) if flow_data is None else flow_data
     steps = flow.get("steps", []) if isinstance(flow, dict) else []
     if not isinstance(steps, list):
         steps = []

@@ -8,7 +8,8 @@ overrides ``build_sub_flow`` when the stages depend on the step.
 
 import time
 
-from chipcompiler.data import StateEnum, Workspace, WorkspaceStep
+from chipcompiler.data.types import StateEnum
+from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 
 
 def stage_template(name: str) -> dict:
@@ -101,7 +102,7 @@ class SubFlow:
                 step_dict["info"] = info
                 self.save()
 
-                from chipcompiler.engine.subflow_events import publish_subflow_stage
+                from chipcompiler.runtime.worker.events import publish_subflow_stage
 
                 publish_subflow_stage(self.workspace, self.workspace_step, step_dict)
                 from chipcompiler.replay.capture import capture_subflow

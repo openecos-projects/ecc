@@ -269,7 +269,7 @@ def _run_worker(monkeypatch, workspace, payload, run_step):
     from chipcompiler.engine.step import process as step_subprocess
 
     monkeypatch.setattr(
-        "chipcompiler.data.load_workspace",
+        "chipcompiler.storage.workspace.load_workspace",
         lambda directory, *, read_only=False: workspace,
     )
 
@@ -613,6 +613,7 @@ def test_worker_scrubs_replay_before_db_tool_and_thumbnail(tmp_path, monkeypatch
     from chipcompiler.tools import eda
 
     workspace = _workspace(tmp_path)
+    workspace.parameters.data["replay"] = {"enabled": False}
     payload = _worker_payload(workspace, _real_ledger(), "rcx", layout_image=True)
     calls = []
 

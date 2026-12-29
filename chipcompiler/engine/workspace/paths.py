@@ -6,8 +6,10 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from chipcompiler.data.workspace.provenance import UPSTREAM_PROVENANCE_FILENAME
+
 if TYPE_CHECKING:
-    from chipcompiler.data.workspace import Workspace
+    from chipcompiler.data.workspace.models import Workspace
 
 _TCL_SCRIPT_PATTERNS = ("*/data/*.tcl", "*/script/*.tcl")
 
@@ -37,12 +39,16 @@ def _is_skipped(relative: Path, skip_paths: frozenset[Path]) -> bool:
 def _workspace_json_paths(root: Path) -> Iterator[Path]:
     for directory, children, files in os.walk(root):
         path = Path(directory)
+        if ".generations" in children:
+            # The verified response reader projects inherited paths in memory.
+            # Sealed generations retain their original provenance and manifest digests.
+            children.remove(".generations")
         if path.parts[-2:] == ("output", "geometry") and "replay" in children:
             # Replay packages contain hashes and absolute provenance from the source run.
             children.remove("replay")
         for name in files:
             if name.endswith(".json"):
-                if path == root / "home" and name == "upstream_provenance.json":
+                if path == root / "home" and name == UPSTREAM_PROVENANCE_FILENAME:
                     # Provenance records the immutable source workspace reference and digests.
                     continue
                 yield path / name
@@ -53,8 +59,9 @@ def rewrite_workspace_json_paths(
     relocate: Callable[[str], str],
     *,
     skip_paths: frozenset[Path] = frozenset(),
+    inherited_steps: frozenset[str] = frozenset(),
 ) -> set[Path]:
-    """Rewrite path strings in JSON files under *root*, returning changed relative paths."""
+    """Relocate staged paths without changing the age of inherited observations."""
     from chipcompiler.utility import json_write
 
     changed: set[Path] = set()
@@ -68,8 +75,14 @@ def rewrite_workspace_json_paths(
             continue
         rewritten = _rewrite_json_value(value, relocate)
         if rewritten != value:
+            # A path-only relocation is neither a new request nor a new
+            # measurement. Preserve both sides of the freshness check, even
+            # for stale evidence. Step JSON is privately copied, never linked.
+            before = path.stat() if relative.parts[0] in inherited_steps else None
             if not json_write(path, rewritten):
                 raise OSError(f"Failed to rewrite staged Workspace path: {path}")
+            if before:
+                os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns), follow_symlinks=False)
             changed.add(relative)
     return changed
 

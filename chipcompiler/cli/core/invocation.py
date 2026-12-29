@@ -3,7 +3,7 @@ import os
 import sys
 from collections.abc import Callable
 from contextlib import nullcontext
-from typing import Protocol, TypeVar
+from typing import TypeVar
 
 import typer
 
@@ -14,7 +14,6 @@ from chipcompiler.cli.core.inputs import (
     MacroRemoveInput,
     MacroSetInput,
     MacroShowInput,
-    OutputOptions,
     ParamApplyInput,
     ParamDiffInput,
     ParamEditInput,
@@ -28,6 +27,7 @@ from chipcompiler.cli.core.inputs import (
     WorkspaceImportInput,
     WorkspaceReconcileDeletesInput,
 )
+from chipcompiler.cli.core.inputs import CommandInput as CommandInput
 from chipcompiler.cli.core.types import CommandContext, CommandResult, OutputMode
 from chipcompiler.cli.project.config import (
     ConfigUnreadableError,
@@ -48,14 +48,6 @@ _DUAL_SCOPE_INPUTS = (
     MacroImportInput,
     MacroShowInput,
 )
-
-
-class CommandInput(Protocol):
-    # Read-only members: the frozen input dataclasses satisfy these.
-    @property
-    def output(self) -> OutputOptions: ...
-    @property
-    def project(self) -> ProjectOptions: ...
 
 
 CommandInputT = TypeVar("CommandInputT", bound=CommandInput)
@@ -94,7 +86,7 @@ def _resolve_manifest_workspace(
         invalid_workspace_name,
         invalid_workspace_selection,
     )
-    from chipcompiler.project.manifest import load_manifest
+    from chipcompiler.project.records.manifest import load_manifest
 
     manifest = (
         load_manifest(project_dir) if blocking else load_manifest(project_dir, blocking=False)
@@ -204,7 +196,7 @@ def build_context(command_input: CommandInput) -> CommandContext:
         cfg = None
         config_error = str(exc)
 
-    from chipcompiler.project.manifest import (
+    from chipcompiler.project.records.manifest import (
         ManifestError,
         classify_project,
         load_manifest,
@@ -371,13 +363,41 @@ def _should_colorize():
     return supports_color(file=sys.stdout)
 
 
-def _legacy_workspace_result(command: str, ctx) -> CommandResult | None:
-    """Fail run/check/status before touching a removed runs/ project."""
+def workspace_schema_failure(ctx: CommandContext) -> CommandResult | None:
+    """Reject incompatible workspace schemas before opening a workspace."""
+    from pathlib import Path
+
+    from chipcompiler.cli.core.exit_codes import EXIT_CONTRACT_INCOMPATIBLE
+    from chipcompiler.cli.core.records import legacy_workspace_error_record
+    from chipcompiler.storage.schema import probe_workspace_schema_readonly
+
+    probe = probe_workspace_schema_readonly(
+        Path(ctx.project_dir), Path(ctx.run_dir) if ctx.run_dir else None
+    )
+    if probe.compatible:
+        return None
+    record = legacy_workspace_error_record()
+    if probe.reason:
+        record["message"] = probe.reason
+    record["code"] = "contract.workspace_schema_incompatible"
+    return CommandResult.err([record], exit_code=EXIT_CONTRACT_INCOMPATIBLE)
+
+
+def _legacy_workspace_result(command: str, ctx: CommandContext) -> CommandResult | None:
+    # Status checks the schema after resolving its manifest entry. An archived
+    # workspace can still report runtime state when its ledger is unreadable.
+    if command in ("run", "check", "edit", "param", "macro", "flow") and (
+        failure := workspace_schema_failure(ctx)
+    ):
+        return failure
     if command not in ("run", "check", "status") or ctx.project_state != "legacy":
         return None
+    from chipcompiler.cli.core.exit_codes import EXIT_CONTRACT_INCOMPATIBLE
     from chipcompiler.cli.core.records import legacy_workspace_error_record
 
-    return CommandResult.err([legacy_workspace_error_record()])
+    return CommandResult.err(
+        [legacy_workspace_error_record()], exit_code=EXIT_CONTRACT_INCOMPATIBLE
+    )
 
 
 def _busy_error_code(command: str, render_key: str | None, command_input: CommandInput) -> str:
@@ -398,7 +418,7 @@ def execute_command(
 ) -> None:
     from chipcompiler.cli.core.records import error_record
     from chipcompiler.cli.rendering.renderers import render_command_result
-    from chipcompiler.project.import_journal import read_without_recovery
+    from chipcompiler.project.records.import_journal import read_without_recovery
 
     color = _should_colorize()
     selected_render_key = render_key or command

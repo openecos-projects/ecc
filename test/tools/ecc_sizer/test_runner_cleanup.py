@@ -1,11 +1,11 @@
-import subprocess
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from chipcompiler.data import SkippableStepEnum, StateEnum, Workspace
+from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner
+from test.tools.managed import completed
 
 from ._sizer_helpers import (
     FakeLegalizeModule,
@@ -39,7 +39,7 @@ def test_sizer_success_legalize_failure_leaves_published_outputs_empty(tmp_path,
     monkeypatch.setattr(sizer_runner, "is_eda_exist", lambda: True)
     monkeypatch.setattr(sizer_runner, "is_sizer_runtime_exist", lambda: True)
     monkeypatch.setattr(sizer_runner, "is_dreamplace_exist", lambda: True)
-    monkeypatch.setattr(subprocess, "run", _fake_sizer_run(step))
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", _fake_sizer_run(step))
     monkeypatch.setattr(sizer_runner, "legalize_layout", lambda *args, **kwargs: None)
 
     assert sizer_runner.run_step(workspace, step) is False
@@ -78,7 +78,7 @@ def test_sizer_save_data_failure_deletes_partial_outputs(tmp_path, monkeypatch):
     monkeypatch.setattr(sizer_runner, "is_eda_exist", lambda: True)
     monkeypatch.setattr(sizer_runner, "is_sizer_runtime_exist", lambda: True)
     monkeypatch.setattr(sizer_runner, "is_dreamplace_exist", lambda: True)
-    monkeypatch.setattr(subprocess, "run", _fake_sizer_run(step))
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", _fake_sizer_run(step))
     monkeypatch.setattr(sizer_runner, "legalize_layout", lambda *args, **kwargs: legalize_module)
     monkeypatch.setattr(sizer_runner.ecc_runner, "save_data", fake_save)
 
@@ -116,7 +116,7 @@ def test_sizer_save_data_failure_deletes_feature_report_and_image(tmp_path, monk
     monkeypatch.setattr(sizer_runner, "is_eda_exist", lambda: True)
     monkeypatch.setattr(sizer_runner, "is_sizer_runtime_exist", lambda: True)
     monkeypatch.setattr(sizer_runner, "is_dreamplace_exist", lambda: True)
-    monkeypatch.setattr(subprocess, "run", _fake_sizer_run(step))
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", _fake_sizer_run(step))
     monkeypatch.setattr(sizer_runner, "legalize_layout", lambda *args, **kwargs: legalize_module)
     monkeypatch.setattr(sizer_runner.ecc_runner, "save_data", fake_save)
 
@@ -160,7 +160,7 @@ def test_sizer_closes_engine_when_published_cleanup_fails(tmp_path, monkeypatch)
     monkeypatch.setattr(sizer_runner, "is_eda_exist", lambda: True)
     monkeypatch.setattr(sizer_runner, "is_sizer_runtime_exist", lambda: True)
     monkeypatch.setattr(sizer_runner, "is_dreamplace_exist", lambda: True)
-    monkeypatch.setattr(subprocess, "run", _fake_sizer_run(step))
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", _fake_sizer_run(step))
     monkeypatch.setattr(sizer_runner, "legalize_layout", lambda *args, **kwargs: legalize_module)
     monkeypatch.setattr(sizer_runner.ecc_runner, "save_data", fake_save)
     monkeypatch.setattr(sizer_runner, "_delete_published_outputs", exploding_delete)
@@ -205,9 +205,9 @@ def test_sizer_does_not_legalize_when_staging_cleanup_fails(tmp_path, monkeypatc
 
     monkeypatch.setattr(sizer_runner, "legalize_layout", record_legalize)
     monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda command, cwd, stdout, stderr, check: SimpleNamespace(returncode=0),
+        ProcessManagedToolRunner,
+        "invoke",
+        lambda self, spec: completed(spec),
     )
 
     with pytest.raises(OSError, match="cannot unlink staging"):
@@ -234,16 +234,16 @@ def test_sizer_rerun_resets_previous_subflow_success(tmp_path, monkeypatch):
     monkeypatch.setattr(sizer_runner, "is_eda_exist", lambda: True)
     monkeypatch.setattr(sizer_runner, "is_sizer_runtime_exist", lambda: True)
     monkeypatch.setattr(sizer_runner, "is_dreamplace_exist", lambda: True)
-    monkeypatch.setattr(subprocess, "run", _fake_sizer_run(step))
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", _fake_sizer_run(step))
 
     assert sizer_runner.run_step(workspace, step) is True
     assert _subflow_states(step)["run legalization"] == StateEnum.Success.value
     assert _subflow_states(step)["save data"] == StateEnum.Success.value
 
     monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda command, cwd, stdout, stderr, check: SimpleNamespace(returncode=0),
+        ProcessManagedToolRunner,
+        "invoke",
+        lambda self, spec: completed(spec),
     )
     assert sizer_runner.run_step(workspace, step) is False
     states = _subflow_states(step)
@@ -282,9 +282,9 @@ def test_sizer_rerun_does_not_legalize_stale_staging_when_sizer_writes_nothing(
     monkeypatch.setattr(sizer_runner, "is_sizer_runtime_exist", lambda: True)
     monkeypatch.setattr(sizer_runner, "is_dreamplace_exist", lambda: True)
     monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda command, cwd, stdout, stderr, check: SimpleNamespace(returncode=0),
+        ProcessManagedToolRunner,
+        "invoke",
+        lambda self, spec: completed(spec),
     )
     monkeypatch.setattr(sizer_runner, "legalize_layout", fake_legalize)
 
@@ -320,7 +320,7 @@ def test_sizer_save_data_exception_deletes_partial_outputs(tmp_path, monkeypatch
     monkeypatch.setattr(sizer_runner, "is_eda_exist", lambda: True)
     monkeypatch.setattr(sizer_runner, "is_sizer_runtime_exist", lambda: True)
     monkeypatch.setattr(sizer_runner, "is_dreamplace_exist", lambda: True)
-    monkeypatch.setattr(subprocess, "run", _fake_sizer_run(step))
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", _fake_sizer_run(step))
     monkeypatch.setattr(sizer_runner, "legalize_layout", lambda *args, **kwargs: legalize_module)
     monkeypatch.setattr(sizer_runner.ecc_runner, "save_data", fake_save)
 

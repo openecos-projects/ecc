@@ -13,7 +13,7 @@ from .tool_configs import tool_config
 if TYPE_CHECKING:
     from chipcompiler.data.pdk import PDK
 
-    from . import Workspace
+    from .models import Workspace
 
 # SHA-256 of the retired ECC-bundled ICS55 v2 identity map previously copied to
 # <workspace>/config/rcx_layers.map; user-edited copies are preserved.

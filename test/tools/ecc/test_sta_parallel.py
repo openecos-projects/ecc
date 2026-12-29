@@ -12,9 +12,9 @@ from typing import Any
 import pytest
 
 from chipcompiler.data import Workspace
-from chipcompiler.tools.ecc import corner_runner
-from chipcompiler.tools.ecc import sta_parallel as sta
+from chipcompiler.tools.ecc import corner_runner, runner
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
+from chipcompiler.tools.ecc.execution import parallel as sta
 from chipcompiler.tools.ecc.sta_artifacts import record_sta_published_corners
 from chipcompiler.tools.ecc.sta_qor import sta_artifact_directory
 from test.tools.ecc.sta_requests import sta_config
@@ -147,8 +147,7 @@ def _workspace(tmp_path):
     return SimpleNamespace(directory=tmp_path / "workspace", config={"db": "db.json"})
 
 
-@pytest.mark.parametrize(("version", "limit"), [("v1", 5), ("v2", 13)])
-def test_worker_setting_applies_to_every_workspace_sta_step(tmp_path, monkeypatch, version, limit):
+def test_worker_setting_applies_to_every_workspace_sta_step(tmp_path, monkeypatch, ics55_signoff):
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.delenv("ECC_THREADS", raising=False)
     monkeypatch.setattr(os, "cpu_count", lambda: 32)
@@ -160,10 +159,16 @@ def test_worker_setting_applies_to_every_workspace_sta_step(tmp_path, monkeypatc
     step: Any = SimpleNamespace(tool="ecc", name="sta")
     assert sta.sta_workers(workspace, step) == 1
     monkeypatch.setenv("ECOS_AGENT_STA_WORKERS", "4")
-    for value in (1, 2, 3, 4, 13):
-        config = sta_config(version, max_parallel_corners=value)
+    config = sta_config()
+    config_path.write_text(json.dumps(config))
+    assert sta.sta_workers(workspace, step) == 5
+    del config["max_parallel_corners"]
+    config_path.write_text(json.dumps(config))
+    assert sta.sta_workers(workspace, step) == 5
+    for value in (1, 2, 3, 4, 13, 16):
+        config = sta_config(max_parallel_corners=value)
         config_path.write_text(json.dumps(config))
-        assert sta.sta_workers(workspace, step) == min(value, limit)
+        assert sta.sta_workers(workspace, step) == min(value, len(ics55_signoff))
     for value in (0, -1, True, 2.5, "2"):
         config_path.write_text(json.dumps({"max_parallel_corners": value}))
         with pytest.raises(ValueError, match="positive integer"):
@@ -223,11 +228,10 @@ def test_env_threads_caps_sta_worker_count(tmp_path, monkeypatch):
     assert sta.sta_workers(workspace, SimpleNamespace(tool="ecc", name="sta")) == 2
 
 
-@pytest.mark.parametrize("workers", [1, 2, 3, 4, 13])
-@pytest.mark.parametrize(("version", "limit"), [("v1", 5), ("v2", 13)])
-def test_cli_tool_dispatch_uses_the_sta_config(tmp_path, monkeypatch, workers, version, limit):
+@pytest.mark.parametrize("workers", [1, 2, 3, 4, 13, 16])
+def test_cli_tool_dispatch_uses_the_sta_config(tmp_path, monkeypatch, workers, ics55_signoff):
     config_path = tmp_path / "sta.json"
-    config = sta_config(version, max_parallel_corners=workers)
+    config = sta_config(max_parallel_corners=workers)
     config_path.write_text(json.dumps(config))
     workspace: Any = SimpleNamespace(config={"sta": config_path})
     step: Any = SimpleNamespace(name="sta", tool="ecc")
@@ -235,12 +239,12 @@ def test_cli_tool_dispatch_uses_the_sta_config(tmp_path, monkeypatch, workers, v
     monkeypatch.delenv("ECC_THREADS", raising=False)
     monkeypatch.setattr(os, "cpu_count", lambda: 32)
     monkeypatch.setattr(os, "sched_getaffinity", lambda _: set(range(32)), raising=False)
-    monkeypatch.setattr(sta.runner, "is_eda_exist", lambda: True)
+    monkeypatch.setattr(runner, "is_eda_exist", lambda: True)
     calls = []
-    monkeypatch.setattr(sta.runner, "run_sta", lambda **_: calls.append(1) or True)
-    monkeypatch.setattr(sta, "run_parallel_sta", lambda *args: calls.append(args[-1]) or True)
-    assert sta.runner.run_step(workspace, step) is True
-    assert calls == [min(workers, limit)]
+    monkeypatch.setattr(runner, "run_sta", lambda **_: calls.append(1) or True)
+    monkeypatch.setattr(runner, "run_parallel_sta", lambda *args: calls.append(args[-1]) or True)
+    assert runner.run_step(workspace, step) is True
+    assert calls == [min(workers, len(ics55_signoff))]
 
 
 @pytest.mark.parametrize("fail", [False, True])
@@ -323,10 +327,10 @@ def test_failed_validation_clears_stale_corner_and_aggregate(tmp_path, monkeypat
     aggregate = step.analysis.qor_metrics
     assert aggregate is not None
     aggregate.write_text("old")
-    monkeypatch.setattr(sta.runner, "collect_sta_signoff_items", lambda *_: [item])
-    monkeypatch.setattr(sta.runner, "get_eda_instance", lambda *_: object())
-    monkeypatch.setattr(sta.runner, "run_prepared_sta", lambda *_: False)
-    assert sta.run_parallel_sta(workspace, step, None, 2) is False
+    monkeypatch.setattr(runner, "collect_sta_signoff_items", lambda *_: [item])
+    monkeypatch.setattr(runner, "get_eda_instance", lambda *_: object())
+    monkeypatch.setattr(runner, "run_prepared_sta", lambda *_: False)
+    assert runner.run_parallel_sta(workspace, step, None, 2) is False
     assert not any(path.exists() for path in [*corners, aggregate])
     assert notes.read_text() == "review"
     assert step.data.dir is not None and not list(step.data.dir.glob("ecc-sta-*"))
@@ -384,12 +388,12 @@ def test_sta_isolates_results_from_startup_through_publication(
 
     def run():
         if workers == 1:
-            return sta.runner.run_sta(workspace, step)
-        return sta.run_parallel_sta(workspace, step, None, workers)
+            return runner.run_sta(workspace, step)
+        return runner.run_parallel_sta(workspace, step, None, workers)
 
-    monkeypatch.setattr(sta.runner, "get_eda_instance", initialize)
-    monkeypatch.setattr(sta.runner, "collect_sta_signoff_items", lambda *_: [{}])
-    monkeypatch.setattr(sta.runner, "run_prepared_sta", execute)
+    monkeypatch.setattr(runner, "get_eda_instance", initialize)
+    monkeypatch.setattr(runner, "collect_sta_signoff_items", lambda *_: [{}])
+    monkeypatch.setattr(runner, "run_prepared_sta", execute)
     if outcome == "crash":
         with pytest.raises(RuntimeError, match="corner crashed"):
             run()
@@ -572,7 +576,11 @@ def test_corner_worker_events_bracket_native_execution(tmp_path, monkeypatch):
         assert os.environ["ECC_REPLAY_OFFSET_NS"] == "30"
 
     module = SimpleNamespace(
-        init_config=init, load_data=lambda *_: True, run_timing=timing, close=lambda: None
+        install_crash_handler=lambda *_: True,
+        init_config=init,
+        load_data=lambda *_: True,
+        run_timing=timing,
+        close=lambda: None,
     )
     monkeypatch.setattr(corner_runner, "ECCToolsModule", lambda: module)
     context = {"corner": "slow", "temperature_c": 125, "rc_corner": "worst"}

@@ -153,8 +153,10 @@ def test_terminal_evidence(tmp_path, step, text, code, restart):
     assert (failure.get("code"), failure.get("recovery_start_step")) == (code, restart)
     action = failure.get("actions", [])[0]
     assert (
-        action.get("ui_target")
-        and action.get("cli_command")
+        action.get("id")
+        and action.get("label_key")
+        and action.get("label_fallback")
+        and action.get("cli_command") is None
         and failure.get("confidence") == "confirmed"
     )
     if step == "placement":
@@ -162,7 +164,10 @@ def test_terminal_evidence(tmp_path, step, text, code, restart):
     if step == "legalization" and code == "legalization.overlap_or_fixed_conflict":
         assert {"instance", "x", "y"} <= failure.get("facts", {}).keys()
     if code == "placement.area_or_density_infeasible" and restart == "pre_floorplan":
-        assert action.get("id") == "fork_candidate" and action.get("prefer_fork")
+        # A terminal capacity failure identifies the stage. Its text supplies
+        # neither the current target nor evidence that the outline can change.
+        assert action.get("id") == "inspect_inputs" and not action.get("prefer_fork")
+        assert "suggestedCoreUtil" not in failure.get("facts", {})
     if code == "macro.manual_placement_required":
         assert failure.get("kind") == FailureKind.GATE_BLOCKED.value
         assert action.get("id") == "open_macro_editor"
@@ -214,7 +219,8 @@ def test_timing_scenario_and_clockless(tmp_path):
         "slack": -0.12,
         "scenario": "FAST/-40",
     }
-    assert violation.get("actions", [])[0].get("ui_target") == "step_config"
+    assert violation.get("code") == "sta.timing_violation"
+    assert violation.get("actions", [])[0].get("id") == "sta.timing_violation"
     assert "code" not in classify(tmp_path, "cts", "ERROR: 0 clock sinks", no_clock=True)
 
 
@@ -274,10 +280,7 @@ def test_worker_message_utilization_overflow_and_manual_macro_gate(tmp_path):
     assert overflow.get("recovery_start_step") == "pre_floorplan"
     assert overflow.get("facts", {}).get("utilization_pct") == 103.44
     assert overflow.get("facts", {}).get("limit_pct") == 99.0
-    assert overflow.get("actions", [])[0].get("params") == {
-        "from_step": "pre_floorplan",
-        "params": {"floorplan.core_util": 0.58},
-    }
+    assert overflow.get("actions", [])[0].get("params") == {"from_step": "pre_floorplan"}
     macro_gate = classify(
         tmp_path,
         "macro_placement",

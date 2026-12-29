@@ -1,0 +1,242 @@
+{
+  "schema_version": 1,
+  "description": "Cross-language D5 arbitration golden test cases shared by Python ECC and TypeScript ecc_web/ecos-studio.",
+  "cases": [
+    {
+      "id": "race_a_cancel_overtaken_by_oom",
+      "execution_facts": {
+        "attempt_id": "att_a",
+        "alive": false,
+        "exit_kind": "container_exit",
+        "raw_returncode": 137,
+        "signal_number": null,
+        "step_bound": true
+      },
+      "stop_decisions": [
+        { "event_id": "stop_1", "reason": "user_cancel", "accepted_seq": 10, "dispatch_state": "not_sent" }
+      ],
+      "committed_results": { "all_required_committed": false, "current_step_committed": false },
+      "resource_evidence": {
+        "oom_kill_delta": 1,
+        "docker_oom_killed": true,
+        "process_tree_isolated": true,
+        "resource_domain_exclusive": true,
+        "victim_identity_verified": false,
+        "evidence_complete": true
+      },
+      "expected": {
+        "job_status": "oom_killed",
+        "step_execution": "crashed",
+        "primary_code": "resource.oom_killed",
+        "confidence": "confirmed",
+        "cancel_disposition": "overtaken_by_failure"
+      }
+    },
+    {
+      "id": "race_b_cancel_late_after_all_committed",
+      "execution_facts": {
+        "attempt_id": "att_b1",
+        "alive": false,
+        "exit_kind": "posix_child",
+        "raw_returncode": 0,
+        "signal_number": null,
+        "step_bound": true
+      },
+      "stop_decisions": [
+        { "event_id": "stop_2", "reason": "user_cancel", "accepted_seq": 11, "dispatch_state": "sent" }
+      ],
+      "committed_results": { "all_required_committed": true, "current_step_committed": true },
+      "resource_evidence": {
+        "oom_kill_delta": 0,
+        "docker_oom_killed": false,
+        "process_tree_isolated": true,
+        "resource_domain_exclusive": true,
+        "victim_identity_verified": false,
+        "evidence_complete": true
+      },
+      "expected": {
+        "job_status": "succeeded",
+        "step_execution": "completed",
+        "primary_code": null,
+        "confidence": "confirmed",
+        "cancel_disposition": "late_after_commit"
+      }
+    },
+    {
+      "id": "race_b_cancel_blocks_remaining_steps",
+      "execution_facts": {
+        "attempt_id": "att_b2",
+        "alive": false,
+        "exit_kind": "posix_child",
+        "raw_returncode": 0,
+        "signal_number": null,
+        "step_bound": true
+      },
+      "stop_decisions": [
+        { "event_id": "stop_3", "reason": "user_cancel", "accepted_seq": 12, "dispatch_state": "blocked_remaining_steps" }
+      ],
+      "committed_results": { "all_required_committed": false, "current_step_committed": true },
+      "resource_evidence": {
+        "oom_kill_delta": 0,
+        "docker_oom_killed": false,
+        "process_tree_isolated": true,
+        "resource_domain_exclusive": true,
+        "victim_identity_verified": false,
+        "evidence_complete": true
+      },
+      "expected": {
+        "job_status": "cancelled",
+        "step_execution": "completed",
+        "primary_code": "operation.cancelled",
+        "confidence": "confirmed",
+        "cancel_disposition": "effective"
+      }
+    },
+    {
+      "id": "race_c_step_timeout_vs_confirmed_sigsegv",
+      "execution_facts": {
+        "attempt_id": "att_c",
+        "alive": false,
+        "exit_kind": "posix_child",
+        "raw_returncode": -11,
+        "signal_number": 11,
+        "step_bound": true
+      },
+      "stop_decisions": [
+        { "event_id": "stop_4", "reason": "step_timeout", "accepted_seq": 13, "dispatch_state": "sent" }
+      ],
+      "committed_results": { "all_required_committed": false, "current_step_committed": false },
+      "resource_evidence": {
+        "oom_kill_delta": 0,
+        "docker_oom_killed": false,
+        "process_tree_isolated": true,
+        "resource_domain_exclusive": true,
+        "victim_identity_verified": false,
+        "evidence_complete": true
+      },
+      "expected": {
+        "job_status": "failed",
+        "step_execution": "crashed",
+        "primary_code": "tool.segfault",
+        "confidence": "confirmed",
+        "secondary_codes": ["resource.step_timeout"]
+      }
+    },
+    {
+      "id": "race_d_host_protection_first_with_user_cancel",
+      "execution_facts": {
+        "attempt_id": "att_d1",
+        "alive": false,
+        "exit_kind": "container_exit",
+        "raw_returncode": 143,
+        "signal_number": null,
+        "step_bound": true
+      },
+      "stop_decisions": [
+        { "event_id": "stop_5", "reason": "host_protection", "accepted_seq": 20, "dispatch_state": "effective" },
+        { "event_id": "stop_6", "reason": "user_cancel", "accepted_seq": 21, "dispatch_state": "not_sent" }
+      ],
+      "committed_results": { "all_required_committed": false, "current_step_committed": false },
+      "resource_evidence": {
+        "oom_kill_delta": 0,
+        "docker_oom_killed": false,
+        "process_tree_isolated": true,
+        "resource_domain_exclusive": true,
+        "victim_identity_verified": false,
+        "evidence_complete": true
+      },
+      "expected": {
+        "job_status": "failed",
+        "step_execution": "interrupted",
+        "primary_code": "resource.host_protection",
+        "auto_requeue_allowed": false
+      }
+    },
+    {
+      "id": "race_d_user_cancel_first_with_host_protection",
+      "execution_facts": {
+        "attempt_id": "att_d2",
+        "alive": false,
+        "exit_kind": "container_exit",
+        "raw_returncode": 143,
+        "signal_number": null,
+        "step_bound": true
+      },
+      "stop_decisions": [
+        { "event_id": "stop_7", "reason": "user_cancel", "accepted_seq": 20, "dispatch_state": "effective" },
+        { "event_id": "stop_8", "reason": "host_protection", "accepted_seq": 21, "dispatch_state": "not_sent" }
+      ],
+      "committed_results": { "all_required_committed": false, "current_step_committed": false },
+      "resource_evidence": {
+        "oom_kill_delta": 0,
+        "docker_oom_killed": false,
+        "process_tree_isolated": true,
+        "resource_domain_exclusive": true,
+        "victim_identity_verified": false,
+        "evidence_complete": true
+      },
+      "expected": {
+        "job_status": "cancelled",
+        "step_execution": "cancelled",
+        "primary_code": "operation.cancelled",
+        "auto_requeue_allowed": false
+      }
+    },
+    {
+      "id": "race_e_shared_cgroup_sigkill_unverified_victim",
+      "execution_facts": {
+        "attempt_id": "att_e",
+        "alive": false,
+        "exit_kind": "posix_child",
+        "raw_returncode": -9,
+        "signal_number": 9,
+        "step_bound": true
+      },
+      "stop_decisions": [],
+      "committed_results": { "all_required_committed": false, "current_step_committed": false },
+      "resource_evidence": {
+        "oom_kill_delta": 1,
+        "docker_oom_killed": false,
+        "process_tree_isolated": true,
+        "resource_domain_exclusive": false,
+        "victim_identity_verified": false,
+        "evidence_complete": true
+      },
+      "expected": {
+        "job_status": "failed",
+        "step_execution": "crashed",
+        "primary_code": "step.killed",
+        "confidence": "unknown"
+      }
+    },
+    {
+      "id": "valid_json_then_sigsegv_before_commit",
+      "execution_facts": {
+        "attempt_id": "att_f",
+        "alive": false,
+        "exit_kind": "posix_child",
+        "raw_returncode": -11,
+        "signal_number": 11,
+        "step_bound": true,
+        "structured_tool_result_status": "ok"
+      },
+      "stop_decisions": [],
+      "committed_results": { "all_required_committed": false, "current_step_committed": false },
+      "resource_evidence": {
+        "oom_kill_delta": 0,
+        "docker_oom_killed": false,
+        "process_tree_isolated": true,
+        "resource_domain_exclusive": true,
+        "victim_identity_verified": false,
+        "evidence_complete": true
+      },
+      "expected": {
+        "job_status": "failed",
+        "step_execution": "crashed",
+        "primary_code": "tool.segfault",
+        "confidence": "confirmed",
+        "publish_allowed": false
+      }
+    }
+  ]
+}

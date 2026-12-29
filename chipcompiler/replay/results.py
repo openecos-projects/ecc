@@ -4,10 +4,12 @@ import logging
 import shutil
 from pathlib import Path
 
+from chipcompiler.data.artifacts.names import GEOMETRY_MANIFEST_PATH
 from chipcompiler.data.types import SkippableStepEnum, StepEnum, inserted_step_kind
 from chipcompiler.replay.analysis import collect_analysis
 from chipcompiler.replay.artifacts import reference_geometry
 from chipcompiler.replay.metrics import finite_metrics
+from chipcompiler.replay.operations import SpefReader
 from chipcompiler.replay.storage import current_artifact, read_json, sanitize_floats, within
 
 logger = logging.getLogger(__name__)
@@ -62,8 +64,15 @@ def completion_checklist(
         return {"status": "unavailable", "checklist": [], "reason": str(error)}
 
 
-def collect_results(step, directory: Path, started_unix_ns: int, workspace_dir=None) -> dict:
-    unavailable = []
+def collect_results(
+    step,
+    directory: Path,
+    started_unix_ns: int,
+    workspace_dir=None,
+    *,
+    published_spefs: SpefReader | None = None,
+) -> dict:
+    unavailable: list[str] = []
     terminal_metrics = directory / "capture/placement/metrics.json"
     metrics = current_metrics(
         step,
@@ -77,7 +86,7 @@ def collect_results(step, directory: Path, started_unix_ns: int, workspace_dir=N
         geometry_manifest = getattr(getattr(step, "output", None), "geometry_manifest", None)
         output_dir = getattr(getattr(step, "output", None), "dir", None)
         if geometry_manifest is None and output_dir:
-            geometry_manifest = Path(output_dir) / "geometry/geometry.manifest"
+            geometry_manifest = Path(output_dir) / GEOMETRY_MANIFEST_PATH
         if geometry_manifest:
             manifest_path = Path(geometry_manifest)
             try:
@@ -94,6 +103,7 @@ def collect_results(step, directory: Path, started_unix_ns: int, workspace_dir=N
             directory,
             started_unix_ns,
             use_display="shared_geometry" in result,
+            published_spefs=published_spefs,
             workspace_dir=workspace_dir,
         )
     )

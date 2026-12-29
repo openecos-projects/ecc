@@ -1,6 +1,5 @@
 """Transport-neutral Workspace flow reset primitives."""
 
-import shutil
 from pathlib import Path
 from typing import Any
 
@@ -16,12 +15,13 @@ from chipcompiler.engine.workspace.lifecycle import (
     workspace_command_fingerprint,
     write_workspace_command,
 )
+from chipcompiler.storage.generation.tree import remove_workspace_tree
 from chipcompiler.utility.path import path_is_within
 
 
 def build_flow_for_workspace(workspace: Any, *, create_step_workspaces: bool = True):
     import chipcompiler.rtl2gds as rtl2gds_api
-    from chipcompiler.engine import EngineFlow
+    from chipcompiler.engine.flow.runner import EngineFlow
 
     engine_flow = EngineFlow(workspace=workspace)
     if not engine_flow.has_init():
@@ -44,9 +44,9 @@ def build_flow_for_workspace(workspace: Any, *, create_step_workspaces: bool = T
 
 
 def prepare_steps_for_rerun(workspace: Any, engine_flow: Any, workspace_steps: list[Any]) -> None:
-    from chipcompiler.data.flow.ledger import reset_step_record
-    from chipcompiler.data.handshake import clear_response
     from chipcompiler.data.step import recorded_step_directory
+    from chipcompiler.storage.artifacts.handshake import clear_response
+    from chipcompiler.storage.ledger.writer import reset_step_record
 
     workspace_root = Path(workspace.directory).resolve()
     unique_steps = []
@@ -140,8 +140,9 @@ def _reset_workspace_flow(
                 "actualWorkspaceRevision": snapshot["workspaceRevision"],
             },
         )
-    engine_flow = build_flow_for_workspace(workspace)
-    from chipcompiler.data import prepare_workspace_for_rerun
+    engine_flow = build_flow_for_workspace(workspace, create_step_workspaces=False)
+    engine_flow.create_step_workspaces(executable_steps=set(), initialize_config=False)
+    from chipcompiler.storage.workspace import prepare_workspace_for_rerun
 
     prepare_workspace_for_rerun(workspace, engine_flow, preserve_user_inputs=True)
     updated = commit_engineering_snapshot(
@@ -180,7 +181,7 @@ def _reset_step_subflow(workspace_step: Any) -> None:
 
 
 def _reset_step_checklist(workspace_step: Any) -> None:
-    from chipcompiler.data import Checklist
+    from chipcompiler.data.checklist import Checklist
 
     checklist = getattr(workspace_step, "checklist", None)
     path = getattr(checklist, "path", None)
@@ -207,7 +208,7 @@ def _clear_step_artifact_dir(workspace_root: Path, directory: Path, step_name: s
             raise WorkspaceLifecycleError(
                 "workspace_reset_failed", f"Step artifact is not a directory: {step_name}"
             )
-        shutil.rmtree(directory)
+        remove_workspace_tree(directory)
     directory.mkdir(parents=True, exist_ok=True)
 
 

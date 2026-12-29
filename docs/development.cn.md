@@ -254,7 +254,7 @@ chipcompiler/cli/commands/        # typer 命令定义层（薄）
   ├── param.py                    # param 子应用（list/show/set/unset/diff）
   ├── macro.py                    # macro 子应用（set/remove/show/import）
   ├── doc.py                      # doc 命令（在终端渲染内置指南）
-  ├── pdk.py                      # pdk 子应用（set-root/show/unset）
+  ├── pdk.py                      # pdk 子应用（set-root/show/verify/unset）
   ├── project_config.py           # project 子应用（set/unset/add/remove/show）
   ├── workspace.py                # workspace 子应用（import/refresh）
   ├── signoff.py                  # signoff 子应用（inspect/export）
@@ -266,7 +266,7 @@ chipcompiler/cli/command_handlers/  # 业务处理层（唯一的处理器包，
   ├── inspect.py                  # status / log / config
   ├── doctor.py                   # doctor（组装 env_probe 结果为 records）
   ├── param.py                    # param 五子命令（校验 + 经 cli/project/toml_edit.py 做 TOML 定点改写）
-  ├── pdk.py                      # pdk 三子命令（TOML 定点改写 + root 来源解析）
+  ├── pdk.py                      # pdk 子命令（TOML 定点改写 + root 来源解析）
   ├── project_config.py           # project 五子命令（声明 schema + 经 cli/project/config_fields.py 做 TOML 定点改写）
   ├── workspace_params.py         # workspace 局部 param set/unset/list/diff（改 home/params.toml + 失效后缀步骤）
   ├── macro.py                    # macro set/remove/show/import（渲染 macro_location.tcl + 写 params.toml）
@@ -294,13 +294,15 @@ chipcompiler/params/              # 参数注册表接口、目标、覆盖记�
 chipcompiler/data/config_params/  # 步骤及 PDK 参数定义
 chipcompiler/cli/rendering/       # 输出渲染（render / renderers / pretty / progress）
 chipcompiler/engine/signoff/      # 签核收集器 + 设计/checklist 报告（包，见下文）
-chipcompiler/analysis/qor/ # QoR V4 唯一分析、评分与报告契约
+chipcompiler/analysis/qor/ # QoR V5 唯一分析、评分与报告契约
 chipcompiler/analysis/qor/report.py # CLI QoR facade，委托 analysis.qor
 ```
 
 模块归属由 `test/cli/test_cli_module_layout.py` 强制：核心框架必须在 `cli/core/`、命令注册在 `cli/commands/`、全部处理器在唯一的 `cli/command_handlers/` 包、只读探查在 `cli/inspection/`、渲染在 `cli/rendering/`；旧的 `chipcompiler/cli/*.py` 平铺模块必须不可导入。新增文件时放进对应子包，不要在 `cli/` 根下新建模块。
 
-公开命令的归属必须严格：`ecc signoff` 只负责签核包就绪度与归档导出（`inspect`、`export`）；`ecc report` 统一承载报告输出（`summary`、`qor`、`checklist`、`step`）；`ecc macro` 负责手工 macro 摆放（`set`、`remove`、`show`、`import`）；`ecc doc` 在终端渲染内置指南。`ecc config [STEP]` 始终返回解析后的数据，因此不提供 `--resolved` 开关。不要在错误的命令组中增加别名，也不要添加没有行为分支的选项。
+`config`、`ug`、`tutorial` 和 `tuning` 的双语源文件放在 [guides/](guides/)。用 `chipcompiler.cli.core.docs.guide_filename` 查找各语言的文件名。`ecc init --example gcd` 使用[共享 RTL 示例](examples/gcd/gcd.v)。wheel 将 `docs/` 的内容安装到数据前缀下。增加 CLI 资源时同步更新 `ecc.spec` 和 Nix 文件集，并运行 `pytest test/cli/test_doc.py test/packaging/test_wheel_contents.py` 检查两种语言。
+
+公开命令的归属必须严格：`ecc signoff` 只负责签核包就绪度与归档导出（`inspect`、`check`、`export`）；`ecc report` 统一承载报告输出（`summary`、`qor`、`tuning`、`checklist`、`step`、`snapshot`、`project`）；`ecc macro` 负责手工 macro 摆放（`set`、`remove`、`show`、`import`）；`ecc doc` 在终端渲染内置指南。`ecc config [STEP]` 始终返回解析后的数据，因此不提供 `--resolved` 开关。不要在错误的命令组中增加别名，也不要添加没有行为分支的选项。
 
 ### 一次命令调用的完整链路
 
@@ -458,7 +460,7 @@ config_param(
 #### 扩展报告（`ecc report summary/qor/checklist/step`）
 
 - **设计总结**：`ecc report summary` 调用 `chipcompiler.engine.signoff.generate_text_report`。其实现按职责分模块（`report.py` 编排 / `report_data.py` 数据契约 / `report_extract.py` 解析器+workspace 收集 / `report_sections.py` 分区抽取 / `report_timing.py` timing 链 / `report_text.py` 格式化），全部经包 `__init__` 对外暴露。新增报告分区时，在 `report_sections.py`（或 timing 链）增加 `_extract_<family>(q)`，并在 `report.py` 编排处注册。
-- `analysis/qor/`：QoR V4 唯一分析引擎，负责指标加载、feature/维度计算、feasibility gates、evidence、评分、diagnosis、intervention、有界报告 schema 和文本渲染。新的工程结论只能在这里实现，GUI/CLI 不得复制阈值或公式。
+- `analysis/qor/`：QoR V5 唯一分析引擎，负责指标加载、feature/维度计算、feasibility gates、evidence、评分、diagnosis、intervention、有界报告 schema 和文本渲染。新的工程结论只能在这里实现，GUI/CLI 不得复制阈值或公式。
 - `analysis/qor/report.py`：CLI `ecc report qor` facade，委托 `analysis.qor`，不拥有第二套评分实现。
 - `engine/snapshot/metrics.py`：Snapshot `qorAssessment` 收集器——只做合法指标记录与 Success 步摘要的透传，不计分。分数只经 `analysis/qor/` 的 `qorSnapshotExtension` 进入 Snapshot（旧 `qor_scoring.py` 打分器已删除）。
 - `engine/signoff/report_checklist.py`：只读渲染 `home/checklist.json`（不合法时报 unavailable，绝不回写文件）。
@@ -496,17 +498,20 @@ uv run ecc run --project gcd
 `ecc doctor` 探查宿主环境（PDK、yosys 含 slang 前端、捆绑的 ecc-tools/dreamplace、必需的 sizer、可选的 klayout），逐项报告 pass/fail/skip 与修复建议；只有必需项失败才返回非零。`ecc run` 对所选 preset 需要的工具做同样的探查，并在创建 workspace 之前以 `env_not_ready` 快速失败：
 
 ```bash
-uv run ecc doctor                  # 在项目目录内执行（PDK 探针需要）
+uv run ecc doctor                  # 项目外可通过环境变量指定 PDK
 uv run ecc doctor --project gcd --plain
 ```
 
 ### PDK 路径
 
-`ecc pdk set-root <path>` 把已就绪的 ics55 PDK 接入项目（写入 `ecc.toml` 的 `[pdk] root`，自动展开为绝对路径；内容不完整只提示不阻断）。`ecc pdk show` 报告生效的 root、命中的解析来源（ecc.toml / `ECC_PDK_ROOT` / 仓库默认）以及内容校验；`ecc pdk unset` 清除该覆盖：
+`ecc pdk set-root DIR` 将已有目录的绝对路径写入 `ecc.toml`，资源不全时也会保存并提示缺失内容。
+如果 `[pdk] root` 为空或缺失，CLI 依次读取 `ECC_PDK_ROOT` 和 `CHIPCOMPILER_ICS55_PDK_ROOT`，
+使用首个非空变量。`ecc pdk unset` 可恢复环境变量选择。`show` 用于核对来源，`verify` 用于检查所需档位。
 
 ```bash
 uv run ecc pdk set-root ~/pdk/icsprout55-pdk
 uv run ecc pdk show
+uv run ecc pdk verify --profile standard
 ```
 
 ### Flow Preset 覆盖
@@ -578,7 +583,19 @@ insert_steps = ["lec@synthesis"]
 
 ### 报告
 
-`ecc report qor` 委托 `chipcompiler.analysis.qor` QoR V4 引擎。v7 Engineering Snapshot 的 `qorAssessment` 保存指标证据，`qorSnapshotExtension` 保存工作区评分投影。`ecc report checklist` 渲染签核清单状态；`ecc report summary` 写出与 GUI 一致的文本设计总结。三者默认写入 `<workspace>/signoff/`，接受 `-o` 以及常规的 `--project` 和可选的受管 `--workspace NAME` 选择器：
+`ecc report tuning` 和兼容别名 `ecc report quality` 共用 `chipcompiler.cli.command_handlers.quality.review`，
+通过 `chipcompiler.analysis.quality` 读取已提交的证据，
+均保留 `[0].quality` JSON 结构。项目调优页从 `quality.tuning` 读取下一轮实验建议。
+评分和签核判定仍由原有流程负责。参数预览、资源估算和索引行为见[项目调优](guides/project-tuning.md)，也可离线运行 `ecc doc tuning --lang cn`。
+
+`ecc param show KEY --json`、`ecc param list --all --json` 和 `parameters.records` 共用参数支持信息。
+更新 `ecc-tools` 子模块版本后，在有该子模块的源码树运行 `python scripts/parameter_capabilities.py`。
+复核对应 iRT JSON 入口和原生配置读取点，再将生成的 `chipcompiler/data/config_params/irt.py` 与新版本一起提交。
+源码支持情况、工具实际读取和实验收益分别记录。
+
+`ecc report qor --compare` 在 [QoR 报告](guides/ecc-qor-ref.cn.md)中增加工作区差异。V5 扩展保留 schema 3 和 `qor-v4` 引擎标识。
+
+`ecc report qor` 委托 `chipcompiler.analysis.qor` QoR V5 引擎。v7 Engineering Snapshot 的 `qorAssessment` 保存指标证据，`qorSnapshotExtension` 保存工作区评分投影。`ecc report checklist` 渲染签核清单状态；`ecc report summary` 写出与 GUI 一致的文本设计总结。三者默认写入 `<workspace>/signoff/`，接受 `-o` 以及常规的 `--project` 和可选的受管 `--workspace NAME` 选择器：
 
 ```bash
 uv run ecc report qor --project gcd
@@ -639,11 +656,22 @@ filelist 模式下把 `design.rtl` 设为单个 filelist 路径，如 `rtl = ["r
 - `get_yosys_runtime()` 返回供子进程使用的 `(command, env)`；
 - `check_slang_support()` 执行 slang 前端预检：先探测内置前端（`yosys -p "help read_slang"`），再回退到旧式插件构建的 `yosys -p "plugin -i slang"`。
 
-找不到 Yosys 时，用 ECC 安装脚本的 `--with-toolchain` 安装受管工具链（见 [README](../README.cn.md#安装)）。安装脚本的 wrapper 会导出 `CHIPCOMPILER_OSS_CAD_DIR` 与 `ECC_PDK_ROOT`。指向已有的 OSS CAD Suite：
+受管后端按 [README](../README.cn.md#安装) 核对并安装 9T 签名快照。用 `ecosup exec --profile cli -- ecc doctor` 检查受管环境里的工具。手动安装时请指定 OSS CAD Suite 目录。
 
 ```bash
 export CHIPCOMPILER_OSS_CAD_DIR=/path/to/oss-cad-suite
 ```
+
+### 协议、PDK 校验与发布审计
+
+`ecc version --json` 仅返回七个字段，分别为 `schema_version`（2）、`version`、`commit`、`cli_protocol_version`（2）、`workspace_schema_version`（3）、`pdk_schema`（`ics55-v2`）和 `supported_pdk_profiles`（lite、standard、full）。CCS 是独立扩展。
+`ecc pdk verify --profile standard --json` 默认校验 5 组角，也可选择 `lite`、`full` 或 `auto`，详见 [9T 校验说明](pdk.md#9t-installation-validation)。
+`ecc check-update` 默认查询 Nightly 静态索引，支持 `ECC_UPDATE_CHANNEL_URL`、旧变量 `ECC_UPDATE_RELEASES_URL` 和离线模式 `ECC_OFFLINE=1`。
+
+Kepler Formal 第一方代码于 2026-09-14（`a6577824`）改为 Apache-2.0，2026-12-04（`252f7172`）完成 `regress/*` 重授权。
+发布前仍需核验第三方子模块，特别是 Glucose 源码头的竞赛使用条款。
+`gds_merge.py` 及 post-harden 物理签核（GDS DRC/LVS）在进程内导入 `klayout 0.30.2`（GPL-3.0-or-later），需审计打包与对应源码分发，并评估独立合并/签核解耦方案。
+详见[发布审计与解耦路线](development.md#kepler-formal-lec-engine)。
 
 ### Sizer
 
@@ -693,18 +721,20 @@ export ECC_PDK_ROOT=/path/to/ics55-pdk
 
 ### PDK
 
-`chipcompiler/data/pdk/load.py` 中 `get_pdk("ics55")` 的解析优先级：
+对于 ICS55，ECC 仅支持[主线 v2（9T）](pdk.md)。若 PDK 根目录存在 `VERSION` 文件，内容必须为 `ics55-v2`。没有该文件的本地目录也按 9T 布局校验。
 
-1. 显式的 `pdk_root` 参数；
-2. `ECC_PDK_ROOT` 环境变量；
-3. 默认：ecc 检出目录旁的 `../pdk/icsprout55-pdk`（ecos-studio 工作区布局）。
+直接调用 Python API `get_pdk("ics55")` 时，显式 `pdk_root` 优先于 `ECC_PDK_ROOT`。
+两者均为空时，Python 数据层会尝试 ECC 检出目录旁的 `../pdk/icsprout55-pdk`。
+CLI 项目需要显式配置目录或环境变量。`ecc init` 将 `pdk.root` 留空。
 
-Project 使用 `ecc pdk set-root` 或 `ecc project apply` 配置运行时路径。Workspace 创建时会把解析出的 root（绝对路径）持久化到 `home/params.toml` 的 `[pdk] root`，因此同一 Workspace 在任何机器上解析结果一致。加载持久化 root 为空/缺失的已有 Workspace（且使用内置 ics55/sg13g2 PDK）时会以 `pdk_root_not_persisted` 硬错误阻断运行，而不是静默回退环境变量；执行 `ecc run --overwrite` 可把解析出的 root 固化进 Workspace。执行 `ecc workspace refresh` 可把当前 Project 配置投影到 Workspace。
-
-示例：
+工作区在创建时将绝对路径保存到 `home/params.toml` 的 `[pdk] root`。
+使用内置 PDK 的旧工作区若缺少这一路径，重跑时会报 `pdk_root_not_persisted`。
+先核对项目的 PDK 目录，再用 `ecc run --overwrite` 重建工作区。
 
 ```bash
-ECC_PDK_ROOT=/path/to/pdk uv run ecc
+uv run ecc init demo
+uv run ecc pdk set-root /path/to/pdk --project demo
+uv run ecc pdk verify --profile standard --project demo
 ```
 
 ## 常见工作流

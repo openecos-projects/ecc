@@ -6,10 +6,14 @@ from pathlib import Path
 from chipcompiler.cli.command_handlers.param_step_values import (
     config_target_str,
     maps_to_str,
+    parameter_metadata,
     pdk_target_str,
     placement_record_resolver,
+    plain_support_fields,
+    project_context,
     project_list_records,
     record_at_step,
+    support_fields,
 )
 from chipcompiler.cli.core.errors import CommandError, command_handler
 from chipcompiler.cli.core.line_records import json_literal
@@ -40,7 +44,7 @@ from chipcompiler.params import (
     resolve_parameters,
     validate_value,
 )
-from chipcompiler.project.manifest import CONFIG_FILENAME
+from chipcompiler.project.records.manifest import CONFIG_FILENAME
 from chipcompiler.utility.file import write_text_atomic
 
 
@@ -85,11 +89,16 @@ def _parameter_flow_error(schema, ctx: CommandContext) -> CommandResult | None:
 def param_list(args, ctx: CommandContext) -> CommandResult:
     if (
         bool(getattr(args, "all", False))
-        and ctx.output_mode == OutputMode.PLAIN
+        and (
+            ctx.output_mode == OutputMode.PLAIN
+            or (ctx.output_mode == OutputMode.JSON and ctx.config is None)
+        )
         and getattr(args, "workspace", None) is None
         and getattr(args, "step", None) is None
     ):
-        return CommandResult.ok(_parameter_catalog_records())
+        return CommandResult.ok(
+            _parameter_catalog_records(json_output=ctx.output_mode == OutputMode.JSON)
+        )
     if getattr(args, "workspace", None) is not None:
         from chipcompiler.cli.command_handlers import workspace_params
 
@@ -111,7 +120,7 @@ def param_list(args, ctx: CommandContext) -> CommandResult:
     flow_step_names = project_preset_step_names(ctx.config) or []
     flow_steps = set(flow_step_names)
     if selected_step:
-        from chipcompiler.rtl2gds.builder import parse_inserted_step
+        from chipcompiler.data.flow.selection import parse_inserted_step
 
         known_steps = FLOW_STEP_NAMES | {StepEnum.FLOORPLAN.value, PDK_SCOPE}
         is_known = (
@@ -137,8 +146,9 @@ def param_list(args, ctx: CommandContext) -> CommandResult:
     return CommandResult.ok(records)
 
 
-def _parameter_catalog_records() -> list[dict[str, object]]:
+def _parameter_catalog_records(*, json_output: bool = False) -> list[dict[str, object]]:
     records: list[dict[str, object]] = []
+    context = project_context(None, {})
     for schema in sorted(list_schemas(), key=lambda item: item.param):
         record: dict[str, object] = {
             "record": "parameter",
@@ -162,6 +172,11 @@ def _parameter_catalog_records() -> list[dict[str, object]]:
             record["unit"] = schema.unit
         if schema.description:
             record["description"] = schema.description
+        if json_output:
+            record.update(parameter_metadata(schema, schema.default, None, context))
+            record.update(param=schema.param, default=schema.default, source="default")
+        else:
+            record.update(plain_support_fields(schema, context, value=schema.default))
         records.append(record)
     return records
 
@@ -228,6 +243,8 @@ def param_show(args, ctx: CommandContext) -> CommandResult:
         record["choices"] = ", ".join(choices)
     if schema.unit is not None:
         record["unit"] = schema.unit
+    if ctx.output_mode == OutputMode.JSON:
+        record.update(support_fields(schema, project_context(ctx.config, toml_overrides), step))
 
     return CommandResult.ok([record])
 
@@ -628,7 +645,7 @@ def _parse_parameter_values(
 
 def _registered_workspace_names(project_dir: str) -> list[str]:
     """Workspace ids registered in project.json ([] for non-manifest projects)."""
-    from chipcompiler.project.manifest import ManifestError, load_manifest
+    from chipcompiler.project.records.manifest import ManifestError, load_manifest
 
     try:
         manifest = load_manifest(project_dir)

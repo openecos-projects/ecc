@@ -1,11 +1,12 @@
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from chipcompiler.data import StepEnum
+from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner
 from chipcompiler.tools.ecc_sizer import builder, runner
+from test.tools.managed import completed
 
 from ._sizer_helpers import _sizer_runtime, _subflow_states, _workspace, _write_staging
 
@@ -33,12 +34,12 @@ def test_preplace_publishes_native_pair_without_legalization(
     native_calls = []
     monkeypatch.setattr(runner, "min_corner_libs", lambda _: ["fixture_ff.lib"])
 
-    def native_run(*args, **kwargs):
-        native_calls.append(args)
+    def native_run(self, spec):
+        native_calls.append(spec)
         _write_staging(step)
-        return SimpleNamespace(returncode=0)
+        return completed(spec)
 
-    monkeypatch.setattr(runner.subprocess, "run", native_run)
+    monkeypatch.setattr(ProcessManagedToolRunner, "invoke", native_run)
     if publish_failure:
         move = runner.move_file_atomic
 

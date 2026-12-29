@@ -4,6 +4,21 @@ import os
 from pathlib import Path
 
 from chipcompiler.cli.core.types import CommandResult
+from chipcompiler.data.workspace.names import (
+    MAX_WORKSPACE_NAME_BYTES as MAX_WORKSPACE_NAME_BYTES,
+)
+from chipcompiler.data.workspace.names import (
+    _workspace_name_too_long as _workspace_name_too_long,
+)
+from chipcompiler.data.workspace.names import (
+    invalid_workspace_name as invalid_workspace_name,
+)
+from chipcompiler.data.workspace.names import (
+    invalid_workspace_reason as invalid_workspace_reason,
+)
+from chipcompiler.data.workspace.names import (
+    invalid_workspace_selection as invalid_workspace_selection,
+)
 
 
 class WorkspacePathError(ValueError):
@@ -87,7 +102,7 @@ def validate_new_workspace_location(path: str, project_dir: str, registered_path
 
 
 def workspace_replacement_error(project_dir: str, path: str) -> str | None:
-    from chipcompiler.project.manifest import ManifestError, load_manifest
+    from chipcompiler.project.records.manifest import ManifestError, load_manifest
 
     try:
         nested = load_manifest(project_dir).nested_workspace(path)
@@ -96,43 +111,6 @@ def workspace_replacement_error(project_dir: str, path: str) -> str | None:
     if nested is not None:
         return f"Directory contains registered workspace {nested.workspace_id!r}"
     return None
-
-
-# A path component holds 255 bytes on the usual file systems; the lock and
-# staging files created beside a workspace add a prefix and a suffix to its name.
-MAX_WORKSPACE_NAME_BYTES = 200
-
-
-def _workspace_name_too_long(workspace_name: str) -> bool:
-    return len(os.fsencode(workspace_name)) > MAX_WORKSPACE_NAME_BYTES
-
-
-def invalid_workspace_name(workspace_name: str) -> bool:
-    return (
-        not workspace_name
-        or os.path.isabs(workspace_name)
-        or "/" in workspace_name
-        or (os.sep != "/" and os.sep in workspace_name)
-        or workspace_name in (".", "..")
-        or _workspace_name_too_long(workspace_name)
-    )
-
-
-def invalid_workspace_reason(workspace_name: str) -> str:
-    """Why :func:`invalid_workspace_name` refuses *workspace_name*."""
-    if workspace_name and _workspace_name_too_long(workspace_name):
-        return (
-            f"workspace name is {len(os.fsencode(workspace_name))} bytes long; "
-            f"at most {MAX_WORKSPACE_NAME_BYTES} are allowed"
-        )
-    return "workspace must be a single path segment inside the project"
-
-
-def invalid_workspace_selection(workspace_name: str) -> str:
-    """The selection error (``kind: reason``) for a name the selector refuses."""
-    if workspace_name and _workspace_name_too_long(workspace_name):
-        return f"invalid_workspace: {invalid_workspace_reason(workspace_name)}"
-    return f"invalid_workspace: {workspace_name!r} is not a single workspace name"
 
 
 def _find_workspace_entry(manifest, workspace_name: str | None):
@@ -150,7 +128,7 @@ def resolve_manifest_run_target(command_input, ctx):
     manifest_invalid, workspace_required, or invalid_workspace.
     """
     from chipcompiler.cli.core.records import error_record
-    from chipcompiler.project.manifest import load_manifest
+    from chipcompiler.project.records.manifest import load_manifest
 
     project_dir = ctx.project_dir
     workspace_name = ctx.run_id

@@ -28,7 +28,7 @@ def test_rcx_worker_restores_outputs_and_preserves_shared_sta_list(monkeypatch, 
     from chipcompiler.data import EccOutput
 
     step = fakes.workspace_step(tmp_path, name="rcx")
-    step.output = EccOutput(dir=tmp_path / "output")
+    step.output = EccOutput(dir=Path(step.directory) / "output")
     shared_sta_inputs = step.output.spef
     result_path = Path(step.log.file).parent / step_subprocess._RESULT_NAME
     monkeypatch.setattr(
@@ -41,22 +41,45 @@ def test_rcx_worker_restores_outputs_and_preserves_shared_sta_list(monkeypatch, 
                 "ok": True,
                 "events": [],
             },
-            parasitics=(tmp_path / "output/sample_TYPICAL_25C.spef",),
+            parasitics=(Path(step.directory) / "output/sample_TYPICAL_25C.spef",),
         ),
     )
 
     result = step_subprocess.execute_step_subprocess(fakes.workspace(tmp_path), step)
 
     assert result.error is None
-    assert shared_sta_inputs == [tmp_path / "output/sample_TYPICAL_25C.spef"]
+    assert shared_sta_inputs == [Path(step.directory) / "output/sample_TYPICAL_25C.spef"]
     assert step.output.spef is shared_sta_inputs
+
+
+def test_rcx_worker_rejects_committed_parasitics_outside_step(monkeypatch, tmp_path):
+    from chipcompiler.data import EccOutput
+
+    step = fakes.workspace_step(tmp_path, name="rcx")
+    # Even a matching configured directory cannot grant this step access to a sibling.
+    external = tmp_path / "output"
+    external.mkdir()
+    spef = external / "sample_TYPICAL_25C.spef"
+    spef.write_text("not a committed output of this step")
+    step.output = EccOutput(dir=external)
+    result_path = Path(step.log.file).parent / step_subprocess._RESULT_NAME
+    monkeypatch.setattr(
+        step_subprocess.worker.subprocess,
+        "Popen",
+        fakes.spawn_with_result(
+            result_path, {"done": True, "ok": True, "events": []}, parasitics=(spef,)
+        ),
+    )
+    result = step_subprocess.execute_step_subprocess(fakes.workspace(tmp_path), step)
+    assert result.error and "did not publish rsp.json" in result.error
+    assert step.output.spef == []
 
 
 def test_rcx_outputs_are_restored_when_worker_image_fails(monkeypatch, tmp_path):
     from chipcompiler.data import EccOutput
 
     step = fakes.workspace_step(tmp_path, name="rcx")
-    step.output = EccOutput(dir=tmp_path / "output")
+    step.output = EccOutput(dir=Path(step.directory) / "output")
     result_path = Path(step.log.file).parent / step_subprocess._RESULT_NAME
     monkeypatch.setattr(
         step_subprocess.worker.subprocess,
@@ -70,7 +93,7 @@ def test_rcx_outputs_are_restored_when_worker_image_fails(monkeypatch, tmp_path)
                 "events": [],
             },
             returncode=1,
-            parasitics=(tmp_path / "output/sample_TYPICAL_25C.spef",),
+            parasitics=(Path(step.directory) / "output/sample_TYPICAL_25C.spef",),
         ),
     )
 
@@ -78,14 +101,14 @@ def test_rcx_outputs_are_restored_when_worker_image_fails(monkeypatch, tmp_path)
 
     assert result.error is not None
     assert "render failed" in result.error
-    assert step.output.spef == [tmp_path / "output/sample_TYPICAL_25C.spef"]
+    assert step.output.spef == [Path(step.directory) / "output/sample_TYPICAL_25C.spef"]
 
 
 def test_rcx_success_result_with_nonzero_exit_does_not_restore(monkeypatch, tmp_path):
     from chipcompiler.data import EccOutput
 
     step = fakes.workspace_step(tmp_path, name="rcx")
-    step.output = EccOutput(dir=tmp_path / "output")
+    step.output = EccOutput(dir=Path(step.directory) / "output")
     result_path = Path(step.log.file).parent / step_subprocess._RESULT_NAME
     monkeypatch.setattr(
         step_subprocess.worker.subprocess,
@@ -98,7 +121,7 @@ def test_rcx_success_result_with_nonzero_exit_does_not_restore(monkeypatch, tmp_
                 "events": [],
             },
             returncode=-11,
-            parasitics=(tmp_path / "output/sample_TYPICAL_25C.spef",),
+            parasitics=(Path(step.directory) / "output/sample_TYPICAL_25C.spef",),
         ),
     )
 
@@ -116,8 +139,8 @@ def test_rcx_worker_rejects_invalid_output_references(tmp_path, names):
     from chipcompiler.data import EccOutput
 
     step = fakes.workspace_step(tmp_path, name="rcx")
-    step.output = EccOutput(dir=tmp_path / "output")
-    spef = tuple(tmp_path / "output" / name for name in names)
+    step.output = EccOutput(dir=Path(step.directory) / "output")
+    spef = tuple(Path(step.directory) / "output" / name for name in names)
     assert step_subprocess._restore_rcx_outputs(step, spef)
     assert step.output.spef == []
 
@@ -144,7 +167,7 @@ def test_step_worker_runs_in_workspace_directory(monkeypatch, tmp_path):
 
 def test_sta_step_memory_includes_corner_workers(monkeypatch, tmp_path):
     from chipcompiler.data import EccOutput
-    from chipcompiler.tools.ecc import sta_parallel
+    from chipcompiler.tools.ecc.execution import parallel as sta_parallel
 
     step = fakes.workspace_step(tmp_path, name="sta")
     step.output = EccOutput()
@@ -181,6 +204,7 @@ def test_worker_parameter_updates_are_visible_before_terminal_snapshot(
                     "attempt_id": "test-attempt",
                     "done": True,
                     "ok": worker_ok,
+                    "committed": worker_ok,
                     "error": "boom",
                 }
             )
@@ -203,7 +227,9 @@ def test_worker_corrupt_parameters_prevent_success(monkeypatch, tmp_path):
 
     def spawn(*_args, **_kwargs):
         workspace.parameters.path.write_text("{broken")
-        result_path.write_text(json.dumps({"attempt_id": "test-attempt", "done": True, "ok": True}))
+        result_path.write_text(
+            json.dumps({"attempt_id": "test-attempt", "done": True, "ok": True, "committed": True})
+        )
         fakes.publish_response(result_path)
         return fakes.FakePopen(poll_script=[0])
 

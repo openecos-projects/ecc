@@ -81,7 +81,7 @@ def _patch_worker_dependencies(monkeypatch, tmp_path, step, flow, run_step, *, b
         assert kwargs["initialize_config"] is False
         return step if built is None else built
 
-    monkeypatch.setattr("chipcompiler.data.load_workspace", load_workspace)
+    monkeypatch.setattr("chipcompiler.storage.workspace.load_workspace", load_workspace)
     monkeypatch.setattr("chipcompiler.engine.flow.runner.EngineFlow", lambda workspace: flow)
     monkeypatch.setattr("chipcompiler.tools.create_step", create_step)
     monkeypatch.setattr("chipcompiler.tools.run_step", run_step)
@@ -169,6 +169,38 @@ def test_worker_main_success_writes_result(monkeypatch, tmp_path):
     assert flow.initialized_for is step
 
 
+def test_worker_seals_synthesis_analysis_with_the_netlist(monkeypatch, tmp_path):
+    from chipcompiler.data import OriginDesign, Workspace
+    from chipcompiler.storage.generation.store import resolve_step_artifact
+    from chipcompiler.tools.yosys.builder import build_step, build_step_space
+
+    root = tmp_path / "synthesis_yosys"
+    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="top"))
+    step = build_step(workspace, "synthesis", None, tmp_path / "top.v", step_directory=root)
+    build_step_space(step)
+    evidence = (
+        "checklist.json",
+        "analysis/qor_metrics.json",
+        "feature/post_synthesis/timing_paths.json",
+        "feature/post_synthesis/power_summary.json",
+    )
+
+    def synthesize(**_kwargs):
+        for relative in evidence:
+            path = root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("{}")
+        return True
+
+    code, result = _run_main(monkeypatch, tmp_path, step, _FakeFlow(workspace), synthesize)
+    assert (code, result["error"]) == (0, None)
+    for relative in evidence:
+        (root / relative).write_text('{"refreshed": true}')
+        sealed = resolve_step_artifact(root, relative, "synthesis")
+        assert sealed.read_text() == "{}"
+        assert sealed.stat().st_mode & 0o222 == 0
+
+
 def test_worker_main_rejects_ledger_save_without_writing(monkeypatch, tmp_path):
     from contextlib import nullcontext
 
@@ -185,7 +217,7 @@ def test_worker_main_rejects_ledger_save_without_writing(monkeypatch, tmp_path):
     before = ledger_path.read_bytes()
 
     monkeypatch.setattr(
-        "chipcompiler.data.load_workspace",
+        "chipcompiler.storage.workspace.load_workspace",
         lambda directory, *, read_only=False: workspace,
     )
     monkeypatch.setattr("chipcompiler.engine.flow.runner.EngineFlow", lambda _workspace: flow)
@@ -270,7 +302,7 @@ def test_worker_main_records_exceptions(monkeypatch, tmp_path):
     def broken_loader(directory, *, read_only=False):
         raise OSError("no workspace")
 
-    monkeypatch.setattr("chipcompiler.data.load_workspace", broken_loader)
+    monkeypatch.setattr("chipcompiler.storage.workspace.load_workspace", broken_loader)
     monkeypatch.setattr(sys, "stdin", _payload_stream(tmp_path, step, result_path))
 
     assert step_subprocess.main() == 1
@@ -330,7 +362,7 @@ def test_worker_layout_image_gate(
     )
 
     assert calls == expected_calls
-    assert (exit_code == 0) is tool_ok
+    assert (exit_code == 0) is (tool_ok and outputs_complete)
 
 
 def test_worker_layout_image_false_is_logged_without_failing(monkeypatch, tmp_path, caplog):

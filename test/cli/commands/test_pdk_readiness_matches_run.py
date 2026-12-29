@@ -93,7 +93,7 @@ def test_doctor_refuses_the_pdk_that_run_refuses(project_dir):
 
 def test_the_layer_map_makes_the_pdk_ready(project_dir, pdk_root, capsys, plain_records):
     layer_map = pdk_root / "techfile" / "icsprout55.layermap"
-    layer_map.parent.mkdir(parents=True, exist_ok=True)
+    layer_map.parent.mkdir(exist_ok=True)
     layer_map.write_text("")
 
     assert _records(["check", "--project", project_dir], capsys, plain_records)[0] == 0

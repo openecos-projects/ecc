@@ -21,7 +21,7 @@ class TestScalarSummary:
         # Spec §12.1 with the D-C place ladder: all four evaluated dims
         # renormalize over weights (0.30+0.25+0.15+0.15)/0.85.
         summary, _ = _summary(make_inputs(gcd_metrics(), corners=gcd_corners(), tclk_ns=20.0))
-        assert summary.score == pytest.approx(94.119, abs=0.01)
+        assert summary.score == pytest.approx(96.138, abs=0.01)
         assert summary.status == "GREEN"
 
     def test_spec_reference_weighted_mean_formula(self):

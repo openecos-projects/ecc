@@ -51,6 +51,9 @@ def rcx_files(pdk_root):
     paths = [profile["mapping_file"]]
     for corner in profile["corners"]:
         paths.extend([corner["process_file"], corner["captab_file"]])
+    # The local minimal PDK already supplies every RCX input. Install only this case’s subset.
+    for path in paths:
+        (pdk_root / path).unlink()
     return paths
 
 
@@ -184,7 +187,9 @@ def test_hybrid_manifest_scopes_rcx_checks(
     for command in ("check", "run"):
         rc, records = invoke(command)
         assert (rc, records[0]["reason"]) == (1, verify["reason"])
-    assert invoke("pdk", "verify", "--root", str(pdk_root), "--pdk", "ics55")[0] == 0
+    # A standalone installation check includes all process files.
+    rc, standalone = invoke("pdk", "verify", "--root", str(pdk_root), "--pdk", "ics55")
+    assert (rc, standalone[1]["missing_files"]) == (1, [missing])
     rc = cli_main.run(["pdk", "set-root", str(pdk_root), "--project", project_dir, "--plain"])
     advisory = manifest_stubs.records()[1]
     assert (rc, advisory["status"], advisory["reason"]) == (0, "incomplete", verify["reason"])

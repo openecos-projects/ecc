@@ -7,7 +7,7 @@ from chipcompiler.tools.klayout_tool.bondpads import (
     pad_footprints,
     plan_bondpads,
 )
-from chipcompiler.tools.klayout_tool.chip_finish import is_io_ring_cell
+from chipcompiler.tools.klayout_tool.overlays import is_io_ring_cell
 
 _MET5 = (85, 1)
 _T4M2 = (103, 1)
@@ -176,7 +176,7 @@ def test_verify_native_bondpads_accepts_merged_and_rejects_abstract_or_partial(t
     import json
 
     from chipcompiler.data import Workspace
-    from chipcompiler.tools.klayout_tool.chip_finish import (
+    from chipcompiler.tools.klayout_tool.overlays import (
         _is_bondpad_cell,
         _native_bondpad_settings,
         _trans_key,
@@ -391,7 +391,7 @@ def test_verify_native_bondpads_accepts_merged_and_rejects_abstract_or_partial(t
     ],
 )
 def test_verify_native_bondpads_accepts_all_eight_orthogonal_orientations(orient):
-    from chipcompiler.tools.klayout_tool.chip_finish import _verify_native_bondpads
+    from chipcompiler.tools.klayout_tool.overlays import _verify_native_bondpads
 
     lib = _pad_library()
     layout = db.Layout()

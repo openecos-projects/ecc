@@ -4,13 +4,14 @@ Replay records step evidence, builds offline display data and publishes complete
 attempts. Tool adapters call the capture and event hooks. The parent flow calls
 completion after it determines the step outcome and owns all flow ledger writes.
 
-- Keep the package initializer cheap. Import the required Replay module at the
-  call site.
-- Keep native database initialization in worker-side capture functions. Analysis,
-  storage and parent-side completion operate on recorded artifacts.
-- Tool adapters must import Replay hooks inside their call sites. A module-level
-  import of `chipcompiler.replay` from `chipcompiler.tools` creates a dependency
-  cycle. Shared path helpers live in `chipcompiler.utility.path`.
-- Shared geometry and checker snapshot helpers belong in `chipcompiler.tools`.
+- Replay implementations may import only other Replay implementations, domain
+  data and foundation modules. Use `data.artifacts` for report names, SPEF units
+  and read-only geometry and GDS metadata.
+- Tool adapters supply the database opener, metrics operations and verified SPEF
+  reader at execution time. Direct Python callers get the same defaults through
+  `compat.replay`. The public initializer binds those providers lazily.
+- Native capture is worker-only. Analysis, storage and parent completion consume
+  recorded artifacts. Keep capture settings in `settings.py` and shared binary
+  wire definitions in `binary/format.py`.
 - Keep subsystem tests in `test/replay/test_replay_<area>.py`. Adapter-specific
   tests belong with the tool, including the Yosys Replay Tcl tests.

@@ -22,7 +22,7 @@ from chipcompiler.data.workspace.tool_configs import override_paths
 from chipcompiler.utility import json_read, json_write
 
 if TYPE_CHECKING:
-    from chipcompiler.data.workspace import Workspace
+    from chipcompiler.data.workspace.models import Workspace
 
 _CONFIGS_DIR = Path(__file__).resolve().parents[2] / "tools" / "ecc" / "configs"
 _DEFAULT_IO_CELL_DEF_NAME = "io_cell_definition.json"

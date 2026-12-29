@@ -20,10 +20,10 @@ from collections.abc import Callable
 from copy import deepcopy
 from typing import Any
 
-from chipcompiler.data import ADVISORY_FLOW_STEPS, StateEnum, is_finished_step_state
 from chipcompiler.data.flow.document import FlowStepEntry
-from chipcompiler.data.flow.ledger import ledger_lock
+from chipcompiler.data.types import ADVISORY_FLOW_STEPS, StateEnum, is_finished_step_state
 from chipcompiler.engine.events import RunEventLog
+from chipcompiler.storage.ledger.writer import ledger_lock
 
 logger = logging.getLogger(__name__)
 
@@ -155,17 +155,20 @@ class ExecutionObserver:
 class _EngineeringCommitSink:
     fatal_observer = True
 
-    def __init__(self, workspace: Any):
+    def __init__(self, workspace: Any, *, max_parallel_steps: int | None = None):
         from chipcompiler.engine.snapshot.store import ensure_engineering_snapshot
 
         self.workspace = workspace
+        self._max_parallel_steps = max_parallel_steps
         self.snapshot = ensure_engineering_snapshot(workspace)
         self.events: RunEventLog | None = None
 
     def on_execution_started(self, intent: str, step_ids: tuple[str, ...]) -> None:
         run_id = getattr(self.workspace, "_ecc_run_id", None)
         if isinstance(run_id, str) and run_id:
-            self.events = RunEventLog(self.workspace, run_id)
+            self.events = RunEventLog(
+                self.workspace, run_id, max_parallel_steps=self._max_parallel_steps
+            )
         self._record("on_execution_started", intent, step_ids)
 
     def on_step_started(self, step: Any) -> None:
@@ -215,9 +218,11 @@ class _EngineeringCommitSink:
             raise RuntimeError("run cancelled at a step boundary")
 
 
-def event_sink_for_workspace(workspace: Any) -> _EngineeringCommitSink | None:
+def event_sink_for_workspace(
+    workspace: Any, *, max_parallel_steps: int | None = None
+) -> _EngineeringCommitSink | None:
     if getattr(workspace, "directory", None):
-        return _EngineeringCommitSink(workspace)
+        return _EngineeringCommitSink(workspace, max_parallel_steps=max_parallel_steps)
     return None
 
 

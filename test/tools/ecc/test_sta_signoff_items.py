@@ -123,32 +123,32 @@ def test_derived_sta_workspace_reads_the_rcx_outputs_it_inherited(tmp_path):
     assert AnalysisData.PARASITICS not in missing_design_data(request, step, declared_spef=None)
 
 
-def _signoff_workspace(tmp_path, pdk_version, signoff=None):
+def _signoff_workspace(tmp_path, signoff=None):
     config_path = tmp_path / "config" / "sta_ecc.json"
     config_path.parent.mkdir()
-    config = sta_config(pdk_version)
+    config = sta_config()
     if signoff is not None:
         config["signoff"] = [signoff]
     config_path.write_text(json.dumps(config), encoding="utf-8")
     return Workspace(
         directory=tmp_path,
         design=OriginDesign(name="gcd", top_module="gcd"),
-        pdk=PDK(name="ics55", version=pdk_version, spef=tmp_path / "design.spef"),
+        pdk=PDK(name="ics55", version="v2", spef=tmp_path / "design.spef"),
     )
 
 
 def test_default_sta_signoff_items_follow_pdk_order_and_temperature(tmp_path, ics55_signoff):
-    pdk_version, expected = ics55_signoff
-    workspace = _signoff_workspace(tmp_path, pdk_version)
+    workspace = _signoff_workspace(tmp_path)
 
     step = sta_step_with_request(tmp_path, {})
     items = ecc_runner.collect_sta_signoff_items(workspace, step)
 
-    assert [(item["corner"], item["temperature"], item["rcx_corner"]) for item in items] == expected
+    assert [
+        (item["corner"], item["temperature"], item["rcx_corner"]) for item in items
+    ] == ics55_signoff
 
 
-@pytest.mark.parametrize("pdk_version", ["v1", "v2"])
-def test_sta_signoff_override_replaces_pdk_defaults(tmp_path, pdk_version):
+def test_sta_signoff_override_replaces_pdk_defaults(tmp_path):
     signoff = {
         "MAX": ["Cworst", "RCworst"],
         "WCL": ["Cworst", "RCworst"],
@@ -156,7 +156,7 @@ def test_sta_signoff_override_replaces_pdk_defaults(tmp_path, pdk_version):
         "MIN": ["Cworst", "RCworst", "Cbest", "RCbest"],
         "ML": ["Cbest", "RCbest"],
     }
-    workspace = _signoff_workspace(tmp_path, pdk_version, signoff)
+    workspace = _signoff_workspace(tmp_path, signoff)
 
     step = sta_step_with_request(tmp_path, {})
     items = ecc_runner.collect_sta_signoff_items(workspace, step)
@@ -217,3 +217,16 @@ def test_sta_uses_macro_library_for_the_same_rc_corner(tmp_path):
             "spef_file": str(tmp_path / "rcx_ecc/output/top_RCworst_m40C.spef"),
         },
     ]
+
+
+def test_sta_names_missing_selected_sta_package(tmp_path):
+    config = sta_config(signoff=[{"WCL": ["Cworst"]}])
+    group = next(group for group in config["liberty"] if group["corner"] == "WCL")
+    group["path"] = [str(tmp_path / path.lstrip("/")) for path in group["path"]]
+    config_path = tmp_path / "config" / "sta_ecc.json"
+    config_path.parent.mkdir()
+    config_path.write_text(json.dumps(config))
+    workspace = Workspace(directory=tmp_path, pdk=PDK(spef=tmp_path / "design.spef"))
+    step = sta_step_with_request(tmp_path, {})
+    with pytest.raises(ValueError, match="ics55-9t-nldm-sta.*ecosup pdk add standard"):
+        ecc_runner.collect_sta_signoff_items(workspace, step)

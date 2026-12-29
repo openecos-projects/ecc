@@ -14,7 +14,7 @@ from typing import Any
 from chipcompiler.data.config_params.common import ParamSchema
 from chipcompiler.data.parameter_schema import list_schemas, lookup_schema
 from chipcompiler.data.step_parameters import is_step_scoped, step_key
-from chipcompiler.data.workspace import step_config_keys
+from chipcompiler.data.tool.config_reads import step_config_keys
 from chipcompiler.data.workspace.config_overrides import config_path_for_key
 from chipcompiler.data.workspace.parameters import (
     PARAM_SOURCES_KEY,
@@ -153,3 +153,14 @@ def write_step_parameter_evidence(workspace: Any, step: Any, directory: Path) ->
     except Exception as exc:
         logger.warning("step parameter evidence not written for %s: %s", step.name, exc)
         return False
+
+
+def changed_parameters(step_directory: str | Path) -> list[dict[str, Any]]:
+    """The parameters that fed the step from a project, workspace or run setting."""
+    payload = json_read(Path(step_directory) / EVIDENCE_FILE)
+    parameters = payload.get("parameters")
+    return [
+        parameter
+        for parameter in (parameters if isinstance(parameters, list) else [])
+        if isinstance(parameter, dict) and parameter.get("source") != "default"
+    ]

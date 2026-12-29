@@ -491,9 +491,8 @@ class TestRunPreflight:
         assert "sizer" not in seen["tools"]
 
     def test_workspace_run_preflights_selected_steps(
-        self, tmp_path, monkeypatch, create_cli_project, minimal_ics55_pdk_factory
+        self, tmp_path, monkeypatch, create_cli_project, create_flow_json, minimal_ics55_pdk_factory
     ):
-        import json
         from types import SimpleNamespace
 
         from chipcompiler.data.workspace.layout import OutputPaths, StepInput
@@ -521,7 +520,7 @@ class TestRunPreflight:
             [{"name": "placement", "tool": "ecc", "state": "Unstart"}]
         )
         monkeypatch.setattr(
-            "chipcompiler.data.load_workspace",
+            "chipcompiler.storage.workspace.load_workspace",
             lambda _path: SimpleNamespace(
                 name="workspace", pdk=pdk, flow=SimpleNamespace(data=flow_data)
             ),
@@ -568,7 +567,7 @@ class TestRunPreflight:
             lambda flow, **kwargs: StepRunResult(ok=True, executed=("placement",)),
         )
         monkeypatch.setattr(
-            "chipcompiler.data.create_workspace",
+            "chipcompiler.storage.workspace.create_workspace",
             lambda **_kwargs: pytest.fail("workspace mode must not create a workspace"),
         )
 
@@ -577,7 +576,7 @@ class TestRunPreflight:
         (workspace / "home").mkdir(parents=True)
         (workspace / "config").mkdir(parents=True)
         (workspace / "config" / "db_ecc.json").write_text("{}")
-        (workspace / "home" / "flow.json").write_text(json.dumps(flow_data))
+        create_flow_json(workspace, steps=[])
         rc = cli_main.run(["run", "--project", project_dir, "--workspace", "ws", "--resume"])
 
         assert rc == 0

@@ -1,6 +1,8 @@
 """Publish the optional final layout view independently of Harden deliverables."""
 
-from chipcompiler.data import EccStep, Workspace
+from chipcompiler.data.flow.controls import skip_display_plots_requested
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.tools.ecc.geometry_dedup import deduplicate_step_geometry
 from chipcompiler.tools.ecc.module import ECCToolsModule
 
@@ -19,7 +21,8 @@ def save_harden_layout(workspace: Workspace, step: EccStep, ecc_module: ECCTools
         if step.output.image is not None:
             step.output.image.unlink(missing_ok=True)
         saved = ecc_module.geometry_snapshot_save(
-            output_dir=step.output.geometry, thumbnail_path=step.output.image
+            output_dir=step.output.geometry,
+            thumbnail_path=None if skip_display_plots_requested(workspace) else step.output.image,
         )
         if not saved or not manifest.is_file():
             raise RuntimeError("geometry snapshot was not published")

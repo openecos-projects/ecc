@@ -2,7 +2,9 @@
 
 from pathlib import Path
 
-from chipcompiler.data import EccStep, SkippableStepEnum, Workspace
+from chipcompiler.data.types import SkippableStepEnum
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.tools.klayout_tool.gds_labels import (
     chip_finish_origin_shift,
     stamp_def_port_labels_on_gds,

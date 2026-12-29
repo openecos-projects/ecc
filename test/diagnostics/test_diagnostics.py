@@ -35,9 +35,9 @@ def test_structured_origin_overrides_log_and_telemetry(tmp_path):
     data = json.loads(json.dumps(origin.to_dict()))
     assert StructuredStepError.from_dict(data) == origin
     assert diagnostic_fingerprint(data) == diagnostic_fingerprint(dict(reversed(data.items())))
-    message = "worker exited with code -9."
+    message = "worker reported failure."
     failure = step_failure(
-        FailureKind.TOOL_CRASH,
+        FailureKind.TOOL_ERROR,
         message,
         log_file=log,
         workspace_dir=tmp_path,
@@ -61,7 +61,39 @@ def test_structured_origin_overrides_log_and_telemetry(tmp_path):
 @pytest.mark.parametrize(
     ("facts", "code", "confidence"),
     [
-        ({"oom_kill_delta": 2}, "resource.oom_killed", "confirmed"),
+        (
+            {"oom_kill_delta": 2, "resource_domain_exclusive": True, "evidence_complete": True},
+            "resource.oom_killed",
+            "confirmed",
+        ),
+        (
+            {"oom_kill_delta": 1, "victim_identity_verified": True, "evidence_complete": True},
+            "resource.oom_killed",
+            "confirmed",
+        ),
+        # Missing evidence_complete must NOT be treated as complete (P1-12)!
+        (
+            {"oom_kill_delta": 1, "resource_domain_exclusive": True},
+            "step.killed",
+            "unknown",
+        ),
+        # Shared cgroup (resource_domain_exclusive=False, victim unverified) must NOT false-confirm
+        # OOM!
+        (
+            {
+                "oom_kill_delta": 1,
+                "process_tree_isolated": True,
+                "resource_domain_exclusive": False,
+                "victim_identity_verified": False,
+            },
+            "step.killed",
+            "unknown",
+        ),
+        (
+            {"oom_kill_delta": 1, "resource_domain_exclusive": True, "evidence_complete": False},
+            "step.killed",
+            "unknown",
+        ),
         ({"peak_rss_mb": 9000, "mem_available_mb_at_exit": 400}, "step.killed", "likely"),
         ({"peak_rss_mb": 512, "mem_available_mb_at_exit": 250}, "step.killed", "likely"),
         ({"peak_rss_mb": 50, "mem_available_mb_at_exit": 200}, "step.killed", "unknown"),
@@ -73,18 +105,17 @@ def test_sigkill_diagnosis(tmp_path, facts, code, confidence):
     assert classify_kill_oom(facts) == (code, confidence, facts)
     log = tmp_path / "step.log"
     log.write_text("design.v:1: ERROR: bad port\n")
+    obs = {**facts, "raw_returncode": -9}
     failure = step_failure(
         FailureKind.TOOL_CRASH,
         "worker exited with code -9.",
         log_file=log,
         workspace_dir=tmp_path,
-        resource_observation=facts,
+        resource_observation=obs,
     )
-    assert (failure.get("code"), failure.get("confidence"), failure.get("facts", {})) == (
-        code,
-        confidence,
-        facts,
-    )
+    assert (failure.get("code"), failure.get("confidence")) == (code, confidence)
+    for k, v in facts.items():
+        assert failure.get("facts", {}).get(k) == v
     assert [action["id"] for action in failure.get("actions", [])] == [
         "reduce_parallelism",
         "resume",
@@ -149,9 +180,9 @@ def test_explicit_terminal_memory_error_precedes_kill_telemetry(tmp_path):
         resource_observation={"oom_kill_delta": 1},
     )
     assert (failure.get("code"), failure.get("confidence"), failure.get("facts")) == (
-        "resource.out_of_memory",
-        "confirmed",
-        {"memory_error": "MemoryError"},
+        "tool.unclassified_failure",
+        "likely",
+        {"memory_error": "MemoryError", "allocation_failure": True},
     )
 
 
