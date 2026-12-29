@@ -404,7 +404,7 @@ SCHEMAS = (
         description=(
             "Power-source export mode for power.ploc: mesh exports top-stripe mesh intersections "
             "(core-only blocks), io_pads exports designated external IO pad landings from "
-            "io_cell_definition.json, and external skips native power.ploc generation."
+            "the active IO cell definition, and external skips native power.ploc generation."
         ),
         choices=("mesh", "io_pads", "external"),
     ),
