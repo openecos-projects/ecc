@@ -3,42 +3,26 @@
 from typing import Any
 
 from chipcompiler.data.step_parameters import is_step_scoped
-from chipcompiler.data.tool.config_reads import step_config_reads
 from chipcompiler.params import list_schemas
 
 from .workspace.lifecycle import WorkspaceLifecycleError
 
 
-def _step_reads_schema(step_name: str, tool: str | None, schema: Any) -> bool:
-    if is_step_scoped(schema) or not schema.config_targets:
-        return False
-    reads = step_config_reads(step_name, tool)
-    return any(
-        read.overlaps(target.config_key, target.json_path)
-        for read in reads
-        for target in schema.config_targets
-    )
-
-
 def step_catalog(workspace: Any, step_id: str):
     """``(step, schemas)``: the parameters the per-step view of *step_id* lists."""
     identity = str(step_id)
-    records = [step for step in workspace.flow.steps() if step.get("name")]
-    steps = [str(step["name"]) for step in records]
-    match = next(
-        (step for step in records if str(step["name"]) == identity),
+    steps = [str(step.get("name", "")) for step in workspace.flow.steps() if step.get("name")]
+    step = next(
+        (candidate for candidate in steps if str(candidate) == identity),
         None,
     )
-    if match is None:
+    if step is None:
         raise WorkspaceLifecycleError("unknown_flow_step", f"Flow Step not found: {step_id}")
-    step = str(match["name"])
-    tool = match.get("tool")
     first = str(steps[0])
     schemas = tuple(
         schema
         for schema in list_schemas()
-        if schema.pdk_target is None
-        and (schema.listed_at(identity, first) or _step_reads_schema(step, tool, schema))
+        if schema.pdk_target is None and schema.listed_at(identity, first)
     )
     return step, schemas
 
