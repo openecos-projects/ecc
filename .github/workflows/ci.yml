@@ -158,8 +158,8 @@ jobs:
         uses: actions/checkout@v7
         with:
           submodules: recursive
-          # Include full git history on the guard shard for the architecture size baseline.
-          fetch-depth: ${{ matrix.shard == 'integration' && 0 || 1 }}
+          # Include full git history for the architecture size baseline check.
+          fetch-depth: 0
 
       - name: Setup Python dependencies
         uses: ./.github/actions/setup-python-deps
