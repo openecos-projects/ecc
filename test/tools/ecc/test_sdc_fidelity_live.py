@@ -62,8 +62,7 @@ def _ecc_py():
     ]
     assert not missing, (
         f"ecc_py is missing {missing}; Job A needs an ecc-tools source build carrying the "
-        f"SDC fidelity exports (see ecc-tools PR 'SDC fidelity trace, model dump and evidence "
-        f"exports')"
+        f"SDC fidelity exports (openecos-projects/ecc-tools#484)"
     )
     return ecc_py
 
