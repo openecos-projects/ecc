@@ -510,9 +510,19 @@ All three ECC stages use `floorplan_ecc.json`. `pre_floorplan` marks the configu
 | `io_layer_list` | `["MET3","MET4"]` | Metal layers allowed for IO pins |
 | `io_cell.mode` | `auto` | `auto` lets iFP place the IO ring; `file` places every ring cell from `io_cell.file_path` |
 | `io_cell.file_path` | `""` | Required when `io_cell.mode=file`: the IO cell placement file (absolute path) |
-| `io_cell.definition_file_path` | `io_cell_definition.json` (ICS55 in `io_cell` mode) | JSON defining corner, signal, power and filler cells |
-| `io_cell.power.target_group_spacing` | 1000.0 | Target spacing between IO power groups in µm; must be positive |
+| `io_cell.definition` | `{}` (populated automatically for ICS55 in `io_cell` mode) | Inline IO ring definition (corner, power groups, ring cells, fillers, and bondpads) |
+| `io_cell.definition_file_path` | `""` | Optional external IO definition JSON (absolute path); overrides inline `io_cell.definition` when set |
+| `io_cell.power.target_group_spacing` | 1000.0 | Maximum physical spacing between IO power groups along each die edge in µm; must be positive |
+| `io_cell.power.max_signals_per_group` | 16 | Maximum signal IO cells per power group (SSO limit); `0` disables the count limit |
+| `io_cell.power.min_groups_per_side` | 1 | Minimum IO power groups placed on each die edge |
+| `io_cell.power.groups_per_side` | `{}` | Optional explicit per-edge override (`{"all": N}` or `{"bottom"/"right"/"top"/"left": N}`) |
+| `io_cell.vss_filler.enable` | `false` | Replace wide IO filler spans with unbonded VSS ground IO cells (preserving standard fillers at forbidden adjacencies and remainders) |
+| `io_cell.vss_filler.master` | `""` | Ground IO cell master for `vss_filler`; empty automatically selects the core ground cell from the active IO definition |
+| `io_cell.vss_filler.connect_to_core` | `true` | Opportunistically connect in-projection VSS filler cells to the core `VSS` power ring or mesh |
 | `io_cell.auto_resize.enable` | `true` | Allow iFP to enlarge the die when the IO ring does not fit |
+| `io_cell.bond_pad.enable` | `false` | Place native wirebond pad overlays during `pre_floorplan` (automatically injects the PDK bondpad LEF and adapts unassigned margins) |
+| `io_cell.bond_pad.spread_for_single_row` | `false` | Insert fillers between bondable IO cells to fit single-row bondpads when true; default `false` keeps active IO cells abutted and uses staggered bondpads |
+| `io_cell.bond_pad.exclude_instances` | `[]` | IO cell instance names left unbonded when native bondpad placement is enabled |
 
 Configure a project's automatic IO-cell placement through the CLI:
 
@@ -525,9 +535,11 @@ ecc param apply --project "$PROJECT_DIR" \
 
 These parameters are shared by `pre_floorplan` and `post_floorplan`. For an
 existing workspace, add `--workspace <name>` and rerun from `pre_floorplan`.
-In `io_cell` mode, ECC copies the default ICS55 9T definition to
-`config/io_cell_definition.json` and reserves a 140 µm core margin on each
-side. To use a custom definition, set
+In `io_cell` mode, ECC embeds the default ICS55 9T IO and bondpad definition
+directly in `floorplan_ecc.json` under `io_placer.io_cell.definition` and
+reserves a 140 µm core margin on each side (150 µm when
+`io_cell.bond_pad.enable` is enabled, or 165 µm when paired with
+`pdn_generator.ring`). To use an external definition file instead, set
 `floorplan.io_placer.io_cell.definition_file_path` to its absolute path and
 check the power nets and pins in `floorplan.pdn_generator.global_connect`.
 Load the matching IO LEFs and Liberty files (§3) and include the signal pads
@@ -629,7 +641,8 @@ power mesh is changed, and native connectivity checks remain enabled.
 |---|---|---|
 | `global_connect` | VDD → VDD, VNW and VSS → VSS, VPW | Global connection declaration between power/ground nets and cell pins (`is_power` distinguishes power from ground) |
 | `rail` (MET1, 0.3 µm) | see defaults | Layer and width of the standard-cell row power rails |
-| `stripe` (MET4/MET5) | width 1.0, pitch 16.0, offset 0.5 | Power stripes: layer/width/pitch (spacing)/offset (µm) |
+| `ring` | `[]` | Core power-ring groups (`layers`, `core_offset_micron` or `pad_offset_micron`, optional `name` / `nets` / `extend_to_boundary`) |
+| `stripe` (MET4/MET5) | width 1.0, pitch 16.0, offset 0.5 | Power stripes: layer/width/pitch/offset (µm); supports `extend_to_ring` (`true` for a single ring, or ring name) when `ring` is configured |
 | `connect_layers` | MET1–MET4, MET4–MET5 | Adjacent-layer via connection pairs for power |
 
 ## 5. DreamPlace settings for placement, diff_sizing, legalization and optional macro placement

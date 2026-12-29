@@ -5,7 +5,7 @@ import json
 from collections.abc import Mapping
 from copy import deepcopy
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from chipcompiler.data.config_params.floorplan import (
     floorplan_mode_defaults,
@@ -18,23 +18,23 @@ from chipcompiler.data.workspace.config_manifest import (
     set_recorded_auto_bondpad_lef,
     unmodified_derived_configs,
 )
-from chipcompiler.data.workspace.tool_configs import override_paths
 from chipcompiler.utility import json_read, json_write
 
 if TYPE_CHECKING:
     from chipcompiler.data.workspace.models import Workspace
 
-_CONFIGS_DIR = Path(__file__).resolve().parents[2] / "tools" / "ecc" / "configs"
 _DEFAULT_IO_CELL_DEF_NAME = "io_cell_definition.json"
-# Pristine shipped ics55-v2 definitions from earlier revisions (prior to pad
-# "source" anchors / analog "pad_sources") so existing unmanaged workspaces
-# upgrade seamlessly while user edits stay intact.
+# Pristine shipped ics55-v2 definitions from earlier revisions so existing
+# unmanaged workspaces upgrade seamlessly while user edits stay intact.
 _LEGACY_SHIPPED_IO_CELL_DEF_DIGESTS: dict[str, frozenset[str]] = {
     "ics55-v2": frozenset(
         {
             "2f8398824c4ce8658c23879e928a01f394329c1556a0004e23d20142f67b6779",
             "aff06bd0c3f95590baba5fa85981fb3aa09010af3ce33993c3eecc40ab4c82d3",
             "e946860c6bb64c3e3564dde8d776b22f2527a47762136e39fb340e65f5de580a",
+            "6b986f280994c4bebe40e6c73ef75f90bb581a96c03e4925274b29babca1ca6c",
+            "c1d376b78f3259384d4fc288af4fb7eff9a7ca934e9118877cb397ea47a7c32b",
+            "a5ba2c65253e66f23d33fefccf16c7833d8675b734416e799df4dac4286a9a4f",
         }
     ),
 }
@@ -45,35 +45,51 @@ _PDN_MODE_KEYS = (
     "io_core_connect",
     "global_connect",
     "stripe",
+    "ring",
     "connect_layers",
 )
+_ICS55_V2_STAGGERED_BONDPAD_MARGIN = 150.0
+_ICS55_V2_STAGGERED_BONDPAD_RING_MARGIN = 165.0
 
 
-def _sync_io_cell_definition_file(
-    config_dir: Path | None, pdk: PDK, mode: object, definition_file_path: object
-) -> None:
+def _retire_legacy_io_cell_definition_file(config_dir: Path | None, pdk: PDK) -> bool:
+    """Remove pristine pre-inlining ``io_cell_definition.json`` files while keeping user edits.
+
+    Returns True when a user-modified ``io_cell_definition.json`` is present and must remain active.
+    """
     if config_dir is None or not config_dir.is_dir():
-        return
-    candidates = [
-        path
-        for path in override_paths(_CONFIGS_DIR, _DEFAULT_IO_CELL_DEF_NAME, pdk, mode="io_cell")
-        if path.is_file()
-    ]
-    if not candidates:
-        return
-    bundled = candidates[-1].read_bytes()
-    known_digests = {hashlib.sha256(path.read_bytes()).hexdigest() for path in candidates}
-    known_digests.update(_LEGACY_SHIPPED_IO_CELL_DEF_DIGESTS.get(pdk.config_variant, ()))
+        return False
     workspace_file = config_dir / _DEFAULT_IO_CELL_DEF_NAME
-    is_shipped = (
-        workspace_file.is_file()
-        and hashlib.sha256(workspace_file.read_bytes()).hexdigest() in known_digests
-    )
-    if mode == "io_cell" and definition_file_path == _DEFAULT_IO_CELL_DEF_NAME:
-        if not workspace_file.is_file() or is_shipped:
-            workspace_file.write_bytes(bundled)
-    elif mode != "io_cell" and is_shipped:
+    if not workspace_file.is_file():
+        return False
+    known_digests = _LEGACY_SHIPPED_IO_CELL_DEF_DIGESTS.get(pdk.config_variant, frozenset())
+    digest = hashlib.sha256(workspace_file.read_bytes()).hexdigest()
+    if digest in known_digests:
         workspace_file.unlink()
+        return False
+    return True
+
+
+def _ics55_v2_bondpad_margin(
+    io_cell: Mapping[str, Any],
+    explicit_io_cell: object,
+    pdn: Mapping[str, Any],
+    explicit_pdn: Mapping[str, Any],
+) -> float | None:
+    bp_patch = explicit_io_cell.get("bond_pad", {}) if isinstance(explicit_io_cell, Mapping) else {}
+    bp_cur = io_cell.get("bond_pad", {})
+    if isinstance(bp_patch, Mapping) and "enable" in bp_patch:
+        enabled = bool(bp_patch.get("enable"))
+    else:
+        enabled = bool(bp_cur.get("enable", False)) if isinstance(bp_cur, Mapping) else False
+    if not enabled:
+        return None
+    eff_ring = explicit_pdn.get("ring", pdn.get("ring", []))
+    return (
+        _ICS55_V2_STAGGERED_BONDPAD_RING_MARGIN
+        if isinstance(eff_ring, list) and len(eff_ring) > 0
+        else _ICS55_V2_STAGGERED_BONDPAD_MARGIN
+    )
 
 
 def _margin_pair(value: object) -> tuple[float, float]:
@@ -126,27 +142,61 @@ def refresh_pdn_defaults(
     io_cell = floorplan["io_placer"].setdefault("io_cell", {})
     explicit_io_cell = io_patch.get("io_cell", {}) if isinstance(io_patch, Mapping) else {}
     def_param = "floorplan.io_placer.io_cell.definition_file_path"
-    if "definition_file_path" not in explicit_io_cell and (
-        managed
-        or "definition_file_path" not in io_cell
-        or io_cell["definition_file_path"] in (core[def_param], chip[def_param])
-    ):
-        io_cell["definition_file_path"] = selected[def_param]
+    inline_def_param = "floorplan.io_placer.io_cell.definition"
+    keep_user_legacy_file = _retire_legacy_io_cell_definition_file(config_dir, pdk)
+
+    if "definition_file_path" not in explicit_io_cell:
+        cur_def_path = io_cell.get("definition_file_path")
+        if cur_def_path == _DEFAULT_IO_CELL_DEF_NAME and keep_user_legacy_file:
+            if mode != "io_cell":
+                io_cell["definition_file_path"] = selected[def_param]
+        elif (
+            managed
+            or "definition_file_path" not in io_cell
+            or cur_def_path in (core[def_param], chip[def_param], _DEFAULT_IO_CELL_DEF_NAME)
+        ):
+            io_cell["definition_file_path"] = selected[def_param]
+
     effective_def = explicit_io_cell.get(
-        "definition_file_path", io_cell.get("definition_file_path")
+        "definition_file_path", io_cell.get("definition_file_path", "")
     )
-    _sync_io_cell_definition_file(config_dir, pdk, mode, effective_def)
+
+    if "definition" in explicit_io_cell:
+        if isinstance(explicit_io_cell["definition"], dict):
+            io_cell["definition"] = deepcopy(explicit_io_cell["definition"])
+    elif (
+        managed
+        or "definition" not in io_cell
+        or io_cell["definition"] in (core[inline_def_param], chip[inline_def_param])
+    ):
+        io_cell["definition"] = (
+            {}
+            if isinstance(effective_def, str) and effective_def
+            else deepcopy(selected[inline_def_param])
+        )
 
     if not is_explicit_core_margin(parameters):
         core_pair = _margin_pair(core["floorplan.core_margin"])
         chip_pair = _margin_pair(chip["floorplan.core_margin"])
         selected_pair = chip_pair if mode == "io_cell" else core_pair
+        if mode == "io_cell" and pdk.config_variant == "ics55-v2":
+            min_bp_margin = _ics55_v2_bondpad_margin(io_cell, explicit_io_cell, pdn, explicit_pdn)
+            if min_bp_margin is not None:
+                selected_pair = (
+                    max(selected_pair[0], min_bp_margin),
+                    max(selected_pair[1], min_bp_margin),
+                )
         die_margin = floorplan.get("die_builder", {}).get("margin")
-        if managed or die_margin in (
+        system_margins = (
             _margin_dict((2.0, 2.0)),
             _margin_dict(core_pair),
             _margin_dict(chip_pair),
-        ):
+            _margin_dict((_ICS55_V2_STAGGERED_BONDPAD_MARGIN, _ICS55_V2_STAGGERED_BONDPAD_MARGIN)),
+            _margin_dict(
+                (_ICS55_V2_STAGGERED_BONDPAD_RING_MARGIN, _ICS55_V2_STAGGERED_BONDPAD_RING_MARGIN)
+            ),
+        )
+        if managed or die_margin in system_margins:
             floorplan.setdefault("die_builder", {})["margin"] = _margin_dict(selected_pair)
 
 
@@ -238,6 +288,42 @@ def workspace_floorplan_config_path(workspace: "Workspace") -> Path | None:
         candidate = Path(workspace.directory) / "config" / "floorplan_ecc.json"
         if candidate.is_file():
             return candidate
+    return None
+
+
+def resolve_io_cell_definition(
+    workspace: "Workspace",
+    floorplan_path: Path | None = None,
+) -> dict[str, Any] | None:
+    """Resolve the effective IO cell definition (external file overrides inline ``definition``)."""
+    fp_path = floorplan_path or workspace_floorplan_config_path(workspace)
+    if fp_path is None or not fp_path.is_file():
+        return None
+    try:
+        payload = json.loads(fp_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    io_cell = (payload.get("io_placer") or {}).get("io_cell") if isinstance(payload, dict) else None
+    if not isinstance(io_cell, dict):
+        return None
+
+    def_path = resolve_io_cell_definition_path(workspace, fp_path)
+    if def_path is not None and def_path.is_file():
+        try:
+            file_payload = json.loads(def_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"unreadable IO cell definition {def_path}: {exc}") from exc
+        if not isinstance(file_payload, dict):
+            raise ValueError(f"IO cell definition must be a JSON object: {def_path}")
+        return file_payload or None
+
+    raw_def_path = io_cell.get("definition_file_path")
+    if isinstance(raw_def_path, str) and raw_def_path:
+        return None
+
+    inline_def = io_cell.get("definition")
+    if isinstance(inline_def, Mapping) and inline_def:
+        return deepcopy(dict(inline_def))
     return None
 
 

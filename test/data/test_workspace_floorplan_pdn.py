@@ -112,9 +112,13 @@ def test_mode_switch_restores_core_defaults_and_stages_definition(tmp_path, floo
         "T4M2",
         "RDL",
     ]
-    staged_def = tmp_path / "io_cell_definition.json"
-    shipped_def = _CONFIGS_DIR / "pdk" / "ics55-v2" / "io_cell" / "io_cell_definition.json"
-    assert staged_def.read_bytes() == shipped_def.read_bytes()
+    shipped_io = json_read(_CONFIGS_DIR / "pdk" / "ics55-v2" / "io_cell" / "floorplan_ecc.json")
+    assert floorplan["io_placer"]["io_cell"]["definition_file_path"] == ""
+    assert (
+        floorplan["io_placer"]["io_cell"]["definition"]
+        == shipped_io["io_placer"]["io_cell"]["definition"]
+    )
+    assert not (tmp_path / "io_cell_definition.json").exists()
 
     refresh_pdn_defaults(floorplan, parameters, pdk, config_dir=tmp_path)
     assert floorplan == chip
@@ -122,7 +126,7 @@ def test_mode_switch_restores_core_defaults_and_stages_definition(tmp_path, floo
     parameters["config_overrides"]["floorplan"]["io_placer"]["mode"] = mode
     refresh_pdn_defaults(floorplan, parameters, pdk, config_dir=tmp_path)
     assert floorplan == baseline
-    assert not staged_def.exists()
+    assert floorplan["io_placer"]["io_cell"]["definition"] == {}
     refresh_pdn_defaults(floorplan, parameters, pdk, config_dir=tmp_path)
     assert floorplan == baseline
 
@@ -165,6 +169,38 @@ def test_explicit_core_margin_is_preserved_in_io_cell_mode(floorplan, pdk):
     assert floorplan == expected
 
 
+def test_ics55_v2_adaptive_bondpad_and_ring_margin_while_reversible(floorplan, pdk):
+    assert floorplan["io_placer"]["io_cell"]["bond_pad"]["spread_for_single_row"] is False
+    params: dict = {
+        "pdk": "ics55",
+        "config_overrides": {
+            "floorplan": {
+                "io_placer": {"mode": "io_cell", "io_cell": {"bond_pad": {"enable": True}}}
+            }
+        },
+    }
+    refresh_pdn_defaults(floorplan, params, pdk)
+    assert floorplan["die_builder"]["margin"] == _margin_dict([150, 150])
+
+    ring_spec = [
+        {
+            "layers": [
+                {"routing_layer_name": "MET4", "width_micron": 4.0, "spacing_micron": 2.0},
+                {"routing_layer_name": "MET5", "width_micron": 4.0, "spacing_micron": 2.0},
+            ],
+            "core_offset_micron": 3.0,
+        }
+    ]
+    params["config_overrides"]["floorplan"]["pdn_generator"] = {"ring": ring_spec}
+    refresh_pdn_defaults(floorplan, params, pdk)
+    assert floorplan["die_builder"]["margin"] == _margin_dict([165, 165])
+
+    # Turning bond_pad back off restores the base 140 um chip margin when core_margin is unset.
+    params["config_overrides"]["floorplan"]["io_placer"]["io_cell"]["bond_pad"]["enable"] = False
+    refresh_pdn_defaults(floorplan, params, pdk)
+    assert floorplan["die_builder"]["margin"] == _margin_dict([140, 140])
+
+
 def test_workspace_unset_mode_params_restores_active_mode_defaults(
     tmp_path, minimal_ics55_pdk_factory
 ):
@@ -190,7 +226,13 @@ def test_workspace_unset_mode_params_restores_active_mode_defaults(
     refresh_workspace_config(workspace)
     assert workspace_param_value(workspace, margin_schema) == [140, 140]
     assert workspace.parameters.data["core"]["margin"] == [2, 2]
-    assert (workspace.config["dir"] / "io_cell_definition.json").is_file()
+    assert (
+        json_read(workspace.config[StepEnum.FLOORPLAN.value])["io_placer"]["io_cell"]["definition"][
+            "corner"
+        ]["master"]
+        == "PCORNER"
+    )
+    assert not (workspace.config["dir"] / "io_cell_definition.json").exists()
 
     custom_connect = {"enable": True, "min_contacts_per_port": 3}
     update_workspace_param_value(workspace, connect_schema, custom_connect)
@@ -211,8 +253,8 @@ def test_workspace_unset_mode_params_restores_active_mode_defaults(
     refreshed = json_read(workspace.config[StepEnum.FLOORPLAN.value])
     assert refreshed["pdn_generator"]["io_core_connect"] == {"enable": False}
     assert refreshed["die_builder"]["margin"] == _margin_dict([2, 2])
+    assert refreshed["io_placer"]["io_cell"]["definition"] == {}
     assert workspace_param_value(workspace, margin_schema) == [2, 2]
-    assert not (workspace.config["dir"] / "io_cell_definition.json").exists()
 
 
 def test_pdk_carried_margin_override_wins_for_sg13g2(tmp_path):
@@ -286,22 +328,24 @@ def test_pdk_carried_io_cell_mesh_overrides_both_common_and_shipped_defaults(tmp
     assert pdn_defaults(pdk, "auto") == {"stripe": [], "connect_layers": []}
 
 
-def test_pdk_carried_io_cell_definition_wins_over_shipped_file(tmp_path, floorplan, pdk):
+def test_pdk_carried_io_cell_definition_wins_over_shipped_defaults(tmp_path, floorplan, pdk):
     pdk.root = tmp_path / "pdk"
-    custom_def = pdk.root / "ecc-configs" / "ecc" / "io_cell" / "io_cell_definition.json"
-    custom_def.parent.mkdir(parents=True)
-    custom_def.write_text('{"corner": {"master": "CUSTOM_CORNER"}}\n')
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
+    custom_fp = pdk.root / "ecc-configs" / "ecc" / "io_cell" / "floorplan_ecc.json"
+    custom_fp.parent.mkdir(parents=True)
+    custom_fp.write_text(
+        json.dumps(
+            {"io_placer": {"io_cell": {"definition": {"corner": {"master": "CUSTOM_CORNER"}}}}}
+        )
+        + "\n"
+    )
 
     refresh_pdn_defaults(
         floorplan,
         {"config_overrides": {"floorplan": {"io_placer": {"mode": "io_cell"}}}},
         pdk,
-        config_dir=config_dir,
     )
 
-    assert (config_dir / "io_cell_definition.json").read_bytes() == custom_def.read_bytes()
+    assert floorplan["io_placer"]["io_cell"]["definition"]["corner"] == {"master": "CUSTOM_CORNER"}
 
 
 def test_ics55_v2_io_cell_enables_io_pads_source_mode_and_pad_anchors():
@@ -311,58 +355,45 @@ def test_ics55_v2_io_cell_enables_io_pads_source_mode_and_pad_anchors():
         floorplan_mode_defaults(pdk_v2, "io_cell")["floorplan.pdn_generator.source_mode"]
         == "io_pads"
     )
-    shipped_def = json_read(
-        _CONFIGS_DIR / "pdk" / "ics55-v2" / "io_cell" / "io_cell_definition.json"
-    )
+    shipped_def = floorplan_mode_defaults(pdk_v2, "io_cell")[
+        "floorplan.io_placer.io_cell.definition"
+    ]
+    assert isinstance(shipped_def, dict)
     members = {m["master"]: m for m in shipped_def["power_groups"][0]["members"]}
     for master in ("PVDD1", "PVSS1", "PVSS2", "PVDD2"):
         assert members[master]["source"] == {"layer": "MET4", "anchor_um": [15.0, 70.508]}
-    assert shipped_def["pad_sources"] == [
-        {
-            "master": "PVDDANA1I",
-            "pin": "AVDDI",
-            "source": {"layer": "MET4", "anchor_um": [15.0, 70.508]},
-        },
-        {
-            "master": "PVSSANA1I",
-            "pin": "AVSSI",
-            "source": {"layer": "MET4", "anchor_um": [15.0, 70.508]},
-        },
-    ]
+    pad_sources = {(s["master"], s["pin"]): s["source"] for s in shipped_def["pad_sources"]}
+    assert pad_sources[("PVDDANA1I", "AVDDI")] == {"layer": "MET4", "anchor_um": [15.0, 70.508]}
+    assert pad_sources[("PVSSANA1I", "AVSSI")] == {"layer": "MET4", "anchor_um": [15.0, 70.508]}
+    assert {f["master"] for f in shipped_def["filler_masters"]} >= {
+        "PFILL10",
+        "PFILL5",
+        "PFILL2",
+        "PFILL1",
+    }
     assert all("source" not in rc for rc in shipped_def["ring_cells"])
+    assert shipped_def["forbidden_adjacencies"] == [
+        {"left": "PVSS1", "right": "PVDD2"},
+        {"left": "PVDD2", "right": "PVSS1"},
+        {"left": "PVSS1", "right": "PVDDANA1I"},
+        {"left": "PVDDANA1I", "right": "PVSS1"},
+    ]
 
 
-@pytest.mark.parametrize(
-    "legacy_stage",
-    ["pre-source", "pre-pad-sources", "pre-bond-pads"],
-)
-def test_pristine_legacy_ics55_v2_io_cell_definition_upgrades_while_user_edits_survive(
-    tmp_path, floorplan, pdk, legacy_stage
+def test_legacy_workspace_io_cell_definition_retires_pristine_file_and_keeps_user_edits(
+    tmp_path, floorplan, pdk
 ):
-    shipped_path = _CONFIGS_DIR / "pdk" / "ics55-v2" / "io_cell" / "io_cell_definition.json"
-    legacy_data = deepcopy(json_read(shipped_path))
-    legacy_data.pop("bond_pads", None)
-    if legacy_stage in ("pre-source", "pre-pad-sources"):
-        legacy_data.pop("pad_sources", None)
-    if legacy_stage == "pre-source":
-        for member in legacy_data["power_groups"][0]["members"]:
-            member.pop("source", None)
+    shipped_io = json_read(_CONFIGS_DIR / "pdk" / "ics55-v2" / "io_cell" / "floorplan_ecc.json")
+    shipped_def = shipped_io["io_placer"]["io_cell"]["definition"]
 
     config_dir = tmp_path / "config"
     config_dir.mkdir()
     staged = config_dir / "io_cell_definition.json"
-    staged.write_text(json.dumps(legacy_data, indent=2) + "\n", encoding="utf-8")
 
-    refresh_pdn_defaults(
-        floorplan,
-        {"config_overrides": {"floorplan": {"io_placer": {"mode": "io_cell"}}}},
-        pdk,
-        config_dir=config_dir,
-    )
-    assert staged.read_bytes() == shipped_path.read_bytes()
-
+    # Custom user-edited legacy file survives untouched with empty inline definition.
     custom = b'{"corner": {"master": "USER_CORNER"}}\n'
     staged.write_bytes(custom)
+    floorplan["io_placer"]["io_cell"]["definition_file_path"] = "io_cell_definition.json"
     refresh_pdn_defaults(
         floorplan,
         {"config_overrides": {"floorplan": {"io_placer": {"mode": "io_cell"}}}},
@@ -370,6 +401,19 @@ def test_pristine_legacy_ics55_v2_io_cell_definition_upgrades_while_user_edits_s
         config_dir=config_dir,
     )
     assert staged.read_bytes() == custom
+    assert floorplan["io_placer"]["io_cell"]["definition_file_path"] == "io_cell_definition.json"
+    assert floorplan["io_placer"]["io_cell"]["definition"] == {}
+
+    # Absent legacy file upgrades seamlessly to inline definition.
+    staged.unlink()
+    refresh_pdn_defaults(
+        floorplan,
+        {"config_overrides": {"floorplan": {"io_placer": {"mode": "io_cell"}}}},
+        pdk,
+        config_dir=config_dir,
+    )
+    assert floorplan["io_placer"]["io_cell"]["definition_file_path"] == ""
+    assert floorplan["io_placer"]["io_cell"]["definition"] == shipped_def
 
 
 @pytest.mark.parametrize(
@@ -507,9 +551,9 @@ def test_bondpad_lef_and_gds_sync_is_reversible_and_preserves_explicit_overrides
     assert json_read(reloaded.config["db"])["INPUT"]["lef_paths"] == [user_db_lef, str(pad_lef)]
     assert json_read(reloaded.config["dreamplace"])["lef_input"] == [user_dp_lef, str(pad_lef)]
 
-    # 4. Shipped ics55-v2 definition includes PVDDANA1 and PVSS3 in bond_pads.hosts.
-    shipped_def = json_read(
-        _CONFIGS_DIR / "pdk" / "ics55-v2" / "io_cell" / "io_cell_definition.json"
-    )
+    # 4. Shipped ics55-v2 inline definition includes PVDDANA1 and PVSS3 in bond_pads.hosts.
+    shipped_def = json_read(_CONFIGS_DIR / "pdk" / "ics55-v2" / "io_cell" / "floorplan_ecc.json")[
+        "io_placer"
+    ]["io_cell"]["definition"]
     assert shipped_def["bond_pads"]["hosts"]["PVDDANA1"] == "standard"
     assert shipped_def["bond_pads"]["hosts"]["PVSS3"] == "standard"
