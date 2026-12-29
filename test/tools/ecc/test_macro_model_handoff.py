@@ -7,6 +7,7 @@ from chipcompiler.tools.ecc.module import ECCToolsModule
 
 def test_model_pair_is_extracted_once_and_published_without_losing_hold(tmp_path):
     native = Mock()
+    native.init_sta.return_value = True
     module = ECCToolsModule.__new__(ECCToolsModule)
     module.ecc = native
     raw = tmp_path / "work/timing_characterizer"
@@ -46,6 +47,7 @@ def test_model_pair_is_extracted_once_and_published_without_losing_hold(tmp_path
 def test_missing_min_model_cannot_publish_a_successful_pair(tmp_path, content):
     module = ECCToolsModule.__new__(ECCToolsModule)
     module.ecc = Mock()
+    module.ecc.init_sta.return_value = True
     raw = tmp_path / "work/timing_characterizer"
     raw.mkdir(parents=True)
     (raw / "core_max.lib").write_text("setup model")
