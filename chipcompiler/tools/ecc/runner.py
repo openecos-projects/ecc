@@ -9,12 +9,14 @@ from chipcompiler.data.pdk.profiles import require_installed_liberty
 from chipcompiler.data.types import StateEnum, StepEnum
 from chipcompiler.data.workspace.layout import EccStep
 from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
-from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
 from chipcompiler.tools.ecc.checklist import EccChecklist
 from chipcompiler.tools.ecc.clock_tree import (
     capture_filler_clock_tree,
     clock_tree_stage_for_step,
 )
+from chipcompiler.tools.ecc.corner_runner import sta_output_sdf
+from chipcompiler.tools.ecc.design_input import EccDesignReadError as EccDesignReadError
+from chipcompiler.tools.ecc.design_input import load_design_into_module, resolve_design_input
 from chipcompiler.tools.ecc.drc_artifacts import save_drc_feature
 from chipcompiler.tools.ecc.execution.constraints import prepare_loaded_context, step_tcl_path
 from chipcompiler.tools.ecc.gds_merge import merge_pdk_cell_layouts
@@ -32,7 +34,6 @@ from chipcompiler.tools.ecc.metrics import (
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.power_multicorner import (
     run_multicorner_power_analysis,
-    run_power_corner_processes,
     run_synthesis_power,
 )
 from chipcompiler.tools.ecc.rcx_artifacts import (
@@ -45,7 +46,6 @@ from chipcompiler.tools.ecc.utility import is_eda_exist
 from chipcompiler.utility import json_read
 
 from .execution import database, extraction, floorplan, parallel, physical, timing
-from .execution.database import _existing_input_path
 from .execution.floorplan import (
     apply_macro_placer_runtime_fields as apply_macro_placer_runtime_fields,
 )
@@ -59,117 +59,28 @@ from .execution.scenarios import (
 from .execution.scenarios import has_parasitics as has_parasitics
 
 
-class EccDesignReadError(RuntimeError):
-    """Raised when ECC cannot construct a database from a design input."""
-
-
 def create_db_engine(workspace: Workspace, step: WorkspaceStep) -> ECCToolsModule | None:
-    """Load an ECC engine from the step input."""
-
-    def _close_engine(ecc_module: ECCToolsModule | None) -> None:
-        if ecc_module is None:
-            return
-        close = getattr(ecc_module, "close", None)
-        if callable(close):
-            close()
-
-    def load_data() -> ECCToolsModule | None:
-        ecc_module = ECCToolsModule()
-        keep = False
-        try:
-            ecc_module.init_config(
-                db_config=workspace.config.get("db") or "",
-                output_dir=step.data.dir or "",
-                feature_dir=step.feature.dir or "",
-            )
-
-            db_path = step.input.db or ""
-            if not ecc_module.is_db_data_exists(db_path):
-                return None
-            try:
-                loaded = ecc_module.load_data(path=db_path)
-            except Exception as e:
-                workspace.logger.warning(
-                    f"Failed to load ECC data from {db_path}; falling back to design input: {e}"
-                )
-                return None
-
-            if not loaded:
-                workspace.logger.warning(
-                    f"Failed to load ECC data from {db_path}; falling back to design input."
-                )
-                return None
-
-            workspace.logger.info(f"Successfully loaded data from {db_path}")
-            keep = True
-            return ecc_module
-        finally:
-            if not keep:
-                _close_engine(ecc_module)
-
-    def require_design_read(input_kind: str, input_path: str, reader) -> None:
-        try:
-            read_ok = reader()
-        except Exception as error:
-            raise EccDesignReadError(
-                f"ECC failed to read {input_kind} input: {input_path}"
-            ) from error
-        if not read_ok:
-            raise EccDesignReadError(f"ECC failed to read {input_kind} input: {input_path}")
-
-    def load_design() -> ECCToolsModule | None:
-        ecc_module = ECCToolsModule()
-        keep = False
-        try:
-            ecc_module.init_config(
-                db_config=workspace.config.get("db") or "",
-                output_dir=step.data.dir or "",
-                feature_dir=step.feature.dir or "",
-            )
-
-            ecc_module.init_techlef(workspace.pdk.tech or "")
-            ecc_module.init_lefs(workspace.pdk.lefs)
-
-            def_path = _existing_input_path(step.input.def_)
-            verilog_path = _existing_input_path(step.input.verilog)
-
-            if step.name == StepEnum.LVS.value:
-                if def_path is None:
-                    return None
-                require_design_read("DEF", def_path, lambda: ecc_module.read_def(def_path))
-            elif def_path is not None:
-                require_design_read("DEF", def_path, lambda: ecc_module.read_def(def_path))
-            elif verilog_path:
-                require_design_read(
-                    "Verilog",
-                    verilog_path,
-                    lambda: ecc_module.read_verilog(
-                        verilog=verilog_path, top_module=workspace.design.top_module
-                    ),
-                )
-            else:
-                return None
-
-            keep = True
-            return ecc_module
-        finally:
-            if not keep:
-                _close_engine(ecc_module)
-
-    def is_enable_setup() -> bool:
-        if step.name == StepEnum.SYNTHESIS.value:
-            return False
-
-        return (
-            _existing_input_path(step.input.def_) is not None
-            or _existing_input_path(step.input.verilog) is not None
-        )
-
-    if not is_eda_exist() or not is_enable_setup():
+    """Always rebuild the database from the current design inputs."""
+    if not is_eda_exist():
         return None
-    # Loading serialized ECC data is deliberately disabled. Always rebuild the
-    # database from the current design inputs.
-    return load_design()
+    spec = resolve_design_input(workspace, step)
+    if spec is None:
+        return None
+
+    module = ECCToolsModule()
+    loaded = False
+    try:
+        loaded = load_design_into_module(
+            module,
+            spec,
+            work_dir=step.data.dir or "",
+            feature_dir=step.feature.dir or "",
+            require_def=step.name == StepEnum.LVS.value,
+        )
+        return module if loaded else None
+    finally:
+        if not loaded:
+            module.close()
 
 
 def get_eda_instance(
@@ -208,7 +119,7 @@ def run_sta_without_spef(
     step: WorkspaceStep,
     ecc_module: ECCToolsModule | None = None,
     *,
-    output_sdf: bool = True,
+    output_sdf: bool | None = None,
     max_paths: int | None = None,
     estimate_power: bool = False,
 ) -> bool:
@@ -220,6 +131,8 @@ def run_sta_without_spef(
     discard_synthesis_sta_outputs(step)
 
     try:
+        if output_sdf is None:
+            output_sdf = sta_output_sdf(workspace)
         netlist_path = step.output.verilog or ""
         liberty_paths = workspace.pdk.libs
         sdc_path = workspace.pdk.sdc
@@ -350,7 +263,9 @@ def _operations() -> StepOperations:
     return StepOperations(EccSubFlow, get_eda_instance, save_data, run_analysis)
 
 
-def run_parallel_sta(workspace, step, ecc_module, workers):
+def run_parallel_sta(
+    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None, workers: int
+) -> bool:
     return parallel.run_parallel_sta(
         workspace,
         step,
@@ -398,9 +313,7 @@ def run_step(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
         case StepEnum.RCX.value:
             state = run_rcx(workspace=workspace, step=step, ecc_module=ecc_module)
         case StepEnum.STA.value:
-            from .execution.parallel import sta_workers
-
-            workers = sta_workers(workspace, step)
+            workers = parallel.sta_workers(workspace, step)
             if workers > 1:
                 state = run_parallel_sta(workspace, step, ecc_module, workers)
             else:
@@ -526,17 +439,22 @@ def run_rcx(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
     )
 
 
-def run_prepared_sta(workspace, step, ecc_module, execute_corner=None) -> bool:
+def run_prepared_sta(
+    workspace: Workspace,
+    step: EccStep,
+    ecc_module: ECCToolsModule,
+    signoff_items: list[dict] | None = None,
+    workers: int = 1,
+) -> bool:
     return timing.run_prepared_sta(
         workspace,
         step,
         ecc_module,
-        execute_corner,
+        signoff_items,
+        workers,
         ops=_operations(),
         collect_sta_signoff_items=collect_sta_signoff_items,
         _workspace_sta_config_path=_workspace_sta_config_path,
-        generate_timing_scripts=generate_timing_scripts,
-        step_tcl_path=step_tcl_path,
     )
 
 
@@ -561,7 +479,6 @@ def run_power_analysis(
         nominal_item=typical_signoff_item(signoff_items),
         save_data_fn=save_data,
         run_analysis_fn=run_analysis,
-        run_corners_fn=run_power_corner_processes,
     )
 
 
