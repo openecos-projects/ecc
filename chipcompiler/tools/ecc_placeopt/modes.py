@@ -58,6 +58,7 @@ class PlaceOptInvocationPlan:
     effective_params: dict[str, Any]
     use_native_ecc_router: bool = False
     progress_jsonl_path: Path | None = None
+    clock_tree_out_dir: Path | None = None
 
 
 def _scenario_args(inputs: ScenarioInputs) -> list[str]:
@@ -180,6 +181,12 @@ def build_invocation_plan(
     out_def, out_v = scratch / "out.def", scratch / "out.v"
     telemetry, ppa = scratch / "telemetry.json", scratch / "ppa.json"
     progress_jsonl = scratch / "progress.jsonl" if capabilities.supports_progress_jsonl else None
+    clock_tree_out_dir: Path | None = None
+    if name == StepEnum.CTS:
+        from chipcompiler.tools.ecc.clock_tree import clock_tree_stage_for_step
+
+        if clock_tree_stage_for_step(workspace, name) is not None:
+            clock_tree_out_dir = scratch / "clock_tree"
     threads = thread_budget(default=int(placement.get("num_threads", 8)))
     sta = native.get("sta_backend") or capabilities.sta_backends[0]
     args = [
@@ -215,6 +222,8 @@ def build_invocation_plan(
     ]
     if progress_jsonl is not None:
         args.extend(("--progress-jsonl", str(progress_jsonl)))
+    if clock_tree_out_dir is not None:
+        args.extend(("--clock-tree-out-dir", str(clock_tree_out_dir)))
     if scenarios.late_captbl or scenarios.early_captbl or scenarios.early_res_captbl:
         strict_captbl = "0" if scenarios.rc_provenance.get("allow_rc_fallback") else "1"
         args.extend(("--strict-captbl", strict_captbl))
@@ -241,6 +250,7 @@ def build_invocation_plan(
         telemetry_path=telemetry,
         ppa_path=ppa,
         progress_jsonl_path=progress_jsonl,
+        clock_tree_out_dir=clock_tree_out_dir,
         effective_params={
             **placement,
             "num_threads": threads,

@@ -17,6 +17,8 @@ from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.diagnostics.core.model import StepDiagnosticError, StructuredStepError
 from chipcompiler.params.evidence import EVIDENCE_FILE
 from chipcompiler.runtime.spi.tool import StepReport
+from chipcompiler.tools.geometry import read_manifest, validate_manifest
+from chipcompiler.utility.file import write_text_atomic
 from chipcompiler.utility.json import JsonReadError, json_read_strict, json_write
 from chipcompiler.utility.path import require_path
 
@@ -34,6 +36,15 @@ from .telemetry import PlaceOptTelemetry, parse_telemetry_file, validate_step_co
 
 if TYPE_CHECKING:
     from chipcompiler.tools.ecc.module import ECCToolsModule
+
+_CLOCK_TREE_FILES: tuple[tuple[str, str], ...] = (
+    ("clock_tree_meta", "geometry.clock_tree.meta.bin"),
+    ("clock_tree_nodes", "geometry.clock_tree.nodes.bin"),
+    ("clock_tree_edges", "geometry.clock_tree.edges.bin"),
+    ("clock_tree_timing", "geometry.clock_tree.timing.bin"),
+    ("clock_tree_strings", "geometry.clock_tree.strings.bin"),
+)
+_CLOCK_TREE_SCHEMA_VERSION = "1"
 
 
 def _regular(path: Path) -> int:
@@ -89,12 +100,60 @@ def reload_step_database(workspace: Workspace, step: EccStep) -> "ECCToolsModule
     return ecc_runner.create_db_engine(workspace, load_step)
 
 
+def _copy_isolated_file(src: Path, dst: Path) -> Path:
+    _regular(src)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with ExitStack() as cleanup:
+        with NamedTemporaryFile(dir=dst.parent, delete=False) as out, src.open("rb") as inp:
+            tmp = Path(out.name)
+            cleanup.callback(tmp.unlink, missing_ok=True)
+            shutil.copyfileobj(inp, out)
+        verify_unlinked_output_file(tmp)
+        tmp.replace(dst)
+    verify_unlinked_output_file(dst)
+    return dst
+
+
+def _has_native_clock_tree_files(clock_tree_dir: Path | None) -> bool:
+    if clock_tree_dir is None or not clock_tree_dir.is_dir():
+        return False
+    return all(
+        (clock_tree_dir / filename).is_file() and (clock_tree_dir / filename).stat().st_size > 0
+        for _, filename in _CLOCK_TREE_FILES
+    )
+
+
+def _publish_clock_tree_binary(step: EccStep, clock_tree_dir: Path) -> None:
+    geometry_dir = step.output.geometry
+    if geometry_dir is None:
+        return
+    manifest_path = step.output.geometry_manifest
+    if manifest_path is not None and manifest_path.is_file():
+        fields = read_manifest(manifest_path)
+        active_epoch = fields.get("active_epoch", "").strip()
+        epoch_dir = geometry_dir / "epochs" / active_epoch if active_epoch else None
+        if epoch_dir is None or not epoch_dir.is_dir():
+            raise ValueError(f"Geometry manifest has invalid active_epoch: {manifest_path}")
+        for key, filename in _CLOCK_TREE_FILES:
+            dst = epoch_dir / filename
+            _copy_isolated_file(clock_tree_dir / filename, dst)
+            fields[key] = dst.relative_to(geometry_dir).as_posix()
+        fields["clock_tree_schema_version"] = _CLOCK_TREE_SCHEMA_VERSION
+        write_text_atomic(manifest_path, "".join(f"{k}={v}\n" for k, v in fields.items()))
+        validate_manifest(manifest_path)
+        return
+    target_dir = geometry_dir / "clock_tree"
+    for _, filename in _CLOCK_TREE_FILES:
+        _copy_isolated_file(clock_tree_dir / filename, target_dir / filename)
+
+
 def reload_and_publish_step_artifacts(
     workspace: Workspace,
     step: EccStep,
     old_ecc_module: "ECCToolsModule | None",
     *,
     telemetry: PlaceOptTelemetry | None = None,
+    clock_tree_dir: Path | None = None,
 ) -> bool:
     from chipcompiler.tools.ecc import runner as ecc_runner
     from chipcompiler.tools.ecc.clock_tree import capture_cts_clock_tree
@@ -104,8 +163,13 @@ def reload_and_publish_step_artifacts(
     reloaded = reload_step_database(workspace, step)
     if reloaded is None:
         return False
+    has_native_ct = step.name == StepEnum.CTS and _has_native_clock_tree_files(clock_tree_dir)
     try:
-        graph = capture_cts_clock_tree(workspace, reloaded) if step.name == StepEnum.CTS else None
+        graph = (
+            capture_cts_clock_tree(workspace, reloaded)
+            if step.name == StepEnum.CTS and not has_native_ct
+            else None
+        )
         if not ecc_runner.save_data(
             workspace=workspace,
             step=step,
@@ -114,6 +178,8 @@ def reload_and_publish_step_artifacts(
             clock_tree_graph=graph,
         ):
             return False
+        if has_native_ct and clock_tree_dir is not None:
+            _publish_clock_tree_binary(step, clock_tree_dir)
         if step.name == StepEnum.PLACEMENT:
             # EarlyRouter may clear wires. Capture all final database artifacts first.
             reloaded.feature_placement_map(json_path=step.feature.map or "")
@@ -242,7 +308,17 @@ def publish_outputs(
             analysis_path(step, path.name), json_read_strict(path)
         ):
             raise OSError(f"Cannot publish {path.name}")
-    if not reload_and_publish_step_artifacts(workspace, step, ecc_module, telemetry=telemetry):
+    if plan.progress_jsonl_path is not None and plan.progress_jsonl_path.is_file():
+        _copy_isolated_file(
+            plan.progress_jsonl_path, analysis_path(step, plan.progress_jsonl_path.name)
+        )
+    if not reload_and_publish_step_artifacts(
+        workspace,
+        step,
+        ecc_module,
+        telemetry=telemetry,
+        clock_tree_dir=plan.clock_tree_out_dir,
+    ):
         return False
     for path in outputs:
         verify_unlinked_output_file(path)

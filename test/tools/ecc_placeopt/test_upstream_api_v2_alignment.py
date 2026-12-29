@@ -288,3 +288,156 @@ def test_live_staged_binary_unknown_flag_exits_2_with_tool_result_fd(
         and d.get("code") == "config.invalid_parameter"
         for d in report.diagnostics
     )
+
+
+def test_telemetry_parses_native_rc_provenance_strings_and_stage_stop(tmp_path: Path):
+    base = {
+        "design_name": "gcd",
+        "ok": True,
+        "completed": False,
+        "stopped_after": "legalize",
+        "terminal_stage": "legalize",
+        "executed_gp": True,
+        "invoked_icts": False,
+        "legal": True,
+        "legal_violations": 0,
+        "sta_backend": "ista_inc",
+        "rc_provenance": "captbl_3d+early_captbl_3d_early_res",
+        "stages": [],
+    }
+    p = tmp_path / "telemetry.json"
+    p.write_text(json.dumps(base), encoding="utf-8")
+    parsed = parse_telemetry_file(p)
+    assert parsed.rc_provenance == {
+        "raw": "captbl_3d+early_captbl_3d_early_res",
+        "late": {"mode": "captbl"},
+        "early": {"mode": "early_res_captbl"},
+    }
+    assert validate_step_completion_gate(StepEnum.PLACEMENT.value, parsed) == []
+
+    p.write_text(json.dumps(base | {"rc_provenance": "tech_lef_fallback"}), encoding="utf-8")
+    fallback = parse_telemetry_file(p)
+    assert validate_step_completion_gate(StepEnum.PLACEMENT.value, fallback) == [
+        "Unauthorized RC fallback"
+    ]
+
+    p.write_text(json.dumps(base | {"rc_provenance": "tech_lef_or_default"}), encoding="utf-8")
+    lef = parse_telemetry_file(p)
+    assert lef.rc_provenance["late"]["mode"] == "lef_rc"
+    assert lef.rc_provenance["early"]["mode"] == "lef_rc"
+
+
+def test_cts_plan_passes_clock_tree_out_dir_and_publishes_binary_files_and_progress(
+    workspace, make_step, db_engine, monkeypatch
+):
+    from chipcompiler.tools.ecc import runner as ecc_runner
+    from chipcompiler.tools.ecc_placeopt import artifacts
+    from chipcompiler.tools.geometry import (
+        CORE_FILES,
+        INSTANCING_COUNTS,
+        INSTANCING_FILES,
+        validate_manifest,
+    )
+
+    step = make_step(StepEnum.CTS.value)
+    cfg = write_step_config(workspace, step)
+    caps = PlaceOptCapabilities(
+        version="0.1.0",
+        supports_clock_policy=True,
+        supports_progress_jsonl=True,
+        ecc_tools_placeopt_api_version=2,
+    )
+    plan = build_invocation_plan(
+        workspace,
+        step,
+        binary="/usr/bin/ecc-placeopt",
+        placement_config=cfg,
+        optimization_config=cfg.with_name("optimization.json"),
+        scenarios=ScenarioInputs(),
+        capabilities=caps,
+    )
+    assert plan.clock_tree_out_dir is not None
+    assert "--clock-tree-out-dir" in plan.argv
+    assert str(plan.clock_tree_out_dir) in plan.argv
+
+    # Simulate native outputs + geometry manifest created by reload_and_publish_step_artifacts
+    plan.scratch_dir.mkdir(parents=True, exist_ok=True)
+    plan.raw_output_def.write_text("DESIGN core ;\nEND DESIGN\n", encoding="utf-8")
+    plan.raw_output_verilog.write_text("module core; endmodule\n", encoding="utf-8")
+    plan.telemetry_path.write_text(
+        json.dumps(
+            {
+                "ok": True,
+                "completed": False,
+                "stopped_after": "post_cts",
+                "terminal_stage": "post_cts",
+                "invoked_icts": True,
+                "legal": True,
+                "legal_violations": 0,
+                "rc_provenance": "tech_lef_or_default",
+                "clock_tree_exported": True,
+                "clock_tree_out_dir": str(plan.clock_tree_out_dir),
+                "stages": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert plan.progress_jsonl_path is not None
+    plan.progress_jsonl_path.write_text('{"seq":1,"stage":"cts","event_kind":"stage_start"}\n')
+    plan.clock_tree_out_dir.mkdir(parents=True, exist_ok=True)
+    for part in ("meta", "nodes", "edges", "timing", "strings"):
+        ct_file = plan.clock_tree_out_dir / f"geometry.clock_tree.{part}.bin"
+        ct_file.write_bytes(b"CT" + part.encode())
+
+    def fake_save_data(*, workspace, step, ecc_module, feature_step=False, clock_tree_graph=None):
+        assert clock_tree_graph is None
+        geom = step.output.geometry
+        epoch = geom / "epochs" / "1"
+        epoch.mkdir(parents=True, exist_ok=True)
+        lines = [
+            "schema_version=2",
+            "active_epoch=1",
+            "shape_count=0",
+            "owner_count=0",
+            "payload_size=0",
+            *(f"{count_key}=0" for count_key in INSTANCING_COUNTS),
+        ]
+        for key in (*CORE_FILES, *INSTANCING_FILES, "grids"):
+            f = epoch / f"geometry.{key}.bin"
+            f.write_bytes(b"data")
+            lines.append(f"{key}=epochs/1/{f.name}")
+        step.output.geometry_manifest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(ecc_runner, "save_data", fake_save_data)
+    workspace.parameters.data["run_analysis"] = False
+    from chipcompiler.runtime.spi.tool import StepReport
+
+    report = StepReport(step.name, "att1", "placeopt", "ok")
+    assert artifacts.publish_outputs(workspace, step, None, plan, report, "0.1.0") is True
+    assert (step.directory / "analysis" / "progress.jsonl").is_file()
+    fields = validate_manifest(step.output.geometry_manifest)
+    assert fields["clock_tree_schema_version"] == "1"
+    for part in ("meta", "nodes", "edges", "timing", "strings"):
+        rel = fields[f"clock_tree_{part}"]
+        published = step.output.geometry / rel
+        assert published.read_bytes() == b"CT" + part.encode()
+
+
+def test_step_config_strips_untouched_profile_and_legacy_keys(workspace, step):
+    cfg_path = write_step_config(workspace, step)
+    data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    for key in (
+        "sizing_parameterization",
+        "timing_surrogate_mode",
+        "buffering_candidate_strategy",
+        "buffering_continuous_steps",
+        "diff_sizing_continuous_steps",
+        "flow_kind",
+    ):
+        assert key not in data
+    assert data["l_shape_use_ggr_topology"] == 0
+    assert data["l_shape_capacity_al_enable"] == 0
+    workspace.parameters.data["place.timing_surrogate_mode"] = "auto"
+    cfg_path = write_step_config(workspace, step)
+    assert json.loads(cfg_path.read_text(encoding="utf-8"))["timing_surrogate_mode"] == "lut_only"

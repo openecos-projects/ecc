@@ -7,6 +7,7 @@ from typing import Any
 
 from chipcompiler.data.config_params.placeopt_governance import (
     LEGACY_PARAM_GOVERNANCE,
+    classify_parameter,
     validate_placeopt_explicit_parameters,
 )
 from chipcompiler.data.parameter_schema import lookup_schema
@@ -25,6 +26,36 @@ OPTIMIZATION_CONFIG_FILE = "optimization.json"
 _PREFIXES = ("place.", "legalization.", "timing_opt.")
 _PLACEMENT = ToolName.PLACEOPT.value
 _OPTIMIZATION = "optimization"
+
+# Internal solver keys that ecc-placeopt's flow_config.cpp owns via its active
+# profile (e.g. INFLATION_S5B1_DEFAULTS). Emitting untouched legacy template
+# values marks them explicit in PlaceOpt and causes profile-consistency errors.
+_PROFILE_GOVERNED_UNTOUCHED_KEYS = frozenset(
+    {
+        "sizing_parameterization",
+        "timing_surrogate_mode",
+        "placement_sizing_mode",
+        "real_size_execution_mode",
+        "real_size_warmup_steps",
+        "buffering_mode",
+        "buffering_candidate_strategy",
+        "buffering_segment_strategy",
+        "buffering_segment_count_z_init",
+        "buffering_segment_count_timing_backend",
+        "buffering_segment_transfer_backend",
+        "buffering_segment_live_geometry",
+        "buffering_segment_integer_projection_interval",
+        "buffering_segment_integer_projection_start_step",
+        "buffering_segment_integer_projection_project_bsu",
+        "buffering_discrete_count_proximal_lambda",
+        "buffering_continuous_relaxed_optimization",
+        "buffering_segment_count_tns_gradient",
+        "relaxed_buffer_timing_integration_mode",
+        "joint_segment_virtual_density_enabled",
+        "l_direction_use_gpugr",
+        "enhanced_inflation_replay_best_round_flag",
+    }
+)
 
 
 def step_config_path(workspace: Workspace, step: WorkspaceStep) -> Path:
@@ -122,6 +153,19 @@ def _resolve(
             node[target.json_path[-1]] = deepcopy(target.render(value))
     if "place.openroad_vt_suffixes" in values and "timing_opt.vt_suffixes" not in values:
         optimization["vt_suffixes"] = deepcopy(values["place.openroad_vt_suffixes"])
+    explicit_keys = set(values)
+    for key in list(placement):
+        param = f"place.{key}"
+        if param in explicit_keys:
+            continue
+        gov = classify_parameter(param)
+        if key in _PROFILE_GOVERNED_UNTOUCHED_KEYS or (
+            gov is not None
+            and gov.governance_class in {"unsupported", "legacy_only", "profile_only"}
+        ):
+            placement.pop(key, None)
+    if str(placement.get("timing_surrogate_mode", "")).strip().lower() == "auto":
+        placement["timing_surrogate_mode"] = "lut_only"
     return placement, optimization
 
 

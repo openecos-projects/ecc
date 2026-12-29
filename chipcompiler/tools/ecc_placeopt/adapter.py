@@ -348,6 +348,12 @@ def _winning_plan(
         raw_output_verilog=cpu / plan.raw_output_verilog.name,
         telemetry_path=cpu / plan.telemetry_path.name,
         ppa_path=cpu / plan.ppa_path.name,
+        progress_jsonl_path=(
+            cpu / plan.progress_jsonl_path.name if plan.progress_jsonl_path is not None else None
+        ),
+        clock_tree_out_dir=(
+            cpu / plan.clock_tree_out_dir.name if plan.clock_tree_out_dir is not None else None
+        ),
         effective_params={**plan.effective_params, "gpu": 0},
     )
 

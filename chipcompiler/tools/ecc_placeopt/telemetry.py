@@ -79,6 +79,47 @@ def _stage(row: dict) -> PlaceOptStageTelemetry:
     )
 
 
+def _parse_rc_provenance(raw: object) -> dict[str, Any]:
+    if raw is None:
+        return {}
+    if isinstance(raw, dict):
+        return dict(raw)
+    if not isinstance(raw, str):
+        raise ValueError("Invalid PlaceOpt RC provenance")
+    text = raw.strip()
+    if not text:
+        return {}
+    if text == "not_initialized":
+        return {"raw": text}
+    if text in {"tech_lef_fallback", "captbl_load_failed"} or "fallback" in text:
+        return {"raw": text, "fallback": True, "unauthorized_fallback": True}
+
+    def _late_mode(token: str) -> str:
+        if token == "captbl_3d":
+            return "captbl"
+        if token in {"tech_lef_or_default", "sizer_layer_rc"}:
+            return "lef_rc"
+        return token
+
+    def _early_mode(token: str) -> str:
+        if token == "captbl_3d_early_res":
+            return "early_res_captbl"
+        if token == "captbl_3d":
+            return "early_captbl"
+        if token in {"tech_lef_or_default", "sizer_layer_rc"}:
+            return "lef_rc"
+        return token
+
+    late_part, sep, early_part = text.partition("+early_")
+    late_mode = _late_mode(late_part)
+    provenance: dict[str, Any] = {"raw": text, "late": {"mode": late_mode}}
+    if sep:
+        provenance["early"] = {"mode": _early_mode(early_part)}
+    elif late_mode == "lef_rc":
+        provenance["early"] = {"mode": "lef_rc"}
+    return provenance
+
+
 def parse_telemetry_file(path: Path) -> PlaceOptTelemetry:
     data = json_read_strict(path)
     if not isinstance(data, dict) or not isinstance(data.get("stages", []), list):
@@ -88,9 +129,7 @@ def parse_telemetry_file(path: Path) -> PlaceOptTelemetry:
         raise ValueError("Invalid PlaceOpt telemetry stage")
     stages = tuple(_stage(row) for row in rows)
     last = _stage((rows[-1] if rows else {}) | data)
-    provenance = data.get("rc_provenance", {})
-    if not isinstance(provenance, dict):
-        raise ValueError("Invalid PlaceOpt RC provenance")
+    provenance = _parse_rc_provenance(data.get("rc_provenance", {}))
     if data.get("rc_fallback"):
         provenance["fallback"] = True
     if data.get("unauthorized_rc_fallback"):
@@ -160,8 +199,10 @@ def validate_step_completion_gate(
         failures.append("PlaceOpt invocation was cancelled")
     if telemetry.ok is False:
         failures.append(telemetry.failure_reason or "PlaceOpt telemetry ok is false")
-    elif not telemetry.completed or telemetry.failure_reason:
-        failures.append(telemetry.failure_reason or "PlaceOpt telemetry completed is not true")
+    elif telemetry.failure_reason:
+        failures.append(telemetry.failure_reason)
+    elif not telemetry.completed and not (telemetry.ok is True and telemetry.stopped_after):
+        failures.append("PlaceOpt telemetry completed is not true")
     if _unauthorized_rc_fallback(telemetry.rc_provenance):
         failures.append("Unauthorized RC fallback")
     ends = {telemetry.terminal_stage, telemetry.stopped_after}
