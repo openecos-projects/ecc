@@ -86,16 +86,9 @@ def bound_derived_flow(
 
 
 def _staged_input(path: Path, source: Path, staging: Path) -> Path:
-    # Skipped directories are readable only in the locked source. Prefer the
-    # staged copy when present, even if hardlinking fell back to copying.
+    # Only the staged tree has verified replacements for committed output mirrors.
     if path.is_relative_to(source):
-        local = staging / path.relative_to(source)
-        if local.is_file():
-            return local
-    elif path.is_relative_to(staging) and not path.is_file():
-        candidate = source / path.relative_to(staging)
-        if candidate.is_file():
-            return candidate
+        return staging / path.relative_to(source)
     return path
 
 

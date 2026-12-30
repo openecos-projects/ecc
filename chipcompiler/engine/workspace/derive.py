@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 """Derive a fresh-identity Workspace copy from an existing Workspace."""
 
+import shutil
 import tempfile
 from collections.abc import Callable
 from contextlib import AbstractContextManager, contextmanager, nullcontext
@@ -155,7 +156,7 @@ def publish_copied_workspace(
             bounded=command_spec.get("bounded"),
             prior_provenance=prior_provenance,
         )
-        validate_retained_lineage(source, records, plan.hardlink_dirs)
+        outputs = validate_retained_lineage(source, records, plan, prior_provenance)
         staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.staging-", dir=target.parent))
         staging.rmdir()
         try:
@@ -164,6 +165,8 @@ def publish_copied_workspace(
                 directory = Path(path)
                 if directory == source:
                     return [".agent", *plan.skip_dirs]
+                if directory.parent == source and directory.name in outputs:
+                    return ["output"]
                 if directory.parent == source and directory.name in plan.reset_dirs:
                     return [
                         name
@@ -205,6 +208,11 @@ def publish_copied_workspace(
                 hardlink_top_dirs=plan.hardlink_dirs,
                 ignore=ignore_source_history,
             )
+            for directory, verified in outputs.items():
+                for relative, artifact in verified.items():
+                    destination = staging / directory / relative
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(artifact, destination)
             home = staging / "home"
             for name in (
                 STALE_SNAPSHOT_FILENAME,
@@ -430,7 +438,11 @@ def _derive_provenance(
             **provenance["inherited_steps"],
         }
         if _predecessor_design_step(records, entry) is None:
-            # Dropping only analysis/checker steps does not add a design producer.
+            # Analysis may have been committed after the frozen design handoff.
+            # Keep that provider's own chain when folding the physical lineage.
+            for step in provenance["inherited_steps"].values():
+                if step["directory"] in plan.retained_dirs and step.get("active_generation_id"):
+                    step["provider_chain"] = provenance["lineage_chain"]
             return {
                 **bounded_prior,
                 "entry_step": entry,

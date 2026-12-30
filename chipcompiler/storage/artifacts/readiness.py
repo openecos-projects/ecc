@@ -10,7 +10,7 @@ from pathlib import Path
 
 from chipcompiler.data.flow.plan import entry_design_states
 from chipcompiler.data.handshake.messages import ParasiticsSource as ParasiticsSource
-from chipcompiler.data.handshake.messages import StepRequest
+from chipcompiler.data.handshake.messages import StepRequest, UpstreamResponse
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import (
     AnalysisData,
@@ -27,6 +27,7 @@ from .handshake import (
     resolve_verified_upstream_artifact,
     resolve_verified_upstream_directory,
 )
+from .request import retained_provider_link
 
 
 def missing_design_data(
@@ -97,42 +98,46 @@ def parasitics_source(
     from chipcompiler.data.artifacts.spef import find_spef_files
 
     link = request.upstream.get(AnalysisData.PARASITICS)
-    if link is not None:
-        if not link.attempt_id:
-            return None
-        accepted = _accepted_outputs(request, AnalysisData.PARASITICS)
-        if not accepted:
-            return None
-        if link_requires_committed_verification(request.workspace_directory, link):
-            resolved_spefs: list[Path] = []
-            for spef_path in accepted:
-                verified = resolve_verified_upstream_artifact(
-                    request.workspace_directory,
-                    link,
-                    spef_path,
-                    require_success=True,
-                )
-                if verified is None:
-                    return None
-                resolved_spefs.append(verified)
-            gen_output_dir = resolved_spefs[0].parent
-            try:
-                find_spef_files(gen_output_dir, accepted=tuple(resolved_spefs))
-            except ValueError:
+    if link is None:
+        if declared_spef is not None:
+            return ParasiticsSource(None)
+        inherited = StepDirectories.at(request.workspace_directory).path(StepEnum.RCX.value)
+        link = retained_provider_link(inherited, StepEnum.RCX.value)
+        if link is None:
+            return (
+                ParasiticsSource(inherited / "output")
+                if find_spef_files(inherited / "output")
+                else None
+            )
+    if not link.attempt_id:
+        return None
+    accepted = _accepted_outputs(request, AnalysisData.PARASITICS, link)
+    if not accepted:
+        return None
+    if link_requires_committed_verification(request.workspace_directory, link):
+        resolved_spefs: list[Path] = []
+        for spef_path in accepted:
+            verified = resolve_verified_upstream_artifact(
+                request.workspace_directory,
+                link,
+                spef_path,
+                require_success=True,
+            )
+            if verified is None:
                 return None
-            return ParasiticsSource(gen_output_dir, tuple(resolved_spefs))
-        root = request.workspace_directory / link.step_directory
+            resolved_spefs.append(verified)
+        gen_output_dir = resolved_spefs[0].parent
         try:
-            find_spef_files(root / "output", accepted=accepted)
+            find_spef_files(gen_output_dir, accepted=tuple(resolved_spefs))
         except ValueError:
             return None
-        return ParasiticsSource(root / "output", accepted)
-    if declared_spef is not None:
-        return ParasiticsSource(None)
-    inherited = StepDirectories.at(request.workspace_directory).path(StepEnum.RCX.value)
-    if find_spef_files(inherited / "output"):
-        return ParasiticsSource(inherited / "output")
-    return None
+        return ParasiticsSource(gen_output_dir, tuple(resolved_spefs))
+    root = request.workspace_directory / link.step_directory
+    try:
+        find_spef_files(root / "output", accepted=accepted)
+    except ValueError:
+        return None
+    return ParasiticsSource(root / "output", accepted)
 
 
 def power_source(request: StepRequest) -> Path | None:
@@ -140,46 +145,51 @@ def power_source(request: StepRequest) -> Path | None:
     from chipcompiler.data.artifacts.power import resolve_power_dataset
 
     link = request.upstream.get(AnalysisData.POWER)
-    if link is not None:
-        if not link.attempt_id:
-            return None
-        paths = _accepted_outputs(request, AnalysisData.POWER)
-        if len(paths) != 1:
-            return None
-        step_dir = request.workspace_directory / link.step_directory
-        accepted = paths[0]
-        if link_requires_committed_verification(request.workspace_directory, link):
-            # R13-05: Committed power links MUST resolve a manifest-verified immutable artifact
-            # inside the committed generation and NEVER fall back to mutable step outputs.
-            return resolve_verified_upstream_artifact(
-                request.workspace_directory,
-                link,
-                accepted,
-                require_success=True,
-            )
-        resolved = resolve_verified_upstream_directory(
+    if link is None:
+        inherited = StepDirectories.at(request.workspace_directory).path(
+            StepEnum.POWER_ANALYSIS.value
+        )
+        link = retained_provider_link(inherited, StepEnum.POWER_ANALYSIS.value)
+        if link is None:
+            path = resolve_power_dataset(inherited)
+            return path if path.is_file() else None
+    if not link.attempt_id:
+        return None
+    paths = _accepted_outputs(request, AnalysisData.POWER, link)
+    if len(paths) != 1:
+        return None
+    step_dir = request.workspace_directory / link.step_directory
+    accepted = paths[0]
+    if link_requires_committed_verification(request.workspace_directory, link):
+        # R13-05: Committed power links MUST resolve a manifest-verified immutable artifact
+        # inside the committed generation and NEVER fall back to mutable step outputs.
+        return resolve_verified_upstream_artifact(
             request.workspace_directory,
             link,
+            accepted,
             require_success=True,
         )
-        if resolved is None:
-            return None
-        gen_dir, _rsp = resolved
-        if gen_dir != step_dir:
-            try:
-                rel = accepted.relative_to(step_dir)
-            except ValueError:
-                rel = None
-            if rel is not None and (gen_dir / rel).is_file():
-                accepted = gen_dir / rel
-        return resolve_power_dataset(step_dir, accepted_path=accepted)
-    inherited = StepDirectories.at(request.workspace_directory).path(StepEnum.POWER_ANALYSIS.value)
-    path = resolve_power_dataset(inherited)
-    return path if path.is_file() else None
+    resolved = resolve_verified_upstream_directory(
+        request.workspace_directory,
+        link,
+        require_success=True,
+    )
+    if resolved is None:
+        return None
+    gen_dir, _rsp = resolved
+    if gen_dir != step_dir:
+        try:
+            rel = accepted.relative_to(step_dir)
+        except ValueError:
+            rel = None
+        if rel is not None and (gen_dir / rel).is_file():
+            accepted = gen_dir / rel
+    return resolve_power_dataset(step_dir, accepted_path=accepted)
 
 
-def _accepted_outputs(request: StepRequest, item: AnalysisData) -> tuple[Path, ...]:
-    link = request.upstream.get(item)
+def _accepted_outputs(
+    request: StepRequest, item: AnalysisData, link: UpstreamResponse | None
+) -> tuple[Path, ...]:
     if link is None or not link.attempt_id:
         return ()
     require_committed = link_requires_committed_verification(request.workspace_directory, link)
@@ -197,7 +207,7 @@ def _accepted_outputs(request: StepRequest, item: AnalysisData) -> tuple[Path, .
 
 def published_upstream(request: StepRequest, item: AnalysisData) -> bool:
     """Only the successful response for the accepted attempt may supply data."""
-    return bool(_accepted_outputs(request, item))
+    return bool(_accepted_outputs(request, item, request.upstream.get(item)))
 
 
 def input_design_states(request: StepRequest) -> frozenset[DesignState]:

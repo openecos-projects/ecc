@@ -150,7 +150,16 @@ def plan_derive(
         freeze = {StepEnum.SYNTHESIS.value, StepEnum.FILLER.value}
         if start and (entry := FlowInputResolver(records).input_step_name(start)):
             freeze.add(entry)
-        hardlink |= frozenset(directories.name(n) for n in names[:start] if n in freeze)
+        # Step-local golden overrides can name a different upstream producer.
+        goldens = [
+            source / path for row in records if (path := row.get("info", {}).get("golden_verilog"))
+        ]
+        hardlink |= frozenset(
+            row["directory"]
+            for row in records[:start]
+            if row["name"] in freeze
+            or any(path.is_relative_to(source / row["directory"]) for path in goldens)
+        )
         pruned |= frozenset(directories.recorded) - reset_dirs - retained
     elif mode == "continuation":
         hardlink |= {"origin", *(directories.name(n) for n in completed)}

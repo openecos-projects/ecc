@@ -22,6 +22,7 @@ from chipcompiler.data.step.names import recorded_step_directory
 from chipcompiler.data.types import DesignData, StateEnum, StepEnum, flow_step_policy
 from chipcompiler.data.workspace.layout import EccOutput
 from chipcompiler.data.workspace.layout import WorkspaceStepBase as WorkspaceStep
+from chipcompiler.data.workspace.provenance import bounded_origin, read_upstream_provenance
 
 from .handshake import load_verified_response
 
@@ -133,10 +134,7 @@ def _link(workspace_directory: Path, record: Mapping[str, object]) -> UpstreamRe
     raw_sha = record.get("manifest_sha256")
     valid_gen = raw_gen if isinstance(raw_gen, str) and raw_gen else None
     valid_sha = raw_sha if isinstance(raw_sha, str) and raw_sha else None
-    gen_root = step_dir / ".generations"
-    has_generation_binding = (
-        has_gen_key or has_sha_key or gen_root.exists() or gen_root.is_symlink()
-    )
+    has_generation_binding = generation_bound(step_dir, record)
     if record.get("state") != StateEnum.Success.value:
         return UpstreamResponse(directory, None, require_committed=has_generation_binding)
     if has_gen_key != has_sha_key or (has_gen_key and (valid_gen is None or valid_sha is None)):
@@ -169,3 +167,28 @@ def _link(workspace_directory: Path, record: Mapping[str, object]) -> UpstreamRe
         manifest_sha256=resolved_sha if has_generation_binding else None,
         require_committed=has_generation_binding,
     )
+
+
+def generation_bound(directory: Path, record: Mapping[str, object]) -> bool:
+    generations = directory / ".generations"
+    return (
+        "active_generation_id" in record
+        or "manifest_sha256" in record
+        or generations.exists()
+        or generations.is_symlink()
+    )
+
+
+def retained_provider_link(directory: Path, name: str) -> UpstreamResponse | None:
+    """An omitted provider must still match the generation the bounded fork accepted."""
+    proof = read_upstream_provenance(directory.parent)
+    origin = bounded_origin(proof) if proof else None
+    inherited = origin.get("inherited_steps") if origin else None
+    entry = inherited.get(name) if isinstance(inherited, Mapping) else None
+    if not isinstance(entry, Mapping):
+        entry = {}
+    if not generation_bound(directory, entry):
+        return None
+    if entry.get("directory") != directory.name:
+        return UpstreamResponse(directory.name, None, require_committed=True)
+    return _link(directory.parent, {**entry, "name": name})

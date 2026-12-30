@@ -4,10 +4,12 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from chipcompiler.data.handshake.messages import UpstreamResponse
 from chipcompiler.data.signoff.evidence import accepted_attempt_id, inherited_layout_mismatches
 from chipcompiler.data.signoff.lineage import inherited_directory
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import StateEnum, StepEnum
+from chipcompiler.data.workspace.derive import DerivePlan
 from chipcompiler.data.workspace.errors import WorkspaceLifecycleError
 from chipcompiler.data.workspace.provenance import (
     UPSTREAM_PROVENANCE_FILENAME as UPSTREAM_PROVENANCE_FILENAME,
@@ -24,7 +26,12 @@ from chipcompiler.data.workspace.provenance import (
 from chipcompiler.data.workspace.provenance import (
     write_upstream_provenance as write_upstream_provenance,
 )
-from chipcompiler.storage.artifacts.handshake import load_verified_response
+from chipcompiler.diagnostics.core.model import WorkspaceError
+from chipcompiler.storage.artifacts.handshake import (
+    load_verified_response,
+    verified_generation_outputs,
+)
+from chipcompiler.storage.artifacts.request import generation_bound, retained_provider_link
 from chipcompiler.utility import file_digest
 
 _LAYOUT_INTEGRITY_ROLES = (
@@ -35,31 +42,32 @@ _LAYOUT_INTEGRITY_ROLES = (
 
 
 def validate_retained_lineage(
-    source: Path, steps: Sequence[Mapping[str, Any]], retained: frozenset[str]
-) -> None:
-    """Check inherited generations before a second fork can issue a fresh proof."""
-    if not retained.difference({"origin"}) or not upstream_provenance_path(source).exists():
-        return
-    prior = read_upstream_provenance(source)
-    if not prior:
+    source: Path, steps: Sequence[Mapping[str, Any]], plan: DerivePlan, prior: dict[str, Any] | None
+) -> dict[str, dict[Path, Path]]:
+    """Check retained proofs and resolve bounded outputs before copying any mirrors."""
+    if not plan.hardlink_dirs.difference({"origin"}):
+        return {}
+    if prior is None and upstream_provenance_path(source).exists():
         raise WorkspaceLifecycleError("workspace_invalid", "Invalid upstream provenance")
-    inherited = prior.get("inherited_steps")
+    inherited = (prior or {}).get("inherited_steps")
+    outputs = {}
     for step in steps:
         name, directory = step["name"], step["directory"]
+        if directory not in plan.hardlink_dirs or not generation_bound(source / directory, step):
+            continue
+        if plan.mode != "bounded" and not prior:
+            # Ordinary continuations verify their local copy against the new proof.
+            continue
         attempt = step.get("active_generation_id")
         manifest = step.get("manifest_sha256")
-        if directory not in retained or step["state"] != StateEnum.Success.value:
-            continue
-        if not attempt and not manifest:
-            continue  # Legacy ledgers retain their original, unverified status.
         entry = inherited.get(name) if isinstance(inherited, Mapping) else None
         same_generation = isinstance(entry, Mapping) and (
             entry.get("active_generation_id") == attempt or entry.get("manifest_sha256") == manifest
         )
-        # A freshly rerun step is local. For carried generations also require
-        # the previous proof, even for responses with no named output files.
+        # Even a response with no output paths must retain its original producer.
         if (
-            not attempt
+            step["state"] != StateEnum.Success.value
+            or not attempt
             or not manifest
             or (
                 same_generation
@@ -73,7 +81,15 @@ def validate_retained_lineage(
                 )
                 is None
             )
-            or load_verified_response(
+        ):
+            raise WorkspaceLifecycleError(
+                "workspace_invalid", f"Cannot verify retained generation for step {name}"
+            )
+        if plan.mode == "bounded":
+            link = UpstreamResponse(directory, attempt, manifest, require_committed=True)
+            outputs[directory] = _verified_outputs(source, name, link)
+        elif (
+            load_verified_response(
                 source / directory,
                 expected_step=name,
                 expected_attempt_id=attempt,
@@ -86,6 +102,25 @@ def validate_retained_lineage(
             raise WorkspaceLifecycleError(
                 "workspace_invalid", f"Cannot verify retained generation for step {name}"
             )
+
+    # A previous bounded fork may already have removed the provider's ledger row.
+    directories = StepDirectories.from_records(source, steps)
+    for name in (StepEnum.RCX.value, StepEnum.POWER_ANALYSIS.value):
+        directory = directories.name(name)
+        if name not in directories.by_step and directory in plan.retained_dirs:
+            link = retained_provider_link(source / directory, name)
+            if link is not None:
+                outputs[directory] = _verified_outputs(source, name, link)
+    return outputs
+
+
+def _verified_outputs(source: Path, name: str, link: UpstreamResponse) -> dict[Path, Path]:
+    try:
+        return verified_generation_outputs(source / link.step_directory, name, link)
+    except (WorkspaceError, OSError, ValueError) as exc:
+        raise WorkspaceLifecycleError(
+            "workspace_invalid", f"Cannot verify retained generation for step {name}: {exc}"
+        ) from exc
 
 
 def _relative_text(workspace_dir: Path, path: Path | None) -> str | None:
@@ -159,7 +194,7 @@ def _inherited_step_map(
         state = str(record.get("state", ""))
         step_dir_name = directories.name(step_name)
         prior_entry = prior_steps.get(step_name)
-        attempt_id = accepted_attempt_id(
+        attempt_id = record.get("active_generation_id") or accepted_attempt_id(
             (attempt_workspace_dir or Path(workspace.directory)) / step_dir_name
         )
         prior_attempt_id = (

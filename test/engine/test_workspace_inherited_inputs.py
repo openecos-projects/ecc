@@ -2,7 +2,6 @@
 
 import json
 import os
-import shutil
 from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
@@ -420,13 +419,7 @@ def test_resume_sta_preserves_committed_checker_and_producers(committed_source, 
 def test_resume_routing_from_completed_bounded_parent(committed_source, monkeypatch):
     project, source, _ = committed_source
     parent, child = project / "bounded", project / "continued"
-    bounded = derive_workspace(source, parent, reset_from_step="cts", through_step="routing")
-    steps = build_flow_for_workspace(bounded).workspace_steps
-    for step in steps:
-        for path in (step.output.verilog, step.output.def_):
-            if path:
-                shutil.copyfile(source / path.relative_to(parent), path)
-    records = ranges.commit_steps(bounded, steps)
+    records = ranges.complete_bounded(source, parent, "cts", "routing")
     cts = records[0]
     workspace = derive_workspace(parent, child, reset_from_step="routing")
     proof = read_upstream_provenance(child)

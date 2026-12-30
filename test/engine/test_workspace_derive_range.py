@@ -18,7 +18,9 @@ from chipcompiler.data.workspace.provenance import read_upstream_provenance
 from chipcompiler.engine.workspace.derive import derive_workspace
 from chipcompiler.engine.workspace.derive_plan import plan_derive
 from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
+from chipcompiler.engine.workspace.reset import build_flow_for_workspace
 from chipcompiler.storage.artifacts.handshake import write_response
+from chipcompiler.storage.artifacts.readiness import parasitics_source, power_source
 from chipcompiler.storage.artifacts.request import build_step_request
 from chipcompiler.storage.artifacts.response import build_step_response
 from chipcompiler.storage.generation.store import GenerationStore
@@ -142,6 +144,8 @@ def commit_steps(workspace, steps):
         request = build_step_request(source, records, step, attempt_id=attempt, layout_image=False)
         if name == "rcx":
             (step.output.dir / "gcd_TYPICAL_25C.spef").write_text("*SPEF")
+        if name == "power_analysis":
+            (step.output.dir / "power.tsv.gz").write_bytes(b"committed power")
         if name == "synthesis":
             shutil.copyfile(step.output.verilog, step.output.golden_verilog)
         response = build_step_response(request, step, succeeded=True, declared_spef=None)
@@ -211,3 +215,120 @@ def test_bounded_fork_of_committed_flow(committed_source, start, end, cli):
         retained = start == "sta" and record["name"] == "rcx"
         assert directory.exists() == (retained or record["name"] in expected)
         assert (directory / ".generations/head.json").is_file() == retained
+
+
+@pytest.mark.parametrize("golden", ["synthesis", "macro_placement"])
+def test_bounded_handoff_uses_only_committed_design_and_golden(committed_source, golden):
+    project, source, records = committed_source
+    rows = {r["name"]: r for r in records}
+    if golden != "synthesis":
+        workspace = load_workspace(source)
+        path = source / rows[golden]["directory"] / f"output/gcd_{golden}.v.gz"
+        workspace.flow.get_step("cts").setdefault("info", {})["golden_verilog"] = str(path)
+        assert save_ledger(workspace.flow)
+    expected = {}
+    for role, name, suffix in (
+        ("def", "placement", "def.gz"),
+        ("verilog", "placement", "v.gz"),
+        ("golden_verilog", golden, "v.gz"),
+    ):
+        row = rows[name]
+        directory = source / row["directory"]
+        relative = f"output/gcd_{name}.{suffix}"
+        artifact = directory / ".generations" / row["active_generation_id"] / relative
+        expected[role] = sha256(artifact.read_bytes()).hexdigest()
+        (directory / relative).write_bytes(b"tampered")
+    child = project / "child"
+    derive_workspace(source, child, reset_from_step="cts", through_step="routing")
+    proof = read_upstream_provenance(child)
+    assert proof
+    assert {
+        role: sha256((child / item["path"]).read_bytes()).hexdigest()
+        for role, item in proof["entry_inputs"].items()
+    } == expected
+
+
+@pytest.mark.parametrize(
+    ("provider", "start", "filename"),
+    [
+        ("rcx", "sta", "gcd_TYPICAL_25C.spef"),
+        ("power_analysis", "emir", "power.tsv.gz"),
+    ],
+)
+def test_bounded_provider_uses_verified_generation(committed_source, provider, start, filename):
+    project, source, records = committed_source
+    row = next(r for r in records if r["name"] == provider)
+    folder = row["directory"]
+    relative = f"output/{filename}"
+    sealed = f"{folder}/.generations/{row['active_generation_id']}/{relative}"
+    expected = (source / sealed).read_bytes()
+    (source / folder / relative).write_bytes(b"tampered mirror")
+    child = project / "bounded"
+    workspace = derive_workspace(source, child, reset_from_step=start, through_step=start)
+    source.rename(project / "offline")
+    mirror = child / folder / relative
+    assert mirror.read_bytes() == expected
+    mirror.write_bytes(b"tampered after fork")
+    step = build_flow_for_workspace(workspace).workspace_steps[0]
+    request = build_step_request(
+        child, workspace.flow.steps(), step, attempt_id="resume", layout_image=False
+    )
+
+    def provider_path():
+        if provider == "power_analysis":
+            return power_source(request)
+        spefs = parasitics_source(request, declared_spef=None)
+        return spefs.accepted[0] if spefs and spefs.accepted else None
+
+    assert provider_path() == child / sealed
+    assert (child / sealed).read_bytes() == expected
+    (child / sealed).chmod(0o644)
+    (child / sealed).write_bytes(b"corrupted generation")
+    assert provider_path() is None
+    with pytest.raises(WorkspaceLifecycleError, match="Cannot verify"):
+        derive_workspace(child, project / "invalid", reset_from_step=start)
+
+
+@pytest.mark.parametrize(
+    ("name", "start", "filename"),
+    [
+        ("placement", "cts", "gcd_placement.def.gz"),
+        ("synthesis", "cts", "gcd_synthesis.v.gz"),
+        ("rcx", "sta", "gcd_TYPICAL_25C.spef"),
+    ],
+)
+def test_bounded_fork_rejects_corrupted_committed_output(committed_source, name, start, filename):
+    project, source, records = committed_source
+    row = next(r for r in records if r["name"] == name)
+    directory = source / row["directory"]
+    sealed = directory / ".generations" / row["active_generation_id"] / "output" / filename
+    sealed.chmod(0o644)
+    sealed.write_bytes(b"corrupt")
+    with pytest.raises(WorkspaceLifecycleError, match="Cannot verify"):
+        derive_workspace(source, project / "invalid", reset_from_step=start, through_step=start)
+    assert not (project / "invalid").exists()
+
+
+def complete_bounded(source, parent, start, end):
+    workspace = derive_workspace(source, parent, reset_from_step=start, through_step=end)
+    steps = build_flow_for_workspace(workspace).workspace_steps
+    for step in steps:
+        for path in (step.output.verilog, step.output.def_):
+            if path:
+                shutil.copyfile(source / path.relative_to(parent), path)
+    return commit_steps(workspace, steps)
+
+
+def test_bounded_sta_keeps_rcx_generated_after_the_physical_handoff(committed_source):
+    project, source, _ = committed_source
+    parent = project / "analysis"
+    complete_bounded(source, parent, "rcx", "sta")
+    child = project / "sta"
+    workspace = derive_workspace(parent, child, reset_from_step="sta", through_step="sta")
+    parent.rename(project / "offline")
+    step = build_flow_for_workspace(workspace).workspace_steps[0]
+    request = build_step_request(
+        child, workspace.flow.steps(), step, attempt_id="resume", layout_image=False
+    )
+    spefs = parasitics_source(request, declared_spef=None)
+    assert spefs and spefs.accepted and spefs.accepted[0].read_bytes() == b"*SPEF"
