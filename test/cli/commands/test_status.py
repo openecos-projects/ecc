@@ -516,3 +516,13 @@ def test_status_reports_steps_built_on_a_rerun_upstream_step(
 
     assert cli_main.run(["status", "--project", project_dir]) == 0
     assert "stale from: 01_cts_placeopt" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("command", [["status"], ["log", "synthesis"]])
+def test_inspection_reports_toml_error_before_missing_workspace(tmp_path, capsys, command):
+    (tmp_path / "ecc.toml").write_text("[design]\nname = @\n")
+    rc = cli_main.run([*command, "--project", str(tmp_path), "--json"])
+    error = json.loads(capsys.readouterr().out)[0]
+
+    assert (rc, error["error"]) == (1, "config_error")
+    assert error["reason"] == "invalid ecc.toml: Invalid value (at line 2, column 8)"

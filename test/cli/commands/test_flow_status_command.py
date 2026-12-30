@@ -238,3 +238,11 @@ def test_a_start_only_range_ends_at_the_canonical_target_name():
     cfg = SimpleNamespace(flow_preset="rtl2gds")
 
     assert _flow_label(cfg, {"start_step": "filler"}) == "filler..harden"  # pyright: ignore[reportArgumentType]
+
+
+def test_flow_status_reports_toml_error_location(tmp_path, capsys):
+    (tmp_path / "ecc.toml").write_text("[design]\nname = @\n")
+    rc, records = _plan(capsys, str(tmp_path))
+
+    assert (rc, records[0]["error"]) == (1, "config_error")
+    assert records[0]["reason"] == "invalid ecc.toml: Invalid value (at line 2, column 8)"
