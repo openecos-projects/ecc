@@ -296,7 +296,7 @@ def _text_list(record: dict[str, Json], key: str, index: int) -> tuple[str, ...]
     value = record.get(key)
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         raise ValueError(f"trace record {index} field {key!r} must be a list of strings")
-    return tuple(value)
+    return tuple(str(item) for item in value)
 
 
 def _object_string_fields(
@@ -375,7 +375,11 @@ def _selector_resolutions(
         count = row["resolved_count"]
         if count is not None:
             count = _non_negative(count, index, f"selector_resolutions[{position}].resolved_count")
-        parsed.append(SelectorResolution(selector_expr, tuple(objects), count, attribution))
+        parsed.append(
+            SelectorResolution(
+                selector_expr, tuple(str(item) for item in objects), count, attribution
+            )
+        )
     return tuple(parsed)
 
 
