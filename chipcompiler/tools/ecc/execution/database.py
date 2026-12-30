@@ -1,13 +1,12 @@
 #!/usr/bin/env python
-import os
 from copy import deepcopy
 from dataclasses import replace
-from pathlib import Path
 
 from chipcompiler.data.flow.controls import skip_display_plots_requested
 from chipcompiler.data.types import StepEnum
 from chipcompiler.data.workspace.layout import EccStep
 from chipcompiler.data.workspace.models import Workspace
+from chipcompiler.tools.ecc.design_input import existing_input_path
 from chipcompiler.tools.ecc.geometry_reuse import (
     publish_reused_design_files,
     publish_reused_geometry,
@@ -16,21 +15,7 @@ from chipcompiler.tools.ecc.headless import headless_requested, save_headless
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.geometry import SNAPSHOT_STEPS
 
-
-def _existing_input_path(path: Path | None) -> str | None:
-    if not path:
-        return None
-
-    path_text = os.fspath(path)
-    gzip_path = path_text if path_text.endswith(".gz") else f"{path_text}.gz"
-    plain_path = path_text[:-3] if path_text.endswith(".gz") else path_text
-
-    if os.path.exists(gzip_path):
-        return gzip_path
-    if os.path.exists(plain_path):
-        return plain_path
-
-    return None
+_existing_input_path = existing_input_path
 
 
 def _save_geometry_snapshot(

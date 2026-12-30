@@ -21,6 +21,8 @@ from chipcompiler.data import (
     Workspace,
 )
 from chipcompiler.tools.ecc import runner as ecc_runner
+from chipcompiler.tools.ecc.builder import build_step, build_step_space
+from chipcompiler.tools.ecc.module import ECCToolsModule
 from test.tools.ecc.fakes import FakeLogger, FakeSubFlow, _fake_logger, _fake_subflow
 
 
@@ -389,6 +391,28 @@ def test_create_db_engine_without_input_db_does_not_retry_load_design(tmp_path, 
 
     assert constructions == [1]
     assert workspace.logger.warnings == []
+
+
+@pytest.mark.parametrize("invalid_config", ['{"output_sdf": 1}', '{"output_sdf":'])
+def test_invalid_sta_config_keeps_synthesis_result(timing_workspace, invalid_config):
+    workspace = timing_workspace
+    workspace.logger = FakeLogger()
+    workspace.pdk.sdc = workspace.directory / "custom.sdc"
+    workspace.pdk.sdc.write_text("create_clock -period 10 [get_ports clk]\n")
+    workspace.config["sta"].write_text(invalid_config)
+    step = build_step(workspace, StepEnum.SYNTHESIS.value, input_def=None, input_verilog=None)
+    build_step_space(step)
+    assert step.output.verilog is not None
+    netlist = "module gcd; endmodule\n"
+    step.output.verilog.write_text(netlist)
+    module = Mock(spec=ECCToolsModule)
+
+    assert ecc_runner.run_sta_without_spef(workspace, step, module) is False
+    module.run_timing.assert_not_called()
+    assert step.output.verilog.read_text() == netlist
+    [(warning, (error,))] = workspace.logger.warnings
+    assert warning == "Post-synthesis STA failed; synthesis result is kept: %s"
+    assert isinstance(error, ValueError)
 
 
 def test_run_filler_uses_mj_lifecycle(tmp_path, monkeypatch):

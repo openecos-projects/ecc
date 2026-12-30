@@ -9,6 +9,7 @@ from chipcompiler.utility.compressed_io import move_file_atomic
 from chipcompiler.utility.path import PathArg, path_text
 from chipcompiler.utility.threads import resolve_thread_count
 
+from .liberty_cache import ensure_liberty_loaded
 from .spef_io import init_spef
 
 STA_OUTPUT_MODES = frozenset(("report", "structured"))
@@ -321,7 +322,7 @@ class NativeSteps:
     ):
         if lib_paths is None:
             lib_paths = []
-        if not self.ecc.lib_init(lib_paths=lib_paths):
+        if not ensure_liberty_loaded(self.ecc, lib_paths):
             return False
         self.ecc.sdc_init(sdc_path)
         if spef_path and not init_spef(self.ecc, spef_path):
@@ -409,7 +410,7 @@ class NativeSteps:
 
         discard_sta_run_outputs(work_dir, report_dir, feature_dir, modes)
 
-        if not self.ecc.lib_init(lib_paths=[*lib_paths, *(min_lib_paths or [])]):
+        if not ensure_liberty_loaded(self.ecc, [*lib_paths, *(min_lib_paths or [])]):
             raise RuntimeError("Failed to load Liberty libraries for STA")
         self.ecc.sdc_init(sdc_path)
         if spef_path and not init_spef(self.ecc, spef_path):
@@ -480,7 +481,7 @@ class NativeSteps:
                 design_name = design_name[: -len(harden_suffix)]
 
         sta_output_dir = Path(output_dir) if output_dir else output_lib_path.parent
-        if not self.ecc.lib_init(lib_paths=[*lib_paths, *(min_lib_paths or [])]):
+        if not ensure_liberty_loaded(self.ecc, [*lib_paths, *(min_lib_paths or [])]):
             raise RuntimeError("Failed to load Liberty libraries for timing model")
         self.ecc.sdc_init(sdc_path)
         if spef_path and not init_spef(self.ecc, spef_path):
