@@ -156,7 +156,7 @@ Per-project one-offs still belong in `config_overrides`.
 mapping paths are resolved against the PDK root; absolute paths are preserved.
 
 The ICS55 v2 profile reads all RCX inputs directly from the PDK (commit
-`e4d0cd1b0e5a6687aa71e79e8b6762c3fc3931c5` or later):
+`51106f06fafd2c70294dc2d6a26a5bb9c410ec38` or later):
 `techfile/itf/ICsprout55_lefdef.map`, `techfile/itf/ICsprout55_<corner>.itf`,
 and `techfile/signoff/ICsprout55_<corner>.captab`.
 The separate `techfile/icsprout55.layermap` maps numeric layers for GDS stream-out.

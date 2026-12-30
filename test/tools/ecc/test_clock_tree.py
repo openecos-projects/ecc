@@ -338,11 +338,10 @@ def test_clock_tree_config_narrows_the_execution_copy_only(tmp_path):
     assert payload["compress_spef"] is True
     assert payload["mapping_file"] == str(tmp_path / "layers.map")
     assert payload["corners"] == [
-        corner
-        | {
+        {
+            "name": "TYPICAL",
             "temperature": [25.0],
             "process_file": str(tmp_path / "typ.itf"),
-            "spef_file": [{"25": "typ.spef"}],
         }
     ]
     assert json.loads(path.read_text()) == formal
