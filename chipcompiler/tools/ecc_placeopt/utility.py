@@ -158,6 +158,13 @@ def _version_line(binary: Path) -> str:
         return ""
 
 
+def _version_at_least(version: str, minimum: tuple[int, int, int]) -> bool:
+    match = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?", version)
+    if not match:
+        return False
+    return (int(match[1]), int(match[2]), int(match[3] or 0)) >= minimum
+
+
 def probe_capabilities(binary: Path | str | None = None) -> PlaceOptCapabilities:
     path = Path(binary).resolve() if binary else find_placeopt_binary()
     if path is None:
@@ -166,11 +173,13 @@ def probe_capabilities(binary: Path | str | None = None) -> PlaceOptCapabilities
     data = json.loads(manifest.read_text(encoding="utf-8")) if manifest.is_file() else {}
     line = "" if data.get("version") else _version_line(path)
     match = re.search(r"(?:ecc-placeopt\s+)?(\d+\.\d+[^\s]*)", line)
+    version = data.get("version") or (match[1] if match else "unknown")
+    raw_post_gr_temp = data.get("supports_post_gr_setup_temp_c")
     backends = tuple(data.get("timing_backend_capabilities") or data.get("sta_backends") or ())
     linked = data.get("opensta_linked", "opensta" in backends)
     api_version = int(data.get("ecc_tools_placeopt_api_version") or 0)
     return PlaceOptCapabilities(
-        version=data.get("version") or (match[1] if match else "unknown"),
+        version=version,
         sta_backends=backends or (("opensta", "ista_inc") if linked else ("ista_inc",)),
         opensta_linked=linked,
         cuda_enabled=data.get("cuda_enabled", "CUDA=on" in line),
@@ -179,7 +188,11 @@ def probe_capabilities(binary: Path | str | None = None) -> PlaceOptCapabilities
         profile=data.get("profile", ""),
         ecc_tools_commit=data.get("ecc_tools_commit", ""),
         ecc_tools_placeopt_api_version=api_version,
-        supports_post_gr_setup_temp_c=data.get("supports_post_gr_setup_temp_c") is True,
+        supports_post_gr_setup_temp_c=(
+            raw_post_gr_temp
+            if isinstance(raw_post_gr_temp, bool)
+            else _version_at_least(version, (0, 2, 0))
+        ),
     )
 
 

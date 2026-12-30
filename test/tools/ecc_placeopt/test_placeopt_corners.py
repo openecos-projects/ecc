@@ -3,6 +3,7 @@
 import hashlib
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -457,6 +458,7 @@ def test_active_guard_requires_wcl(workspace, make_step, wcl_library):
         )
 
 
+@pytest.mark.parametrize("stage1b", [False, True], ids=["b252a2ce", "stage1b"])
 @pytest.mark.parametrize(
     ("rc", "expected"),
     [
@@ -467,10 +469,14 @@ def test_active_guard_requires_wcl(workspace, make_step, wcl_library):
     ],
 )
 def test_opensta_routing_wcl_guard(
-    workspace, make_step, wcl_library, pinned_opensta_manifest, rc, expected
+    workspace, make_step, wcl_library, pinned_opensta_manifest, stage1b, rc, expected
 ):
+    if stage1b:
+        manifest = Path(__file__).parent / "fixtures/stage1b-build-manifest.json"
+        pinned_opensta_manifest.write_bytes(manifest.read_bytes())
     caps = probe_capabilities()
-    assert caps.supports_post_gr_setup_temp_c is False
+    assert caps.version == ("0.2.0" if stage1b else "0.1.0")
+    assert caps.supports_post_gr_setup_temp_c is stage1b
     wcl_library.touch()
     opt = {}
     if rc:
@@ -480,24 +486,21 @@ def test_opensta_routing_wcl_guard(
     step = make_step("routing")
     inputs = build_scenario_inputs(workspace, step, opt, capabilities=caps)
     post = workspace.directory / "origin/post_CTS"
-    for runtime in (caps, replace(caps, supports_post_gr_setup_temp_c=True)):
-        plan = build_invocation_plan(
-            workspace,
-            step,
-            binary="ecc-placeopt",
-            placement_config={},
-            optimization_config=opt,
-            scenarios=inputs,
-            capabilities=runtime,
-        )
-        assert _options(plan, "--mode") == ["route_opt_unified"]
-        assert plan.effective_params["enable_wcl_setup_guard"] is True
-        assert _options(plan, "--sdc") == [str(post / ("TYP_25_TYPICAL.tcl" if rc else expected))]
-        assert _options(plan, "--post-gr-setup-sdc") == [str(post / expected)]
-        assert _options(plan, "--post-gr-setup-lib") == [str(wcl_library)]
-        assert _options(plan, "--post-gr-setup-temp-c") == (
-            ["-40.0"] if runtime.supports_post_gr_setup_temp_c else []
-        )
+    plan = build_invocation_plan(
+        workspace,
+        step,
+        binary="ecc-placeopt",
+        placement_config={},
+        optimization_config=opt,
+        scenarios=inputs,
+        capabilities=caps,
+    )
+    assert _options(plan, "--mode") == ["route_opt_unified"]
+    assert plan.effective_params["enable_wcl_setup_guard"] is True
+    assert _options(plan, "--sdc") == [str(post / ("TYP_25_TYPICAL.tcl" if rc else expected))]
+    assert _options(plan, "--post-gr-setup-sdc") == [str(post / expected)]
+    assert _options(plan, "--post-gr-setup-lib") == [str(wcl_library)]
+    assert _options(plan, "--post-gr-setup-temp-c") == (["-40.0"] if stage1b else [])
 
 
 @pytest.mark.parametrize(

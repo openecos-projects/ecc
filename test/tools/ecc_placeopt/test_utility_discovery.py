@@ -82,13 +82,26 @@ def probe_runner(monkeypatch, managed):
     return factory
 
 
-@pytest.mark.parametrize("value", [True, False, None, 1, "true", "false"])
-def test_setup_temperature_requires_explicit_boolean_opt_in(pinned_opensta_manifest, value):
-    manifest = pinned_opensta_manifest
-    data = json.loads(manifest.read_text())
-    data["supports_post_gr_setup_temp_c"] = value
+@pytest.mark.parametrize(
+    ("version", "value", "expected"),
+    [
+        ("0.1.0", True, True),
+        ("0.2.0", False, False),
+        ("0.1.0", "true", False),
+        ("0.2.0", "false", True),
+        ("0.1.99", 1, False),
+        ("0.2", None, True),
+        ("0.10.0", 0, True),
+        ("development", "true", False),
+    ],
+)
+def test_setup_temperature_only_booleans_override_version(
+    installed_binary, version, value, expected
+):
+    manifest = installed_binary.parents[1] / "share/ecc-placeopt/build-manifest.json"
+    data = {"version": version, "supports_post_gr_setup_temp_c": value}
     manifest.write_text(json.dumps(data))
-    assert utility.probe_capabilities().supports_post_gr_setup_temp_c is (value is True)
+    assert utility.probe_capabilities().supports_post_gr_setup_temp_c is expected
 
 
 def test_manifest_takes_precedence_over_version_probe(installed_binary, probe_runner):
@@ -96,7 +109,6 @@ def test_manifest_takes_precedence_over_version_probe(installed_binary, probe_ru
     manifest.write_text(
         '{"version":"1.8.2","sta_backends":["opensta","ista_inc"],'
         '"supports_clock_policy":true,"supports_progress_jsonl":true,'
-        '"supports_post_gr_setup_temp_c":false,'
         '"profile":"fast","ecc_tools_commit":"abc","cuda_enabled":true}'
     )
     assert utility.probe_capabilities() == PlaceOptCapabilities(
@@ -105,7 +117,7 @@ def test_manifest_takes_precedence_over_version_probe(installed_binary, probe_ru
         opensta_linked=True,
         supports_clock_policy=True,
         supports_progress_jsonl=True,
-        supports_post_gr_setup_temp_c=False,
+        supports_post_gr_setup_temp_c=True,
         profile="fast",
         ecc_tools_commit="abc",
         cuda_enabled=True,
@@ -114,14 +126,17 @@ def test_manifest_takes_precedence_over_version_probe(installed_binary, probe_ru
 
 
 @pytest.mark.parametrize(
-    ("line", "version", "cuda"),
+    ("line", "version", "cuda", "supports_temp"),
     [
-        ("ecc-placeopt 2.7.1-rc.2 CUDA=on", "2.7.1-rc.2", True),
-        ("build 3.0.4 CUDA=off", "3.0.4", False),
-        ("unknown build", "unknown", False),
+        ("ecc-placeopt 2.7.1-rc.2 CUDA=on", "2.7.1-rc.2", True, True),
+        ("build 3.0.4 CUDA=off", "3.0.4", False, True),
+        ("ecc-placeopt 0.1.0", "0.1.0", False, False),
+        ("unknown build", "unknown", False, False),
     ],
 )
-def test_version_probe(binary, monkeypatch, parent_env, probe_runner, line, version, cuda):
+def test_version_probe(
+    binary, monkeypatch, parent_env, probe_runner, line, version, cuda, supports_temp
+):
     for key, value in parent_env.items():
         monkeypatch.setenv(key, value)
 
@@ -132,7 +147,9 @@ def test_version_probe(binary, monkeypatch, parent_env, probe_runner, line, vers
 
     runner = probe_runner.return_value
     runner.invoke.side_effect = invoke
-    assert utility.probe_capabilities() == PlaceOptCapabilities(version=version, cuda_enabled=cuda)
+    assert utility.probe_capabilities() == PlaceOptCapabilities(
+        version=version, cuda_enabled=cuda, supports_post_gr_setup_temp_c=supports_temp
+    )
     probe_runner.assert_called_once_with(merge_stderr=False, stdin_devnull=True)
     runner.invoke.assert_called_once()
     (spec,) = runner.invoke.call_args.args
