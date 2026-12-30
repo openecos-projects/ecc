@@ -5,6 +5,7 @@ import math
 from typing import cast
 
 from chipcompiler.data.config_params.common import ParamSchema
+from chipcompiler.data.config_params.emir import technology_file_problem
 from chipcompiler.data.config_params.sizer import is_placement_wire_value
 
 _AUTO_FLAGS = {"place.use_bb", "place.macro_place_flag"}
@@ -132,11 +133,19 @@ def parse_value(raw: str, schema: ParamSchema) -> object:
 def validate_value(
     value: object, schema: ParamSchema, pdk: str | None = None, *, resolved: bool = False
 ) -> list[str]:
-    """Validate edits strictly and allow the unset RC sentinel in resolved records.
+    """Validate edits strictly and allow unset defaults in resolved records.
 
     Absent placement RC fields are represented by zero in historical projections.
     An explicit zero would make the placement RC model invalid.
     """
+    if schema.param == "emir.technology_file_path":
+        _, error = validate_schema_type(value, schema)
+        if error:
+            return [error]
+        if resolved and value == "":
+            return []
+        problem = technology_file_problem(value)
+        return [problem] if problem else []
     if is_placement_wire_value(schema):
         number, error = validate_schema_type(value, schema)
         if error:
