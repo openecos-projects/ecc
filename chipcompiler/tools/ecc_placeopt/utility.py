@@ -6,9 +6,19 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+
+from chipcompiler.diagnostics.core.model import ToolInvocationError
+from chipcompiler.runtime.protocol.invocation import InvocationSpec
+from chipcompiler.runtime.protocol.termination import (
+    get_active_attempt_id,
+    get_active_upstream_generations,
+)
+from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner
+from chipcompiler.runtime.supervisor.observation import new_attempt_id
 
 _BINARY = "ecc-placeopt"
 
@@ -102,19 +112,29 @@ class PlaceOptCapabilities:
 
 def _version_line(binary: Path) -> str:
     try:
-        probe = subprocess.run(
-            [str(binary), "--version"],
-            env=sanitized_subprocess_env(),
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=5,
-            text=True,
-            errors="replace",
-            check=True,
-        )
-    except (OSError, subprocess.SubprocessError):
+        with tempfile.TemporaryDirectory(prefix="ecc-placeopt-probe-") as scratch:
+            spec = InvocationSpec(
+                argv=(str(binary), "--version"),
+                cwd=Path(scratch),
+                env=sanitized_subprocess_env(),
+                inherit_env=False,
+                step_id="placement",
+                step_kind="placement",
+                capability="placement.global@1",
+                tool_id="placeopt",
+                tool_version="unknown",
+                attempt_id=get_active_attempt_id() or new_attempt_id(),
+                upstream_generation_ids=get_active_upstream_generations(),
+                invocation_id="placeopt_version_probe",
+                timeout_sec=5,
+                log_dir=Path(scratch),
+            )
+            report = ProcessManagedToolRunner(merge_stderr=False, stdin_devnull=True).invoke(spec)
+            if report.timed_out or report.raw_returncode != 0:
+                return ""
+            return report.stdout_log_path.read_text(encoding="utf-8", errors="replace").strip()
+    except (OSError, ToolInvocationError, subprocess.SubprocessError):
         return ""
-    return probe.stdout.strip()
 
 
 def probe_capabilities(binary: Path | str | None = None) -> PlaceOptCapabilities:

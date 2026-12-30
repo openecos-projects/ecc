@@ -1,12 +1,14 @@
 import os
-import subprocess
 import sys
+from dataclasses import replace
 from unittest.mock import Mock
 
 import pytest
 
+from chipcompiler.diagnostics.core.model import ToolInvocationError
 from chipcompiler.tools.ecc_placeopt import utility
 from chipcompiler.tools.ecc_placeopt.utility import PlaceOptCapabilities
+from test.tools.managed import completed
 
 pytestmark = pytest.mark.usefixtures("isolated_runtime")
 
@@ -72,9 +74,14 @@ def test_sanitized_env_strips_loader_python_and_parent_channels(parent_env):
     assert base == {**parent_env, "PATH": "/bin"}
 
 
-def test_manifest_takes_precedence_over_version_probe(installed_binary, monkeypatch):
-    run = Mock(side_effect=AssertionError("unnecessary version probe"))
-    monkeypatch.setattr(subprocess, "run", run)
+@pytest.fixture
+def probe_runner(monkeypatch, managed):
+    factory = Mock(return_value=managed)
+    monkeypatch.setattr(utility, "ProcessManagedToolRunner", factory)
+    return factory
+
+
+def test_manifest_takes_precedence_over_version_probe(installed_binary, probe_runner):
     manifest = installed_binary.parents[1] / "share/ecc-placeopt/build-manifest.json"
     manifest.write_text(
         '{"version":"1.8.2","sta_backends":["opensta","ista_inc"],'
@@ -93,7 +100,7 @@ def test_manifest_takes_precedence_over_version_probe(installed_binary, monkeypa
         ecc_tools_commit="abc",
         cuda_enabled=True,
     )
-    run.assert_not_called()
+    probe_runner.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -104,21 +111,46 @@ def test_manifest_takes_precedence_over_version_probe(installed_binary, monkeypa
         ("unknown build", "unknown", False),
     ],
 )
-def test_version_probe(binary, monkeypatch, line, version, cuda):
-    run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=line))
-    monkeypatch.setattr(subprocess, "run", run)
+def test_version_probe(binary, monkeypatch, parent_env, probe_runner, line, version, cuda):
+    for key, value in parent_env.items():
+        monkeypatch.setenv(key, value)
+
+    def invoke(spec):
+        report = completed(spec)
+        report.stdout_log_path.write_text(line + "\n", encoding="utf-8")
+        return report
+
+    runner = probe_runner.return_value
+    runner.invoke.side_effect = invoke
     assert utility.probe_capabilities() == PlaceOptCapabilities(version=version, cuda_enabled=cuda)
-    run.assert_called_once()
-    assert run.call_args.args == ([str(binary), "--version"],)
+    probe_runner.assert_called_once_with(merge_stderr=False, stdin_devnull=True)
+    runner.invoke.assert_called_once()
+    (spec,) = runner.invoke.call_args.args
+    assert spec.argv == (str(binary), "--version")
+    assert spec.inherit_env is False
+    assert parent_env.keys().isdisjoint(spec.env)
+    assert spec.cwd == spec.log_dir
+    assert not spec.cwd.exists()
 
 
-def test_absent_runtime_has_safe_defaults(monkeypatch):
-    run = Mock()
-    monkeypatch.setattr(subprocess, "run", run)
+def test_absent_runtime_has_safe_defaults(probe_runner):
     assert utility.probe_capabilities() == PlaceOptCapabilities()
-    run.assert_not_called()
+    probe_runner.assert_not_called()
 
 
-def test_unresponsive_version_probe_is_safe(binary, monkeypatch):
-    monkeypatch.setattr(subprocess, "run", Mock(side_effect=subprocess.TimeoutExpired("probe", 5)))
+@pytest.mark.parametrize("failure", ["timeout", "nonzero", "missing_log"])
+def test_unresponsive_version_probe_is_safe(binary, probe_runner, failure):
+    def invoke(spec):
+        report = completed(spec, code=1 if failure == "nonzero" else 0)
+        if failure != "missing_log":
+            report.stdout_log_path.write_text("ecc-placeopt 1.2.3 CUDA=on")
+        return replace(report, timed_out=failure == "timeout")
+
+    probe_runner.return_value.invoke.side_effect = invoke
+    assert utility.probe_capabilities(binary) == PlaceOptCapabilities()
+
+
+@pytest.mark.parametrize("error", [OSError(), ToolInvocationError("tool.failed", "probe failed")])
+def test_version_probe_invocation_error_is_safe(binary, probe_runner, error):
+    probe_runner.return_value.invoke.side_effect = error
     assert utility.probe_capabilities(binary) == PlaceOptCapabilities()
