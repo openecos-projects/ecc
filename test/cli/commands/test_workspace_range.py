@@ -111,7 +111,20 @@ def test_fresh_workspace_requires_a_complete_flow_range(
     assert not (Path(project_dir) / "project.json").exists()
 
 
-def test_flow_range_rejects_overwrite(tmp_path, capsys, create_cli_project, plain_records):
+def test_overwrite_replaces_existing_workspace_with_fresh_range(
+    create_cli_project, create_flow_json, flow_mocks
+):
+    project = create_cli_project()
+    create_flow_json(str(Path(project) / "ws"))
+    args = ["run", "--project", project, "--workspace", "ws", "--overwrite"]
+    assert cli_main.run([*args, "--from", "synthesis", "--to", "synthesis"]) == 0
+    assert flow_mocks.capture["create_kwargs"]["flow_config"] == {
+        "start_step": "synthesis",
+        "end_step": "synthesis",
+    }
+
+
+def test_new_flow_range_rejects_overwrite(tmp_path, capsys, create_cli_project, plain_records):
     project_dir = create_cli_project()
 
     rc = cli_main.run(

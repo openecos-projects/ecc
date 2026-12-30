@@ -128,32 +128,15 @@ def half_range_error(from_step: str, *, fresh_target: bool) -> CommandResult:
 
 def selector_error(command_input) -> CommandResult | None:
     """Validate mutually exclusive CLI run selectors and range-pair rules."""
-    if (
-        command_input.to_step is not None
-        and command_input.from_step is None
-        and not command_input.resume
-    ):
+    start = command_input.from_step is not None
+    end = command_input.to_step is not None
+    only = command_input.only is not None
+    if command_input.overwrite and (command_input.resume or only):
+        return CommandResult.err([{"kind": "error", "error": "selector_conflict"}])
+    if end and not start and not command_input.resume:
         return CommandResult.err([{"kind": "error", "error": "flow_range_requires_pair"}])
-    if command_input.from_step is not None and command_input.to_step is not None:
-        if any(
-            (
-                command_input.resume,
-                command_input.only is not None,
-                command_input.force,
-                command_input.preset,
-                command_input.overwrite,
-            )
-        ):
-            return CommandResult.err([{"kind": "error", "error": "selector_conflict"}])
-    elif (
-        sum(
-            (
-                command_input.resume,
-                command_input.from_step is not None,
-                command_input.only is not None,
-            )
-        )
-        > 1
+    if sum((command_input.resume, start, only)) > 1 or (
+        start and end and (command_input.force or command_input.preset)
     ):
         return CommandResult.err([{"kind": "error", "error": "selector_conflict"}])
     if command_input.force and command_input.only is None:

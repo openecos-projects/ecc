@@ -458,6 +458,8 @@ class TestWorkspaceRun:
     @pytest.mark.parametrize(
         "argv,error",
         [
+            (["--workspace", "w", "--resume", "--overwrite"], "selector_conflict"),
+            (["--workspace", "w", "--only", "cts", "--overwrite"], "selector_conflict"),
             (["--workspace", "w", "--resume", "--only", "placement"], "selector_conflict"),
             (["--workspace", "w", "--from", "placement", "--only", "cts"], "selector_conflict"),
             (["--workspace", "w", "--from", "placement", "--resume"], "selector_conflict"),

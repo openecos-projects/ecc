@@ -466,7 +466,8 @@ def _run_project(
     warning_records = layer_warnings + warning_records
 
     flow_json = os.path.join(run_dir, "home", "flow.json")
-    fresh_target = not os.path.exists(flow_json) or command_input.overwrite
+    has_ledger = os.path.exists(flow_json)
+    fresh_target = not has_ledger or command_input.overwrite
     # `workspace create` (execute_flow=False) never runs a step, so its --from
     # is only ever one half of a creation range, also on an existing target.
     if (
@@ -475,6 +476,9 @@ def _run_project(
         and command_input.to_step is None
     ):
         return run_existing.half_range_error(command_input.from_step, fresh_target=fresh_target)
+    # A range can replace an existing workspace. A new range has nothing to overwrite.
+    if command_input.overwrite and command_input.from_step is not None and not has_ledger:
+        return error("selector_conflict")
     if fresh_target and (command_input.resume or command_input.only is not None):
         return error("selector_requires_workspace")
     if not fresh_target and ctx.project_state == "manifest" and cfg.manifest_driven:
