@@ -54,6 +54,7 @@ def test_a_parameter_invalidates_from_the_first_step_reading_its_field():
         "placeopt.cone_opt_windows",
         "placeopt.cone_opt_area_budget",
         "placeopt.dr_mode",
+        "placeopt.enable_wcl_setup_guard",
     )
 
     assert {param: workspace_param_step(lookup_schema(param), workspace) for param in params} == {
@@ -78,6 +79,7 @@ def test_a_parameter_invalidates_from_the_first_step_reading_its_field():
         "placeopt.enable_two_tier_hfn": "placement",
         "placeopt.cone_opt_windows": "placement",
         "placeopt.cone_opt_area_budget": "placement",
-        # DR mode is read only by routing.
+        # DR mode and the cold-corner guard affect routing only.
         "placeopt.dr_mode": "routing",
+        "placeopt.enable_wcl_setup_guard": "routing",
     }

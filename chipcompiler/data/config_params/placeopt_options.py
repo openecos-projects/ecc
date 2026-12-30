@@ -45,6 +45,7 @@ PLACEOPT_OPTIONS = (
             ("cone_opt_windows", "--cone-opt-windows"),
             ("cone_opt_area_budget", "--cone-opt-area-budget"),
             ("dr_mode", "--dr-mode"),
+            ("enable_wcl_setup_guard", "--post-gr-setup-lib"),
         )
     ),
 )

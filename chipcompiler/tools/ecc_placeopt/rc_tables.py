@@ -1,7 +1,6 @@
 """PDK-agnostic pre-route OPEN_CAPTAB discovery, temperature inference, and RC provenance."""
 
 import hashlib
-import math
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -12,7 +11,7 @@ from chipcompiler.data.types import StepEnum
 from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.utility.json import json_read_strict
 
-from .values import bool_flag, finite_float
+from .values import bool_flag, corner_temperatures, finite_float
 
 _PREROUTE_CAPTAB_SUBDIRS = ("preRoute", "preroute", "pre_route")
 _LEGACY_DIRECTIVES = frozenset({"PROCESS_VARIATION", "BASIC_CAP_TABLE", "VERSIONNUMBER"})
@@ -159,27 +158,12 @@ def _match_explicit_rcx_corner(
     return None
 
 
-def _parse_corner_temperatures(raw: object) -> list[float]:
-    temps: list[float] = []
-    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-        val = float(raw)
-        if math.isfinite(val):
-            temps.append(val)
-    elif isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
-        for item in raw:
-            if isinstance(item, (int, float)) and not isinstance(item, bool):
-                val = float(item)
-                if math.isfinite(val):
-                    temps.append(val)
-    return temps
-
-
 def _sta_corner_temperature(groups: Sequence[Mapping[str, Any]], corner: str) -> float | None:
     target = corner.strip().upper()
     for group in groups:
         if str(group.get("corner", "")).strip().upper() != target:
             continue
-        temps = _parse_corner_temperatures(group.get("temperature"))
+        temps = corner_temperatures(group.get("temperature"))
         if temps:
             return temps[0]
     return None
@@ -207,7 +191,7 @@ def _resolve_temperatures(
     if late is not None and late_temp is None:
         late_temp = _sta_corner_temperature(groups, selected_setup_corner or "MAX")
         if late_temp is None and late_corner_cfg is not None:
-            temps = _parse_corner_temperatures(late_corner_cfg.get("temperature"))
+            temps = corner_temperatures(late_corner_cfg.get("temperature"))
             if temps:
                 late_temp = max(temps)
         if late_temp is None:
@@ -215,7 +199,7 @@ def _resolve_temperatures(
     if early is not None and early_temp is None:
         early_temp = _sta_corner_temperature(groups, "MIN")
         if early_temp is None and early_corner_cfg is not None:
-            temps = _parse_corner_temperatures(early_corner_cfg.get("temperature"))
+            temps = corner_temperatures(early_corner_cfg.get("temperature"))
             if temps:
                 early_temp = min(temps)
         if early_temp is None:

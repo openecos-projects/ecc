@@ -18,6 +18,8 @@ from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.data.workspace.sta_liberty import select_liberty_group
 from chipcompiler.utility.json import JsonReadError, json_read_strict
 
+from .values import corner_temperatures
+
 _IO = re.compile(
     r"(?P<family>.+)_(?P<process>tt|ss|ff)_v(?P<core>\d+p\d+)_v(?P<io>\d+p\d+)"
     r"_(?P<temp>m?\d+)c_nldm\.lib"
@@ -291,28 +293,44 @@ def _setup_corner_preferences(config: Mapping[str, Any]) -> tuple[list[str], str
     return corners, rc_corner.strip()
 
 
+def _setup_corner_libs(
+    pdk: PDK, groups: list[dict], corner: str, rc_corner: str
+) -> tuple[list[Path], dict | None]:
+    if not any(group.get("corner") == corner for group in groups):
+        return [], None
+    group = select_liberty_group(groups, corner, rc_corner)
+    if group is None or not (libs := _group_paths(group, include_min=False)):
+        return [], None
+    io_additions = _io_additions(pdk, libs, corner, stage="setup")
+    macro_overrides = _supplemental_macro_overrides(pdk.libs, _all_sta_liberty_paths(groups), libs)
+    return dedup_paths([*libs, *io_additions, *macro_overrides]), group
+
+
 def select_setup_libs(
     workspace: Workspace, groups: list[dict], config: Mapping[str, Any]
 ) -> tuple[list[Path], str | None]:
     corners, rc_corner = _setup_corner_preferences(config)
-    selected_corner: str | None = None
-    selected_group: dict[str, Any] | None = None
     for corner in corners:
-        if not any(group.get("corner") == corner for group in groups):
-            continue
-        group = select_liberty_group(groups, corner, rc_corner)
-        if group is not None and _group_paths(group, include_min=False):
-            selected_corner = corner
-            selected_group = group
-            break
-    if selected_group is None or selected_corner is None:
-        return dedup_paths([Path(path) for path in workspace.pdk.libs if path]), None
+        libs, _ = _setup_corner_libs(workspace.pdk, groups, corner, rc_corner)
+        if libs:
+            return libs, corner
+    return dedup_paths([Path(path) for path in workspace.pdk.libs if path]), None
 
-    libs = _group_paths(selected_group, include_min=False)
-    io_additions = _io_additions(workspace.pdk, libs, selected_corner, stage="setup")
-    all_sta_paths = _all_sta_liberty_paths(groups)
-    macro_overrides = _supplemental_macro_overrides(workspace.pdk.libs, all_sta_paths, libs)
-    return dedup_paths([*libs, *io_additions, *macro_overrides]), selected_corner
+
+def select_secondary_setup_libs(
+    workspace: Workspace,
+    groups: list[dict],
+    primary_corner: str | None,
+    config: Mapping[str, Any],
+) -> tuple[list[Path], float | None]:
+    if (primary_corner or "").strip().upper() != "MAX":
+        return [], None
+    _, rc_corner = _setup_corner_preferences(config)
+    libs, group = _setup_corner_libs(workspace.pdk, groups, "WCL", rc_corner)
+    if group is None:
+        return [], None
+    temps = corner_temperatures(group.get("temperature"))
+    return libs, temps[0] if temps else -40.0
 
 
 def select_min_libs(workspace: Workspace, groups: list[dict], config: dict) -> list[Path]:

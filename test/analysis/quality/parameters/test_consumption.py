@@ -132,6 +132,13 @@ def _publish(ws, folder, attempt, files):
         ("cts", "timing_opt.hold_margin", "--hold-margin", "hold_margin_effective_ns", 0.09),
         ("routing", "timing_opt.hold_margin", "--hold-margin", "hold_margin_effective_ns", 0.09),
         ("routing", "placeopt.dr_mode", "--dr-mode", "dr_mode", "fresh"),
+        (
+            "routing",
+            "placeopt.enable_wcl_setup_guard",
+            "--post-gr-setup-lib",
+            "enable_wcl_setup_guard",
+            True,
+        ),
         ("routing", "route.bottom_layer", "--min-route-layer", "gpugr_bottom_routing_layer", "M2"),
         ("routing", "route.top_layer", "--max-route-layer", "gpugr_top_routing_layer", "M7"),
     ],

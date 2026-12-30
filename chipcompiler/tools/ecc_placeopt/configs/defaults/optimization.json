@@ -23,7 +23,8 @@
     "enable_two_tier_hfn": true,
     "cone_opt_windows": 2,
     "cone_opt_area_budget": 0.03,
-    "dr_mode": "resident"
+    "dr_mode": "resident",
+    "enable_wcl_setup_guard": true
   },
   "cts_legalization": {
     "cell_padding_sites": 1,

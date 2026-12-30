@@ -1,6 +1,7 @@
 """Strict numeric and boolean parsers shared by PlaceOpt config/CLI builders."""
 
 import math
+from collections.abc import Sequence
 
 UINT32_MAX = 0xFFFFFFFF
 
@@ -43,3 +44,12 @@ def bool_flag(value: object, *, field_name: str) -> bool:
     if isinstance(value, int) and value in (0, 1):
         return bool(value)
     raise ValueError(f"ecc-placeopt {field_name} must be a bool or 0/1, got {value!r}")
+
+
+def corner_temperatures(raw: object) -> list[float]:
+    items = raw if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)) else (raw,)
+    return [
+        float(item)
+        for item in items
+        if isinstance(item, (int, float)) and not isinstance(item, bool) and math.isfinite(item)
+    ]

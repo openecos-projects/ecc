@@ -97,6 +97,7 @@ class PlaceOptCapabilities:
     profile: str = ""
     ecc_tools_commit: str = ""
     ecc_tools_placeopt_api_version: int = 0
+    supports_post_gr_setup_temp_c: bool = True
 
 
 def _version_line(binary: Path) -> str:
@@ -137,6 +138,7 @@ def probe_capabilities(binary: Path | str | None = None) -> PlaceOptCapabilities
         profile=data.get("profile", ""),
         ecc_tools_commit=data.get("ecc_tools_commit", ""),
         ecc_tools_placeopt_api_version=api_version,
+        supports_post_gr_setup_temp_c=bool(data.get("supports_post_gr_setup_temp_c", True)),
     )
 
 

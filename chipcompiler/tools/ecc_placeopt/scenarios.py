@@ -17,9 +17,11 @@ from .liberty import (
 from .liberty import (
     liberty_groups,
     select_min_libs,
+    select_secondary_setup_libs,
     select_setup_libs,
 )
 from .rc_tables import resolve_rc_tables
+from .values import bool_flag
 
 
 @dataclass(frozen=True)
@@ -36,6 +38,14 @@ class ScenarioInputs:
     vt_suffixes: tuple[str, ...] = ()
     hold_margin_ns: float = 0.1
     rc_provenance: dict[str, Any] = field(default_factory=dict)
+    secondary_setup_libs: tuple[Path, ...] = ()
+    secondary_setup_temp_c: float | None = None
+
+
+def wcl_setup_guard_enabled(native: Mapping[str, Any]) -> bool:
+    return bool_flag(
+        native.get("enable_wcl_setup_guard", True), field_name="enable_wcl_setup_guard"
+    )
 
 
 def optimization_baseline(workspace: Workspace) -> dict[str, Any]:
@@ -63,6 +73,15 @@ def build_scenario_inputs(
     libs = tuple(setup_libs)
     require_installed_liberty(libs)
 
+    sec_libs: list[Path] = []
+    sec_temp = None
+    if wcl_setup_guard_enabled(native) and selected_setup_corner == "MAX":
+        sec_libs, sec_temp = select_secondary_setup_libs(
+            workspace, groups, selected_setup_corner, config
+        )
+        if sec_libs:
+            require_installed_liberty(sec_libs)
+
     rc = resolve_rc_tables(workspace, groups, selected_setup_corner, native)
 
     hold_stage = config.get("hold_stage")
@@ -82,6 +101,8 @@ def build_scenario_inputs(
 
     return ScenarioInputs(
         setup_libs=libs,
+        secondary_setup_libs=tuple(sec_libs),
+        secondary_setup_temp_c=sec_temp if sec_libs else None,
         min_libs=tuple(select_min_libs(workspace, groups, config)),
         sdc_path=sdc,
         late_captbl=rc.late_captbl,

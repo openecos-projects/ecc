@@ -79,6 +79,7 @@ def test_manifest_takes_precedence_over_version_probe(installed_binary, monkeypa
     manifest.write_text(
         '{"version":"1.8.2","sta_backends":["opensta","ista_inc"],'
         '"supports_clock_policy":true,"supports_progress_jsonl":true,'
+        '"supports_post_gr_setup_temp_c":false,'
         '"profile":"fast","ecc_tools_commit":"abc","cuda_enabled":true}'
     )
     assert utility.probe_capabilities() == PlaceOptCapabilities(
@@ -87,6 +88,7 @@ def test_manifest_takes_precedence_over_version_probe(installed_binary, monkeypa
         opensta_linked=True,
         supports_clock_policy=True,
         supports_progress_jsonl=True,
+        supports_post_gr_setup_temp_c=False,
         profile="fast",
         ecc_tools_commit="abc",
         cuda_enabled=True,

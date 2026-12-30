@@ -24,6 +24,7 @@ _PLACEOPT_MODEL_INPUTS = (
     ("placeopt", "auto_captbl"),
     ("placeopt", "early_mode"),
     ("placeopt", "allow_rc_fallback"),
+    ("placeopt", "enable_wcl_setup_guard"),
 )
 _MODEL_INPUTS = (
     _VT_SUFFIXES,
@@ -247,5 +248,16 @@ SCHEMAS = (
             to_parameter=_normalize_dr_mode,
         ),
         choices=("resident", "fresh", "verified-native-gr", "verified_native_gr"),
+    ),
+    config_param(
+        "placeopt.enable_wcl_setup_guard",
+        "optimization",
+        ("placeopt", "enable_wcl_setup_guard"),
+        default=True,
+        applies="routing",
+        description=(
+            "Enable WCL cold-corner post-GR setup guard during PlaceOpt OpenSTA routing "
+            "when primary setup corner is MAX."
+        ),
     ),
 )

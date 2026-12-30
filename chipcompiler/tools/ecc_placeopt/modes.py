@@ -23,7 +23,7 @@ from .config import (
     step_routing_config_path,
     validate_rt_thread_number,
 )
-from .scenarios import ScenarioInputs
+from .scenarios import ScenarioInputs, wcl_setup_guard_enabled
 from .utility import PlaceOptCapabilities
 from .values import UINT32_MAX, bool_flag, finite_float, positive_int
 
@@ -104,6 +104,17 @@ def _scenario_args(inputs: ScenarioInputs) -> list[str]:
     ):
         if value is not None:
             args.extend((flag, str(value)))
+    return args
+
+
+def _post_gr_setup_args(inputs: ScenarioInputs, capabilities: PlaceOptCapabilities) -> list[str]:
+    if not inputs.secondary_setup_libs or inputs.sdc_path is None:
+        return []
+    args = ["--post-gr-setup-sdc", str(inputs.sdc_path)]
+    for lib in inputs.secondary_setup_libs:
+        args.extend(("--post-gr-setup-lib", str(lib)))
+    if inputs.secondary_setup_temp_c is not None and capabilities.supports_post_gr_setup_temp_c:
+        args.extend(("--post-gr-setup-temp-c", str(inputs.secondary_setup_temp_c)))
     return args
 
 
@@ -389,6 +400,11 @@ def build_invocation_plan(
         qor_flags, qor_effective = _placement_qor_args(native, sta)
         args.extend(qor_flags)
         extra_effective.update(qor_effective)
+    if mode == PlaceOptRunMode.ROUTE_OPT_UNIFIED:
+        enable_wcl_setup_guard = wcl_setup_guard_enabled(native)
+        extra_effective["enable_wcl_setup_guard"] = enable_wcl_setup_guard
+        if enable_wcl_setup_guard and sta == "opensta":
+            args.extend(_post_gr_setup_args(scenarios, capabilities))
     if progress_jsonl is not None:
         args.extend(("--progress-jsonl", str(progress_jsonl)))
     if clock_tree_out_dir is not None:

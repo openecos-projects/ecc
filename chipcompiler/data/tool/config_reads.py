@@ -114,6 +114,7 @@ PLACEOPT_READS: dict[str, tuple[ConfigRead, ...]] = {
         ConfigRead("routing"),
         *_PLACEOPT_SHARED_OPT_READS,
         ConfigRead("optimization", ("placeopt", "dr_mode")),
+        ConfigRead("optimization", ("placeopt", "enable_wcl_setup_guard")),
         ConfigRead("rcx", ("corners",)),
         ConfigRead("sta"),
     ),

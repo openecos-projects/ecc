@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -9,6 +10,7 @@ from chipcompiler.data.types import StepEnum
 from chipcompiler.runtime.protocol.termination import active_attempt_id
 from chipcompiler.runtime.spi.tool import active_managed_runner
 from chipcompiler.tools.ecc_placeopt import adapter
+from chipcompiler.tools.ecc_placeopt.liberty import select_secondary_setup_libs
 from chipcompiler.tools.ecc_placeopt.modes import build_invocation_plan
 from chipcompiler.tools.ecc_placeopt.scenarios import ScenarioInputs, build_scenario_inputs
 from chipcompiler.tools.ecc_placeopt.utility import PlaceOptCapabilities
@@ -154,6 +156,7 @@ def test_certified_three_stage_cli_defaults_and_opensta_phase2_gating(workspace,
     [
         ("routing", {"placeopt": {"dr_mode": "skip"}}, "dr_mode"),
         ("routing", {"placeopt": {"dr_mode": "none"}}, "dr_mode"),
+        ("routing", {"placeopt": {"enable_wcl_setup_guard": "false"}}, "enable_wcl_setup_guard"),
         ("placement", {"max_fanout": 0}, "max_fanout"),
         ("placement", {"max_fanout": -4}, "max_fanout"),
         ("placement", {"max_fanout": True}, "max_fanout"),
@@ -205,6 +208,31 @@ def test_certified_flags_recorded_in_parameter_consumption_receipt(
     assert by_param["placeopt.enable_two_tier_hfn"] == ("--enable-two-tier-hfn", True)
     assert by_param["placeopt.cone_opt_windows"] == ("--cone-opt-windows", 2)
     assert by_param["placeopt.cone_opt_area_budget"] == ("--cone-opt-area-budget", 0.03)
+
+
+def test_wcl_guard_routing_consumption(
+    workspace, make_step, tool, placement_runner, db_engine, installed_binary, placement_telemetry
+):
+    manifest = installed_binary.parents[1] / "share/ecc-placeopt/build-manifest.json"
+    manifest.write_text(json.dumps({"version": "2.3.1", "opensta_linked": True}))
+    workspace.pdk.sdc = workspace.directory / "design.sdc"
+    workspace.pdk.sdc.touch()
+    groups = [
+        {"corner": corner, "path": [str(workspace.pdk.root / f"{corner}.lib")]}
+        for corner in ("MAX", "WCL")
+    ]
+    workspace.config["sta"].write_text(json.dumps({"liberty": groups}))
+    step = make_step("routing")
+    placement_telemetry["terminal_stage"] = "detailed_route"
+    with active_attempt_id("attempt"), active_managed_runner(placement_runner):
+        report = adapter.execute_workspace_step(tool, workspace, step, None)
+    assert report.status == "ok"
+    receipt = json.loads((step.directory / "analysis/parameter-consumption.v1.json").read_text())
+    assert [
+        (row["cli_flag"], row["value"])
+        for row in receipt["records"]
+        if row["param"] == "placeopt.enable_wcl_setup_guard"
+    ] == [("--post-gr-setup-lib", True)]
 
 
 def test_pdk_override_macro_and_io_hold_libs_preserved(workspace, step):
@@ -315,6 +343,13 @@ def test_late_libs_prefer_configured_setup_corner_match_ss_io_and_block_ss_leaka
     inputs_max = build_scenario_inputs(workspace, step, optimization=opt_max)
     assert inputs_max.setup_libs == (std_ss, sram_ss, io_ss, pll_lib)
     assert inputs_max.min_libs == (std_ff, sram_ff, io_ff, pll_lib)
+    assert inputs_max.secondary_setup_libs == (std_wcl, sram_ss, io_wcl, pll_lib)
+    assert inputs_max.secondary_setup_temp_c == -40.0
+
+    disabled = {**opt_max, "placeopt": {"enable_wcl_setup_guard": False}}
+    assert build_scenario_inputs(workspace, step, disabled) == replace(
+        inputs_max, secondary_setup_libs=(), secondary_setup_temp_c=None
+    )
 
     # Case 2: setup_stage targets WCL_m40/Cworst -> picks WCL stdcell & matching -40C SS IO.
     opt_wcl = {
@@ -323,6 +358,12 @@ def test_late_libs_prefer_configured_setup_corner_match_ss_io_and_block_ss_leaka
     }
     inputs_wcl = build_scenario_inputs(workspace, step, optimization=opt_wcl)
     assert inputs_wcl.setup_libs == (std_wcl, sram_ss, io_wcl, pll_lib)
+    assert (inputs_wcl.secondary_setup_libs, inputs_wcl.secondary_setup_temp_c) == ((), None)
+
+    opt_typ = {**opt_max, "setup_stage": {"global_routing_rc": {"corner": "TYP/Cworst"}}}
+    inputs_typ = build_scenario_inputs(workspace, step, opt_typ)
+    assert inputs_typ.setup_libs == (std_tt, sram_tt, io_tt, pll_lib)
+    assert (inputs_typ.secondary_setup_libs, inputs_typ.secondary_setup_temp_c) == ((), None)
 
     # Case 3: default ICS55 v2 workspace has SS stdcell in pdk.libs; must never leak into min_libs.
     workspace.pdk.libs = [std_ss, pll_lib]
@@ -340,6 +381,89 @@ def test_late_libs_prefer_configured_setup_corner_match_ss_io_and_block_ss_leaka
     inputs_single = build_scenario_inputs(workspace, step, optimization=opt_max)
     assert inputs_single.setup_libs == (std_tt, pll_lib)
     assert inputs_single.min_libs == ()
+
+
+@pytest.mark.parametrize(
+    ("temperature", "expected"),
+    [(-35, -35.0), ([True, float("inf"), float("nan"), 0, -30], 0.0), ([], -40.0), (None, -40.0)],
+)
+def test_secondary_setup_uses_matching_rc_group_temperature(workspace, temperature, expected):
+    cold = workspace.pdk.root / "cold.lib"
+    workspace.pdk.libs = []
+    groups = [
+        {"corner": "WCL", "path": ["generic.lib"], "temperature": -25},
+        {
+            "corner": "WCL",
+            "rc_corner": "Cworst",
+            "temperature": temperature,
+            "path": [str(cold), str(cold)],
+            "min_path": ["early.lib"],
+        },
+    ]
+    config = {"setup_stage": {"global_routing_rc": {"corner": "MAX_125/Cworst"}}}
+    assert select_secondary_setup_libs(workspace, groups, " max ", config) == ([cold], expected)
+
+
+def test_scenario_rejects_invalid_wcl_guard(workspace, step):
+    with pytest.raises(ValueError, match="enable_wcl_setup_guard"):
+        build_scenario_inputs(workspace, step, {"placeopt": {"enable_wcl_setup_guard": "false"}})
+
+
+@pytest.fixture
+def cold_setup(workspace):
+    root = workspace.pdk.root
+    return ScenarioInputs(
+        sdc_path=root / "design.sdc",
+        secondary_setup_libs=(root / "cold.lib", root / "io.lib"),
+        secondary_setup_temp_c=-40.0,
+    )
+
+
+@pytest.mark.parametrize("supports_temp", [True, False])
+def test_opensta_routing_wcl_guard(workspace, make_step, cold_setup, supports_temp):
+    caps = replace(_opensta_caps(), supports_post_gr_setup_temp_c=supports_temp)
+    plan = build_invocation_plan(
+        workspace,
+        make_step("routing"),
+        binary="ecc-placeopt",
+        placement_config={},
+        optimization_config=workspace.config["optimization"],
+        scenarios=cold_setup,
+        capabilities=caps,
+    )
+    assert _options(plan, "--mode") == ["route_opt_unified"]
+    assert plan.effective_params["enable_wcl_setup_guard"] is True
+    assert _options(plan, "--post-gr-setup-sdc") == [str(cold_setup.sdc_path)]
+    assert _options(plan, "--post-gr-setup-lib") == list(map(str, cold_setup.secondary_setup_libs))
+    assert _options(plan, "--post-gr-setup-temp-c") == (["-40.0"] if supports_temp else [])
+
+
+@pytest.mark.parametrize(
+    ("stage", "native", "overrides"),
+    [
+        ("placement", {}, {}),
+        ("cts", {}, {}),
+        ("routing", {"sta_backend": "ista_inc"}, {}),
+        ("routing", {"enable_wcl_setup_guard": False}, {}),
+        ("routing", {}, {"sdc_path": None}),
+        ("routing", {}, {"secondary_setup_libs": ()}),
+    ],
+)
+def test_wcl_guard_omitted(workspace, make_step, cold_setup, stage, native, overrides):
+    plan = build_invocation_plan(
+        workspace,
+        make_step(stage),
+        binary="ecc-placeopt",
+        placement_config={"target_density": 0.6},
+        optimization_config={"placeopt": native},
+        scenarios=replace(cold_setup, **overrides),
+        capabilities=_opensta_caps(),
+    )
+    assert not any(arg.startswith("--post-gr-setup-") for arg in plan.argv)
+    if stage == "routing":
+        assert plan.effective_params["enable_wcl_setup_guard"] is native.get(
+            "enable_wcl_setup_guard", True
+        )
 
 
 def test_rcx_preroute_captab_auto_discovery_temperature_and_provenance(workspace, make_step):
