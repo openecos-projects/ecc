@@ -16,6 +16,7 @@ from chipcompiler.runtime.spi.tool import (
     safe_run_extractor,
 )
 from chipcompiler.tools.ecc.extractor import EccDiagnosticExtractor
+from chipcompiler.utility.version import ecc_version
 
 
 class EccToolAdapter:
@@ -31,7 +32,7 @@ class EccToolAdapter:
             available = bool(ecc_pkg.is_eda_exist())
         except Exception as exc:
             return ProbeReport(available=False, tool_id=self.manifest.tool_id, reason=str(exc))
-        return ProbeReport(available, self.manifest.tool_id, tool_version="0.1.0-alpha")
+        return ProbeReport(available, self.manifest.tool_id, tool_version=ecc_version())
 
     def prepare(self, request: Mapping[str, Any], inputs: Mapping[str, Any]) -> PreparedStep:
         staging_dir = Path(str(request["staging_dir"]))
@@ -48,7 +49,7 @@ class EccToolAdapter:
                     step_kind=str(request.get("step_kind", step_id)),
                     capability=str(request.get("capability", "routing.detailed@1")),
                     tool_id=self.manifest.tool_id,
-                    tool_version=str(request.get("tool_version", "0.1.0-alpha")),
+                    tool_version=str(request.get("tool_version", ecc_version())),
                     attempt_id=attempt_id,
                     invocation_id=str(request.get("invocation_id", "inv_01")),
                     expects_tool_result_json=True,

@@ -192,3 +192,15 @@ def test_catalog_preserves_workspace_and_project_context():
         enrich_error_record(record)["next_cmd"]
         == "ecc status --project '/p dir' --workspace 'foo;bar'"
     )
+
+
+def test_diagnostic_producer_defaults_to_installed_ecc_version():
+    from chipcompiler.diagnostics.core.model import build_diagnostic_record
+    from chipcompiler.utility.version import ecc_version
+
+    record = build_diagnostic_record(code="source.invalid", summary="Bad source")
+    assert record["producer"]["tool_version"] == ecc_version()
+    explicit = build_diagnostic_record(
+        code="source.invalid", summary="Bad source", tool_version="2"
+    )
+    assert explicit["producer"]["tool_version"] == "2"
