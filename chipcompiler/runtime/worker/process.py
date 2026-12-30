@@ -1,6 +1,7 @@
 """Small process primitives for one-shot native workers."""
 
 import json
+import math
 import os
 import signal
 import subprocess
@@ -15,7 +16,22 @@ from chipcompiler.utility.file import write_text_atomic
 
 _POLL_SECONDS = 1.0
 _TERMINATE_TIMEOUT_SECONDS = 5.0
+_DEFAULT_WATCHDOG_STARTUP_TIMEOUT_SECONDS = 30.0
+_WATCHDOG_STARTUP_TIMEOUT_ENV = "ECC_WORKER_STARTUP_TIMEOUT_S"
 _PROC_ROOT = Path("/proc")
+
+
+def _watchdog_startup_timeout_seconds() -> float:
+    raw = os.environ.get(_WATCHDOG_STARTUP_TIMEOUT_ENV)
+    if raw is None:
+        return _DEFAULT_WATCHDOG_STARTUP_TIMEOUT_SECONDS
+    try:
+        parsed = float(raw)
+    except ValueError:
+        return _DEFAULT_WATCHDOG_STARTUP_TIMEOUT_SECONDS
+    if not math.isfinite(parsed) or parsed <= 0.0:
+        return _DEFAULT_WATCHDOG_STARTUP_TIMEOUT_SECONDS
+    return parsed
 
 
 def worker_command(module: str) -> list[str]:
@@ -212,10 +228,11 @@ def _start_parent_death_watchdog():
         raise
     child_channel.close()
     try:
-        if not parent_channel.poll(5.0):
+        startup_timeout = _watchdog_startup_timeout_seconds()
+        if not parent_channel.poll(startup_timeout):
             process.kill()
             process.join()
-            raise RuntimeError("worker watchdog did not arm within 5 seconds")
+            raise RuntimeError(f"worker watchdog did not arm within {startup_timeout:g} seconds")
         parent_channel.recv()
     except BaseException:
         parent_channel.close()
