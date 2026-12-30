@@ -435,8 +435,8 @@ def _validate_selector_attribution(
         raise ValueError(f"trace record {index} resolved_objects does not match its selector rows")
     if any(row.resolved_count != len(row.resolved_objects) for row in resolutions):
         raise ValueError(f"trace record {index} selector row count does not match its objects")
-    if resolutions[-1].resolved_count != resolved_count:
-        raise ValueError(f"trace record {index} resolved_count must describe the last selector")
+    if resolved_count != len(expected_objects):
+        raise ValueError(f"trace record {index} resolved_count must count the resolved objects")
 
 
 def _validate_applied_attribution(
