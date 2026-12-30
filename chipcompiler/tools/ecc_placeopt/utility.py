@@ -10,6 +10,7 @@ import tempfile
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from chipcompiler.diagnostics.core.model import ToolInvocationError
 from chipcompiler.runtime.protocol.invocation import InvocationSpec
@@ -107,7 +108,27 @@ class PlaceOptCapabilities:
     profile: str = ""
     ecc_tools_commit: str = ""
     ecc_tools_placeopt_api_version: int = 0
-    supports_post_gr_setup_temp_c: bool = True
+    supports_post_gr_setup_temp_c: bool = False
+
+
+def resolve_sta_backend(
+    native: Mapping[str, Any], capabilities: PlaceOptCapabilities | None
+) -> str:
+    requested = native.get("sta_backend")
+    if requested in (None, "", "auto"):
+        # Standalone scenario construction has no runtime to constrain auto.
+        if capabilities is None or (
+            capabilities.opensta_linked and "opensta" in capabilities.sta_backends
+        ):
+            return "opensta"
+        return capabilities.sta_backends[0]
+    sta = str(requested)
+    if capabilities and capabilities.sta_backends and sta not in capabilities.sta_backends:
+        raise ValueError(
+            f"PlaceOpt STA backend '{sta}' is not supported by the active "
+            f"ecc-placeopt runtime (available: {', '.join(capabilities.sta_backends)})"
+        )
+    return sta
 
 
 def _version_line(binary: Path) -> str:
@@ -158,7 +179,7 @@ def probe_capabilities(binary: Path | str | None = None) -> PlaceOptCapabilities
         profile=data.get("profile", ""),
         ecc_tools_commit=data.get("ecc_tools_commit", ""),
         ecc_tools_placeopt_api_version=api_version,
-        supports_post_gr_setup_temp_c=bool(data.get("supports_post_gr_setup_temp_c", True)),
+        supports_post_gr_setup_temp_c=data.get("supports_post_gr_setup_temp_c") is True,
     )
 
 

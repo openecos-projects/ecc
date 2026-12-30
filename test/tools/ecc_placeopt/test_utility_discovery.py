@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 from dataclasses import replace
@@ -79,6 +80,15 @@ def probe_runner(monkeypatch, managed):
     factory = Mock(return_value=managed)
     monkeypatch.setattr(utility, "ProcessManagedToolRunner", factory)
     return factory
+
+
+@pytest.mark.parametrize("value", [True, False, None, 1, "true", "false"])
+def test_setup_temperature_requires_explicit_boolean_opt_in(pinned_opensta_manifest, value):
+    manifest = pinned_opensta_manifest
+    data = json.loads(manifest.read_text())
+    data["supports_post_gr_setup_temp_c"] = value
+    manifest.write_text(json.dumps(data))
+    assert utility.probe_capabilities().supports_post_gr_setup_temp_c is (value is True)
 
 
 def test_manifest_takes_precedence_over_version_probe(installed_binary, probe_runner):

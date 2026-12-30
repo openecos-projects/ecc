@@ -7,8 +7,11 @@ from pathlib import Path
 from typing import Any
 
 from chipcompiler.data.pdk.profiles import require_installed_liberty
+from chipcompiler.data.types import StepEnum
 from chipcompiler.data.workspace.layout import EccStep
 from chipcompiler.data.workspace.models import Workspace
+from chipcompiler.data.workspace.sdc import is_generated_sdc
+from chipcompiler.data.workspace.timing_constraints import scenario_tcl_path, timing_scenarios
 from chipcompiler.utility.json import json_read_strict
 
 from .liberty import (
@@ -19,8 +22,10 @@ from .liberty import (
     select_min_libs,
     select_secondary_setup_libs,
     select_setup_libs,
+    setup_corner_preferences,
 )
 from .rc_tables import resolve_rc_tables
+from .utility import PlaceOptCapabilities, resolve_sta_backend
 from .values import bool_flag
 
 
@@ -40,6 +45,30 @@ class ScenarioInputs:
     rc_provenance: dict[str, Any] = field(default_factory=dict)
     secondary_setup_libs: tuple[Path, ...] = ()
     secondary_setup_temp_c: float | None = None
+    secondary_setup_sdc_path: Path | None = None
+
+
+def placeopt_section(config: Mapping[str, Any]) -> Mapping[str, Any]:
+    native = config.get("placeopt")
+    if native is not None and not isinstance(native, Mapping):
+        raise ValueError("optimization placeopt section must be an object")
+    return native or {}
+
+
+def _wcl_sdc(workspace: Workspace, step: EccStep, config: Mapping[str, Any], primary: Path) -> Path:
+    from chipcompiler.tools.ecc.execution.constraints import reads_clock_tree
+
+    if not is_generated_sdc(workspace.pdk.sdc):
+        return primary
+    scenarios = {item.rc: item for item in timing_scenarios(workspace) if item.corner == "WCL"}
+    if not scenarios:
+        return primary
+    _, rc = setup_corner_preferences(config)
+    scenario = next(
+        (scenarios[key] for key in (rc, "Cworst", "RCworst") if key in scenarios),
+        next(iter(scenarios.values())),
+    )
+    return scenario_tcl_path(workspace.directory, scenario, post_cts=reads_clock_tree(step))
 
 
 def wcl_setup_guard_enabled(native: Mapping[str, Any]) -> bool:
@@ -60,38 +89,20 @@ def min_corner_libs(workspace: Workspace) -> list[Path]:
 
 
 def build_scenario_inputs(
-    workspace: Workspace, step: EccStep, optimization: dict[str, Any] | None = None
+    workspace: Workspace,
+    step: EccStep,
+    optimization: dict[str, Any] | None = None,
+    *,
+    capabilities: PlaceOptCapabilities | None = None,
 ) -> ScenarioInputs:
     config = optimization if optimization is not None else optimization_baseline(workspace)
-    placeopt_section = config.get("placeopt")
-    if placeopt_section is not None and not isinstance(placeopt_section, Mapping):
-        raise ValueError("optimization placeopt section must be an object")
-    native: dict[str, Any] = {**config, **(placeopt_section or {})}
+    native = placeopt_section(config)
+    settings = {**config, **native}
 
     groups = liberty_groups(workspace)
     setup_libs, selected_setup_corner = select_setup_libs(workspace, groups, config)
     libs = tuple(setup_libs)
     require_installed_liberty(libs)
-
-    sec_libs: list[Path] = []
-    sec_temp = None
-    if wcl_setup_guard_enabled(native) and selected_setup_corner == "MAX":
-        sec_libs, sec_temp = select_secondary_setup_libs(
-            workspace, groups, selected_setup_corner, config
-        )
-        if sec_libs:
-            require_installed_liberty(sec_libs)
-
-    rc = resolve_rc_tables(workspace, groups, selected_setup_corner, native)
-
-    hold_stage = config.get("hold_stage")
-    default_margin = hold_stage.get("hold_margin", 0.1) if isinstance(hold_stage, Mapping) else 0.1
-    raw_margin = native.get("hold_margin_ns", default_margin)
-    if isinstance(raw_margin, bool):
-        raise ValueError("PlaceOpt hold margin must be finite and nonnegative")
-    margin = float(raw_margin)
-    if not math.isfinite(margin) or margin < 0:
-        raise ValueError("PlaceOpt hold margin must be finite and nonnegative")
 
     sdc = workspace.pdk.sdc
     if sdc:
@@ -99,10 +110,39 @@ def build_scenario_inputs(
 
         sdc = step_tcl_path(workspace, step)
 
+    sec_libs: list[Path] = []
+    sec_sdc = None
+    sec_temp = None
+    if (
+        step.name == StepEnum.ROUTING
+        and wcl_setup_guard_enabled(native)
+        and sdc is not None
+        and selected_setup_corner == "MAX"
+        and resolve_sta_backend(native, capabilities) == "opensta"
+    ):
+        sec_libs, sec_temp = select_secondary_setup_libs(
+            workspace, groups, selected_setup_corner, config
+        )
+        if sec_libs:
+            require_installed_liberty(sec_libs)
+            sec_sdc = _wcl_sdc(workspace, step, config, sdc)
+
+    rc = resolve_rc_tables(workspace, groups, selected_setup_corner, settings)
+
+    hold_stage = config.get("hold_stage")
+    default_margin = hold_stage.get("hold_margin", 0.1) if isinstance(hold_stage, Mapping) else 0.1
+    raw_margin = settings.get("hold_margin_ns", default_margin)
+    if isinstance(raw_margin, bool):
+        raise ValueError("PlaceOpt hold margin must be finite and nonnegative")
+    margin = float(raw_margin)
+    if not math.isfinite(margin) or margin < 0:
+        raise ValueError("PlaceOpt hold margin must be finite and nonnegative")
+
     return ScenarioInputs(
         setup_libs=libs,
         secondary_setup_libs=tuple(sec_libs),
-        secondary_setup_temp_c=sec_temp if sec_libs else None,
+        secondary_setup_temp_c=sec_temp,
+        secondary_setup_sdc_path=sec_sdc,
         min_libs=tuple(select_min_libs(workspace, groups, config)),
         sdc_path=sdc,
         late_captbl=rc.late_captbl,
@@ -110,7 +150,7 @@ def build_scenario_inputs(
         early_res_captbl=rc.early_res_captbl,
         late_temp_c=rc.late_temp_c,
         early_temp_c=rc.early_temp_c,
-        dont_use=tuple(dict.fromkeys([*workspace.pdk.dont_use, *native.get("dont_use", [])])),
+        dont_use=tuple(dict.fromkeys([*workspace.pdk.dont_use, *settings.get("dont_use", [])])),
         vt_suffixes=tuple(config.get("vt_suffixes", [])),
         hold_margin_ns=margin,
         rc_provenance=rc.rc_provenance,

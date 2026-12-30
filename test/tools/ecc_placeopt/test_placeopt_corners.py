@@ -7,13 +7,14 @@ from dataclasses import replace
 import pytest
 
 from chipcompiler.data.types import StepEnum
+from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
 from chipcompiler.runtime.protocol.termination import active_attempt_id
 from chipcompiler.runtime.spi.tool import active_managed_runner
 from chipcompiler.tools.ecc_placeopt import adapter
 from chipcompiler.tools.ecc_placeopt.liberty import select_secondary_setup_libs
 from chipcompiler.tools.ecc_placeopt.modes import build_invocation_plan
 from chipcompiler.tools.ecc_placeopt.scenarios import ScenarioInputs, build_scenario_inputs
-from chipcompiler.tools.ecc_placeopt.utility import PlaceOptCapabilities
+from chipcompiler.tools.ecc_placeopt.utility import PlaceOptCapabilities, probe_capabilities
 
 
 def _options(plan, name: str) -> list[str]:
@@ -33,29 +34,26 @@ def _opensta_caps() -> PlaceOptCapabilities:
 
 
 def _ista_caps() -> PlaceOptCapabilities:
-    return PlaceOptCapabilities(
-        version="0.1.0",
-        sta_backends=("ista_inc",),
-        opensta_linked=False,
-        supports_clock_policy=True,
-        supports_progress_jsonl=True,
-    )
+    return replace(_opensta_caps(), sta_backends=("ista_inc",), opensta_linked=False)
 
 
 def test_certified_three_stage_cli_defaults_and_opensta_phase2_gating(workspace, make_step):
     """3-stage flow emits certified Phase-2/HFN/ConeOpt/RT flags and resident DR by default."""
     opt = {"max_fanout": 32, "max_utilization": 0.96}
 
+    def plan(stage, config, caps):
+        return build_invocation_plan(
+            workspace,
+            make_step(stage),
+            binary="ecc-placeopt",
+            placement_config={"target_density": 0.6},
+            optimization_config=config,
+            scenarios=ScenarioInputs(),
+            capabilities=caps,
+        )
+
     # 1. placement with OpenSTA emits Phase-2 physyn, 2-tier HFN, ConeOpt, and --rt-config.
-    pl_opensta = build_invocation_plan(
-        workspace,
-        make_step(StepEnum.PLACEMENT.value),
-        binary="ecc-placeopt",
-        placement_config={"target_density": 0.6},
-        optimization_config=opt,
-        scenarios=ScenarioInputs(),
-        capabilities=_opensta_caps(),
-    )
+    pl_opensta = plan("placement", opt, _opensta_caps())
     assert _options(pl_opensta, "--mode") == ["place_opt_unified"]
     assert _options(pl_opensta, "--rt-config") == [str(workspace.config["routing"])]
     assert _options(pl_opensta, "--phase2-engine") == ["physyn"]
@@ -75,15 +73,7 @@ def test_certified_three_stage_cli_defaults_and_opensta_phase2_gating(workspace,
     assert pl_opensta.effective_params["max_utilization"] == pytest.approx(0.96)
 
     # 2. placement with ista_inc omits --phase2-engine/--phase2-max-cones (OpenSTA-only in C++).
-    pl_ista = build_invocation_plan(
-        workspace,
-        make_step(StepEnum.PLACEMENT.value),
-        binary="ecc-placeopt",
-        placement_config={"target_density": 0.6},
-        optimization_config=opt,
-        scenarios=ScenarioInputs(),
-        capabilities=_ista_caps(),
-    )
+    pl_ista = plan("placement", opt, _ista_caps())
     assert "--phase2-engine" not in pl_ista.argv
     assert "--phase2-max-cones" not in pl_ista.argv
     assert _options(pl_ista, "--enable-two-tier-hfn") == ["1"]
@@ -92,29 +82,13 @@ def test_certified_three_stage_cli_defaults_and_opensta_phase2_gating(workspace,
     assert _options(pl_ista, "--rt-config") == [str(workspace.config["routing"])]
 
     # 3. placement with phase2_engine="legacy" omits --phase2-engine even on OpenSTA.
-    pl_legacy = build_invocation_plan(
-        workspace,
-        make_step(StepEnum.PLACEMENT.value),
-        binary="ecc-placeopt",
-        placement_config={"target_density": 0.6},
-        optimization_config={"placeopt": {"phase2_engine": "legacy"}},
-        scenarios=ScenarioInputs(),
-        capabilities=_opensta_caps(),
-    )
+    pl_legacy = plan("placement", {"placeopt": {"phase2_engine": "legacy"}}, _opensta_caps())
     assert "--phase2-engine" not in pl_legacy.argv
     assert "--phase2-max-cones" not in pl_legacy.argv
 
     # 4. no-clock standalone placement omits unified QoR & --rt-config flags.
     workspace.parameters.data["_flow"] = {"no_clock": True}
-    pl_noclock = build_invocation_plan(
-        workspace,
-        make_step(StepEnum.PLACEMENT.value),
-        binary="ecc-placeopt",
-        placement_config={"target_density": 0.6},
-        optimization_config=opt,
-        scenarios=ScenarioInputs(),
-        capabilities=_opensta_caps(),
-    )
+    pl_noclock = plan("placement", opt, _opensta_caps())
     assert _options(pl_noclock, "--mode") == ["placement"]
     for flag in (
         "--rt-config",
@@ -137,15 +111,7 @@ def test_certified_three_stage_cli_defaults_and_opensta_phase2_gating(workspace,
         ({"placeopt": {"dr_mode": "verified-native-gr"}}, "verified-native-gr"),
         ({"placeopt": {"dr_mode": "verified_native_gr"}}, "verified-native-gr"),
     ):
-        rt = build_invocation_plan(
-            workspace,
-            make_step(StepEnum.ROUTING.value),
-            binary="ecc-placeopt",
-            placement_config={"target_density": 0.6},
-            optimization_config=opt_cfg,
-            scenarios=ScenarioInputs(),
-            capabilities=_opensta_caps(),
-        )
+        rt = plan("routing", opt_cfg, _opensta_caps())
         assert _options(rt, "--dr-mode") == [expected_dr]
         assert rt.effective_params["dr_mode"] == expected_dr
         assert "--phase2-engine" not in rt.argv
@@ -185,18 +151,8 @@ def test_invalid_placeopt_cli_controls_fail_closed(workspace, make_step, step_na
 
 
 def test_certified_flags_recorded_in_parameter_consumption_receipt(
-    workspace, step, tool, placement_runner, db_engine, installed_binary, placement_telemetry
+    workspace, step, tool, placement_runner, db_engine, pinned_opensta_manifest, placement_telemetry
 ):
-    manifest = installed_binary.parents[1] / "share/ecc-placeopt/build-manifest.json"
-    manifest.write_text(
-        json.dumps(
-            {
-                "version": "2.3.1",
-                "opensta_linked": True,
-                "timing_backend_capabilities": ["opensta", "ista_inc"],
-            }
-        )
-    )
     workspace.parameters.data.update({"place.gpu": 0, "run_analysis": False})
     with active_attempt_id("attempt"), active_managed_runner(placement_runner):
         report = adapter.execute_workspace_step(tool, workspace, step, None)
@@ -211,17 +167,16 @@ def test_certified_flags_recorded_in_parameter_consumption_receipt(
 
 
 def test_wcl_guard_routing_consumption(
-    workspace, make_step, tool, placement_runner, db_engine, installed_binary, placement_telemetry
+    workspace,
+    make_step,
+    tool,
+    placement_runner,
+    db_engine,
+    pinned_opensta_manifest,
+    placement_telemetry,
+    wcl_library,
 ):
-    manifest = installed_binary.parents[1] / "share/ecc-placeopt/build-manifest.json"
-    manifest.write_text(json.dumps({"version": "2.3.1", "opensta_linked": True}))
-    workspace.pdk.sdc = workspace.directory / "design.sdc"
-    workspace.pdk.sdc.touch()
-    groups = [
-        {"corner": corner, "path": [str(workspace.pdk.root / f"{corner}.lib")]}
-        for corner in ("MAX", "WCL")
-    ]
-    workspace.config["sta"].write_text(json.dumps({"liberty": groups}))
+    wcl_library.touch()
     step = make_step("routing")
     placement_telemetry["terminal_stage"] = "detailed_route"
     with active_attempt_id("attempt"), active_managed_runner(placement_runner):
@@ -282,10 +237,15 @@ def test_pdk_override_macro_and_io_hold_libs_preserved(workspace, step):
     assert io_tt not in inputs.min_libs
 
 
-def test_late_libs_prefer_configured_setup_corner_match_ss_io_and_block_ss_leakage(workspace, step):
+def test_late_libs_prefer_configured_setup_corner_match_ss_io_and_block_ss_leakage(
+    workspace, make_step
+):
     """Multi-corner ICS55 v2 picks WCL/MAX SS libs, matches SS IO, and keeps PLL overrides."""
     lib_dir = workspace.pdk.root / "lib"
     lib_dir.mkdir(parents=True)
+    step = make_step("routing")
+    workspace.pdk.sdc = workspace.directory / "custom.sdc"
+    workspace.pdk.sdc.touch()
     std_ss = lib_dir / "ICsprout55_9TSVT_ss_v1p08_125c_basic_nldm.lib"
     std_wcl = lib_dir / "ICsprout55_9TSVT_ss_v1p08_-40c_basic_nldm.lib"
     std_tt = lib_dir / "ICsprout55_9TSVT_tt_v1p2_25c_basic_nldm.lib"
@@ -348,7 +308,10 @@ def test_late_libs_prefer_configured_setup_corner_match_ss_io_and_block_ss_leaka
 
     disabled = {**opt_max, "placeopt": {"enable_wcl_setup_guard": False}}
     assert build_scenario_inputs(workspace, step, disabled) == replace(
-        inputs_max, secondary_setup_libs=(), secondary_setup_temp_c=None
+        inputs_max,
+        secondary_setup_libs=(),
+        secondary_setup_temp_c=None,
+        secondary_setup_sdc_path=None,
     )
 
     # Case 2: setup_stage targets WCL_m40/Cworst -> picks WCL stdcell & matching -40C SS IO.
@@ -404,7 +367,8 @@ def test_secondary_setup_uses_matching_rc_group_temperature(workspace, temperatu
     assert select_secondary_setup_libs(workspace, groups, " max ", config) == ([cold], expected)
 
 
-def test_scenario_rejects_invalid_wcl_guard(workspace, step):
+def test_scenario_rejects_invalid_wcl_guard(workspace, make_step):
+    step = make_step("routing")
     with pytest.raises(ValueError, match="enable_wcl_setup_guard"):
         build_scenario_inputs(workspace, step, {"placeopt": {"enable_wcl_setup_guard": "false"}})
 
@@ -419,23 +383,95 @@ def cold_setup(workspace):
     )
 
 
-@pytest.mark.parametrize("supports_temp", [True, False])
-def test_opensta_routing_wcl_guard(workspace, make_step, cold_setup, supports_temp):
-    caps = replace(_opensta_caps(), supports_post_gr_setup_temp_c=supports_temp)
-    plan = build_invocation_plan(
-        workspace,
-        make_step("routing"),
-        binary="ecc-placeopt",
-        placement_config={},
-        optimization_config=workspace.config["optimization"],
-        scenarios=cold_setup,
-        capabilities=caps,
+@pytest.mark.parametrize(
+    ("stage", "caps", "native", "sdc"),
+    [
+        ("placement", _opensta_caps(), {}, True),
+        ("cts", _opensta_caps(), {}, True),
+        ("routing", _ista_caps(), {}, True),
+        ("routing", None, {"sta_backend": "ista_inc"}, True),
+        ("routing", _opensta_caps(), {"enable_wcl_setup_guard": False}, True),
+        ("routing", _opensta_caps(), {}, False),
+    ],
+)
+def test_inactive_guard_skips_missing_wcl(
+    workspace, make_step, wcl_library, stage, caps, native, sdc
+):
+    if not sdc:
+        workspace.pdk.sdc = None
+    inputs = build_scenario_inputs(
+        workspace, make_step(stage), {"placeopt": native}, capabilities=caps
     )
-    assert _options(plan, "--mode") == ["route_opt_unified"]
-    assert plan.effective_params["enable_wcl_setup_guard"] is True
-    assert _options(plan, "--post-gr-setup-sdc") == [str(cold_setup.sdc_path)]
-    assert _options(plan, "--post-gr-setup-lib") == list(map(str, cold_setup.secondary_setup_libs))
-    assert _options(plan, "--post-gr-setup-temp-c") == (["-40.0"] if supports_temp else [])
+    assert (
+        inputs.secondary_setup_libs,
+        inputs.secondary_setup_temp_c,
+        inputs.secondary_setup_sdc_path,
+    ) == ((), None, None)
+
+
+def test_wcl_without_signoff_scenario_uses_primary_sdc(workspace, make_step, wcl_library):
+    wcl_library.touch()
+    sta = workspace.config["sta"]
+    config = json.loads(sta.read_text())
+    del config["signoff"][0]["WCL"]
+    sta.write_text(json.dumps(config))
+    workspace.pdk.sdc = None
+    generate_timing_scripts(workspace)
+    inputs = build_scenario_inputs(workspace, make_step("routing"))
+    assert inputs.secondary_setup_sdc_path == inputs.sdc_path
+
+
+def test_active_guard_requires_wcl(workspace, make_step, wcl_library):
+    with pytest.raises(ValueError, match=wcl_library.name):
+        build_scenario_inputs(
+            workspace,
+            make_step("routing"),
+            {"placeopt": {"enable_wcl_setup_guard": True}},
+            capabilities=_opensta_caps(),
+        )
+
+
+@pytest.mark.parametrize(
+    ("rc", "expected"),
+    [
+        (None, "custom.sdc.ecc.tcl"),
+        ("Cworst", "WCL_m40_Cworst.tcl"),
+        ("Cbest", "WCL_m40_Cbest.tcl"),
+        ("RCworst", "WCL_m40_Cworst.tcl"),
+    ],
+)
+def test_opensta_routing_wcl_guard(
+    workspace, make_step, wcl_library, pinned_opensta_manifest, rc, expected
+):
+    caps = probe_capabilities()
+    assert caps.supports_post_gr_setup_temp_c is False
+    wcl_library.touch()
+    opt = {}
+    if rc:
+        workspace.pdk.sdc = None
+        generate_timing_scripts(workspace)
+        opt = {"setup_stage": {"global_routing_rc": {"corner": f"MAX_125/{rc}"}}}
+    step = make_step("routing")
+    inputs = build_scenario_inputs(workspace, step, opt, capabilities=caps)
+    post = workspace.directory / "origin/post_CTS"
+    for runtime in (caps, replace(caps, supports_post_gr_setup_temp_c=True)):
+        plan = build_invocation_plan(
+            workspace,
+            step,
+            binary="ecc-placeopt",
+            placement_config={},
+            optimization_config=opt,
+            scenarios=inputs,
+            capabilities=runtime,
+        )
+        assert _options(plan, "--mode") == ["route_opt_unified"]
+        assert plan.effective_params["enable_wcl_setup_guard"] is True
+        assert _options(plan, "--sdc") == [str(post / ("TYP_25_TYPICAL.tcl" if rc else expected))]
+        assert _options(plan, "--post-gr-setup-sdc") == [str(post / expected)]
+        assert _options(plan, "--post-gr-setup-lib") == [str(wcl_library)]
+        assert _options(plan, "--post-gr-setup-temp-c") == (
+            ["-40.0"] if runtime.supports_post_gr_setup_temp_c else []
+        )
 
 
 @pytest.mark.parametrize(

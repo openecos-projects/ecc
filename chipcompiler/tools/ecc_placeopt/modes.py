@@ -23,8 +23,8 @@ from .config import (
     step_routing_config_path,
     validate_rt_thread_number,
 )
-from .scenarios import ScenarioInputs, wcl_setup_guard_enabled
-from .utility import PlaceOptCapabilities
+from .scenarios import ScenarioInputs, placeopt_section, wcl_setup_guard_enabled
+from .utility import PlaceOptCapabilities, resolve_sta_backend
 from .values import UINT32_MAX, bool_flag, finite_float, positive_int
 
 
@@ -108,9 +108,10 @@ def _scenario_args(inputs: ScenarioInputs) -> list[str]:
 
 
 def _post_gr_setup_args(inputs: ScenarioInputs, capabilities: PlaceOptCapabilities) -> list[str]:
-    if not inputs.secondary_setup_libs or inputs.sdc_path is None:
+    secondary_sdc = inputs.secondary_setup_sdc_path or inputs.sdc_path
+    if not inputs.secondary_setup_libs or secondary_sdc is None:
         return []
-    args = ["--post-gr-setup-sdc", str(inputs.sdc_path)]
+    args = ["--post-gr-setup-sdc", str(secondary_sdc)]
     for lib in inputs.secondary_setup_libs:
         args.extend(("--post-gr-setup-lib", str(lib)))
     if inputs.secondary_setup_temp_c is not None and capabilities.supports_post_gr_setup_temp_c:
@@ -301,10 +302,7 @@ def build_invocation_plan(
     optimization = (
         json_read_strict(opt) if isinstance(optimization_config, Path) else optimization_config
     )
-    raw_native = optimization.get("placeopt")
-    if raw_native is not None and not isinstance(raw_native, Mapping):
-        raise ValueError("optimization placeopt section must be an object")
-    native: Mapping[str, Any] = raw_native or {}
+    native = placeopt_section(optimization)
     no_clock = is_no_clock_workspace(workspace)
     name = step.name
     mode, terminal, stage_args, stage_effective = _stage_args(
@@ -342,21 +340,7 @@ def build_invocation_plan(
                 count = validate_rt_thread_number(rt.get("-thread_number"))
                 if name == StepEnum.ROUTING and count is not None:
                     rt_threads = thread_budget(default=count)
-    available_backends = capabilities.sta_backends
-    requested_sta = native.get("sta_backend")
-    if requested_sta in (None, "", "auto"):
-        sta = (
-            "opensta"
-            if capabilities.opensta_linked and "opensta" in available_backends
-            else available_backends[0]
-        )
-    else:
-        sta = str(requested_sta)
-        if available_backends and sta not in available_backends:
-            raise ValueError(
-                f"PlaceOpt STA backend '{sta}' is not supported by the active "
-                f"ecc-placeopt runtime (available: {', '.join(available_backends)})"
-            )
+    sta = resolve_sta_backend(native, capabilities)
     args = [
         str(binary),
         "--mode",

@@ -277,7 +277,7 @@ def _supplemental_macro_overrides(
     return dedup_paths(filtered)
 
 
-def _setup_corner_preferences(config: Mapping[str, Any]) -> tuple[list[str], str]:
+def setup_corner_preferences(config: Mapping[str, Any]) -> tuple[list[str], str]:
     setup_stage = config.get("setup_stage", {})
     scenario = ""
     if isinstance(setup_stage, Mapping):
@@ -309,7 +309,7 @@ def _setup_corner_libs(
 def select_setup_libs(
     workspace: Workspace, groups: list[dict], config: Mapping[str, Any]
 ) -> tuple[list[Path], str | None]:
-    corners, rc_corner = _setup_corner_preferences(config)
+    corners, rc_corner = setup_corner_preferences(config)
     for corner in corners:
         libs, _ = _setup_corner_libs(workspace.pdk, groups, corner, rc_corner)
         if libs:
@@ -325,7 +325,7 @@ def select_secondary_setup_libs(
 ) -> tuple[list[Path], float | None]:
     if (primary_corner or "").strip().upper() != "MAX":
         return [], None
-    _, rc_corner = _setup_corner_preferences(config)
+    _, rc_corner = setup_corner_preferences(config)
     libs, group = _setup_corner_libs(workspace.pdk, groups, "WCL", rc_corner)
     if group is None:
         return [], None

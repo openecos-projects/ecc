@@ -9,7 +9,9 @@ from unittest.mock import Mock
 import pytest
 
 from chipcompiler.data import PDK, OriginDesign, Workspace
+from chipcompiler.data.pdk.profile_catalog import liberty_path
 from chipcompiler.data.tool.manifests import get_tool_manifest
+from chipcompiler.data.workspace.paths import workspace_config_paths
 from chipcompiler.data.workspace.tool_configs import tool_config
 from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner
 from chipcompiler.tools import ecc_placeopt
@@ -72,6 +74,31 @@ def installed_binary(binary):
 
 
 @pytest.fixture
+def pinned_opensta_manifest(installed_binary):
+    """OpenSTA build-manifest.json from the b252a2ce install schema."""
+    commit = "b252a2ce25a9bacbdfd2bec48a23c39e9f041aaf"
+    manifest = installed_binary.parents[1] / "share/ecc-placeopt/build-manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "version": "0.1.0",
+                "git_commit": commit,
+                "placeopt_commit": commit,
+                "ecc_tools_commit": "ca03b83f6959a8f70ab00fd153795ef9b5c4e71f",
+                "ecc_tools_placeopt_api_version": 2,
+                "sta_backend": "opensta",
+                "opensta_linked": True,
+                "timing_backend_capabilities": ["opensta", "ista_inc"],
+                "profile": "cpu-opensta",
+                "cuda_enabled": False,
+            }
+        )
+    )
+    return manifest
+
+
+@pytest.fixture
 def workspace(tmp_path, monkeypatch, request):
     monkeypatch.setenv("ECC_THREADS", "3")
     root = tmp_path / "pdk"
@@ -96,6 +123,30 @@ def workspace(tmp_path, monkeypatch, request):
         pdk=pdk,
         config=config,
     )
+
+
+@pytest.fixture
+def wcl_library(workspace):
+    path = workspace.pdk.root / liberty_path("SVT", "ss_v1p08_-40c")
+    path.parent.mkdir(parents=True)
+    sta = workspace_config_paths(workspace.directory)["sta"]
+    workspace.config["sta"] = sta
+    sta.parent.mkdir(exist_ok=True)
+    sta.write_text(
+        json.dumps(
+            {
+                "liberty": [
+                    {"corner": "TYP", "temperature": 25, "path": [str(workspace.pdk.libs[0])]},
+                    {"corner": "MAX", "temperature": 125, "path": ["max.lib"]},
+                    {"corner": "WCL", "temperature": -40, "path": [str(path)]},
+                ],
+                "signoff": [{"TYP": ["TYPICAL"], "MAX": ["Cworst"], "WCL": ["Cbest", "Cworst"]}],
+            }
+        )
+    )
+    workspace.pdk.sdc = workspace.directory / "custom.sdc"
+    workspace.pdk.sdc.touch()
+    return path
 
 
 @pytest.fixture

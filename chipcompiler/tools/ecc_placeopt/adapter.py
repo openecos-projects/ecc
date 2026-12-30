@@ -391,7 +391,7 @@ def execute_workspace_step(
         write_step_config(workspace, step)
     opt = json_read_strict(optimization)
     scenarios = (
-        build_scenario_inputs(workspace, step, opt)
+        build_scenario_inputs(workspace, step, opt, capabilities=caps)
         if not native_route and uses_timing_scenarios(step.name, no_clock=no_clock)
         else ScenarioInputs()
     )
