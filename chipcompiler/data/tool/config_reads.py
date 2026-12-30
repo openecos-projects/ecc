@@ -58,6 +58,9 @@ ECC_READS: dict[str, tuple[ConfigRead, ...]] = {
     StepEnum.EMIR: (ConfigRead("db"), ConfigRead("emir")),
 }
 
+# PlaceOpt selects Liberty groups and generated SDC scenarios, not STA report settings.
+_STA_SCENARIO_READS = (ConfigRead("sta", ("liberty",)), ConfigRead("sta", ("signoff",)))
+
 _PLACEOPT_SHARED_OPT_READS: tuple[ConfigRead, ...] = (
     ConfigRead("optimization", ("vt_suffixes",)),
     ConfigRead("optimization", ("setup_stage",)),
@@ -101,7 +104,7 @@ PLACEOPT_READS: dict[str, tuple[ConfigRead, ...]] = {
         ConfigRead("optimization", ("placeopt", "cone_opt_windows")),
         ConfigRead("optimization", ("placeopt", "cone_opt_area_budget")),
         ConfigRead("rcx", ("corners",)),
-        ConfigRead("sta"),
+        *_STA_SCENARIO_READS,
         ConfigRead("routing", ("RT", "-bottom_routing_layer")),
         ConfigRead("routing", ("RT", "-top_routing_layer")),
     ),
@@ -114,7 +117,7 @@ PLACEOPT_READS: dict[str, tuple[ConfigRead, ...]] = {
         ConfigRead("routing", ("RT", "-bottom_routing_layer")),
         ConfigRead("routing", ("RT", "-top_routing_layer")),
         ConfigRead("rcx", ("corners",)),
-        ConfigRead("sta"),
+        *_STA_SCENARIO_READS,
     ),
     StepEnum.ROUTING: (
         ConfigRead("db"),
@@ -125,17 +128,24 @@ PLACEOPT_READS: dict[str, tuple[ConfigRead, ...]] = {
         ConfigRead("optimization", ("placeopt", "dr_mode")),
         ConfigRead("optimization", ("placeopt", "enable_wcl_setup_guard")),
         ConfigRead("rcx", ("corners",)),
-        ConfigRead("sta"),
+        *_STA_SCENARIO_READS,
     ),
 }
+
+# DreamPlace's native timer also reads the STA section.
+_DREAMPLACE_TIMING_READS = (
+    ConfigRead("dreamplace"),
+    ConfigRead("sta", ("STA",)),
+    *_STA_SCENARIO_READS,
+)
 
 #: Read-only fallback config reads for historical workspaces created by legacy tools.
 _LEGACY_READS: dict[str, dict[str, tuple[ConfigRead, ...]]] = {
     "dreamplace": {
         StepEnum.MACRO_PLACEMENT: (ConfigRead("dreamplace"), ConfigRead("macro_location")),
-        StepEnum.PLACEMENT: (ConfigRead("dreamplace"), ConfigRead("sta")),
-        "diff_opt": (ConfigRead("dreamplace"), ConfigRead("sta")),
-        "diff_sizing": (ConfigRead("dreamplace"), ConfigRead("sta")),
+        StepEnum.PLACEMENT: _DREAMPLACE_TIMING_READS,
+        "diff_opt": _DREAMPLACE_TIMING_READS,
+        "diff_sizing": _DREAMPLACE_TIMING_READS,
         "legalization": (ConfigRead("dreamplace"),),
     },
     "sizer": {

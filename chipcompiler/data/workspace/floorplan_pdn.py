@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -14,11 +14,12 @@ from chipcompiler.data.config_params.floorplan import (
 from chipcompiler.data.pdk import PDK
 from chipcompiler.data.types import StepEnum
 from chipcompiler.data.workspace.config_manifest import (
+    derived_config_manifest_path,
     recorded_auto_bondpad_lef,
     set_recorded_auto_bondpad_lef,
     unmodified_derived_configs,
 )
-from chipcompiler.utility import json_read, json_write
+from chipcompiler.utility import json_read, json_read_object, json_write
 
 if TYPE_CHECKING:
     from chipcompiler.data.workspace.models import Workspace
@@ -116,6 +117,7 @@ def refresh_pdn_defaults(
     *,
     config_dir: Path | None = None,
     workspace_dir: Path | None = None,
+    reset_pdn_keys: Collection[str] = (),
 ) -> None:
     overrides = parameters.get("config_overrides", {})
     patch = overrides.get("floorplan", {}) if isinstance(overrides, Mapping) else {}
@@ -128,6 +130,13 @@ def refresh_pdn_defaults(
         workspace_dir
     )
 
+    hand_edited_mesh = (
+        json_read_object(derived_config_manifest_path(workspace_dir)).get_list(
+            "hand_edited_pdn_mesh"
+        )
+        if workspace_dir is not None and managed
+        else []
+    )
     pdn = floorplan["pdn_generator"]
     explicit_pdn = patch.get("pdn_generator", {}) if isinstance(patch, Mapping) else {}
     for name in _PDN_MODE_KEYS:
@@ -136,7 +145,8 @@ def refresh_pdn_defaults(
             if isinstance(explicit_pdn[name], dict):
                 pdn[name] = deepcopy(explicit_pdn[name])
             continue
-        if managed or name not in pdn or pdn[name] in (core[param], chip[param]):
+        reset = name in reset_pdn_keys or (managed and name not in hand_edited_mesh)
+        if reset or name not in pdn or pdn[name] in (core[param], chip[param]):
             pdn[name] = deepcopy(selected[param])
 
     io_cell = floorplan["io_placer"].setdefault("io_cell", {})

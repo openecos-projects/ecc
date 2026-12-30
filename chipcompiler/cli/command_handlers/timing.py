@@ -34,7 +34,12 @@ def estimate(
     cfg, pdk = project_inputs(project)
     if sdc is None and (source := cfg.design_sdc or effective_timing_input(cfg, None)):
         sdc = Path(_resolve_path(cfg.project_dir, source))
-    plan = constraints(sdc, clock, frequency, no_clock=no_clock)
+    if no_clock:
+        effective_clock = None
+    else:
+        effective_clock = (clock or "").strip() or cfg.design_clock_port.strip() or None
+    effective_frequency = frequency if frequency is not None else (cfg.design_frequency_mhz or None)
+    plan = constraints(sdc, effective_clock, effective_frequency, no_clock=no_clock)
     with tempfile.TemporaryDirectory(prefix="ecc-timing-") as scratch:
         area, workspace, step = map_design(
             cfg,

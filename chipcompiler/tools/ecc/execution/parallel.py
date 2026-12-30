@@ -56,6 +56,8 @@ class StaCornerJob:
     spef_path: str
     max_paths: int
     corner: str
+    corner_name: str
+    has_io_cells: bool
     rc: str
     temperature: int | float | str
     output_sdf: bool
@@ -146,6 +148,8 @@ def prepare_sta_jobs(
                 spef_path=spef,
                 max_paths=workspace.parameters.data.get("sta_max_paths", 1000),
                 corner=f"{report.parent.name}/{report.name}",
+                corner_name=corner,
+                has_io_cells=has_io_cells,
                 rc=rc,
                 temperature=temp,
                 output_sdf=output_sdf,

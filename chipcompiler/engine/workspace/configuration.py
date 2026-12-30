@@ -11,6 +11,7 @@ from chipcompiler.data.step_parameters import (
     split_step_key,
 )
 from chipcompiler.data.types import StateEnum, StepEnum
+from chipcompiler.data.workspace.parameters import takes_pdn_mesh_ownership
 from chipcompiler.data.workspace.paths import workspace_config_paths
 from chipcompiler.data.workspace.transaction import WorkspaceFileTransaction
 from chipcompiler.engine.flow.runner import EngineFlow
@@ -628,9 +629,11 @@ def _should_apply_parameter(
     scope: str | None = None,
     mode_changing: bool = False,
 ) -> bool:
-    """Preserve explicit mode-dependent overrides even when matching the pre-switch default."""
-    return workspace_param_value(workspace, schema, step=scope) != value or (
-        mode_changing and schema.param in FLOORPLAN_MODE_PARAMS
+    """Preserve explicit overrides that change ownership or survive a mode switch."""
+    return (
+        takes_pdn_mesh_ownership(workspace, schema)
+        or workspace_param_value(workspace, schema, step=scope) != value
+        or (mode_changing and schema.param in FLOORPLAN_MODE_PARAMS)
     )
 
 

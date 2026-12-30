@@ -33,7 +33,8 @@ graph LR
 | 入口 | 产物 | 刷新时机 |
 |---|---|---|
 | flow 引擎自动写 | `<workspace>/home/qor_report.json`（机器可读，schema_version 3，见 §10） | 每个步骤成功后（含跳过已成功步骤时）自动刷新 |
-| `ecc report qor` | `<workspace>/signoff/<design>_qor_report.txt`（人类可读文本报告） | 每次按当前产物计算快照。未指定 `-o` 时还会同步刷新 `home/qor_report.json`，写入 JSON 失败仅告警 |
+| `ecc report qor` | `<workspace>/signoff/<design>_qor_report.txt` | 默认还会用同一份快照刷新 `home/qor_report.json`（失败仅告警）。指定 `-o PATH` 时只写指定的报告。 |
+| `ecc report qor --json` | `[0].qor` 中的当前分析 | 默认只读（`status=ok`，无 `path`）。指定 `-o PATH` 时只写指定的报告（`status=written`，含 `path`）。 |
 | ECOS Studio | 项目看板 QoR 卡、五维分解、诊断列表 | 读取 `home/qor_report.json`，无报告或陈旧时显示 NOT_RATED（§10.2） |
 
 ```bash
@@ -438,7 +439,7 @@ Setup 假设包括 I/O 约束、拥塞、hold 修复开销、转换时间、逻�
 
 试验前先核查 `prescriptions` 及其限制条件。同时有参数补丁和重跑步骤时，设置 `PROJECT`、`WORKSPACE` 和新的 `CANDIDATE`。生成的命令从指定步骤派生工作区，在候选上执行 `ecc param apply --set`，再执行 `ecc run --resume`。续跑时不能使用仅限创建时的 `ecc run --set`。
 
-`ecc report qor --compare BASELINE --json` 接受工作区名称或路径。文本报告追加对比结果。首条 JSON 记录含 `qor`、`compare_verdict` 和 `delta`，包括可行性、最终分与潜力分、各维度和指标差值（当前减基线）、改善与退化项。任一侧缺测时差值为 null。
+`ecc report qor --compare BASELINE --json` 接受工作区名称或路径，默认不写文件。去掉 `--json` 可将对比结果附在默认文本报告中。首条 JSON 记录含 `qor`、`compare_verdict` 和 `delta`，包括可行性、最终分与潜力分、各维度和指标差值（当前减基线）、改善与退化项。任一侧缺测时差值为 null。
 
 ## 12. 排查评分问题
 

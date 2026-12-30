@@ -33,7 +33,8 @@ Three design principles explain every line of the output:
 | Entry point | Artifact | Refresh |
 |---|---|---|
 | Flow engine (automatic) | `<workspace>/home/qor_report.json` (machine-readable, schema_version 3, see §10) | After every successful step (including skips of already-succeeded steps) |
-| `ecc report qor` | `<workspace>/signoff/<design>_qor_report.txt` (human-readable text report) | Rebuilt from current artifacts on every invocation; unless `-o` is given, also rewrites `home/qor_report.json` from the same snapshot (a failed JSON write only warns) |
+| `ecc report qor` | `<workspace>/signoff/<design>_qor_report.txt` | By default also refreshes `home/qor_report.json` from the same snapshot (failure only warns). With `-o PATH`, writes only the requested report. |
+| `ecc report qor --json` | Current analysis in `[0].qor` | Read-only (`status=ok`, no `path`) unless `-o PATH` is given. With `-o`, writes only that report (`status=written`, `path`). |
 | ECOS Studio | Project dashboard QoR card, 5-dimension breakdown, diagnosis list | Reads `home/qor_report.json`; missing or stale → NOT_RATED (§10.2) |
 
 ```bash
@@ -440,7 +441,7 @@ Setup hypotheses cover I/O constraints, congestion, hold repair overhead, slew, 
 
 Review `prescriptions` and their guardrails before trying a change. When both a patch and a rerun step exist, set `PROJECT`, `WORKSPACE` and a new `CANDIDATE`. The generated command forks from the indicated step, applies `ecc param apply --set` to the candidate, then runs `ecc run --resume`. Creation-time `ecc run --set` overrides cannot be used on a resumed workspace.
 
-`ecc report qor --compare BASELINE --json` accepts a workspace name or path. The text report appends a comparison. Use `-o comparison.md` for a Markdown verdict and closure gap table. The first JSON record contains `qor`, `compare_verdict` and `delta` with feasibility, final and potential scores, dimension and metric changes (current minus baseline), improvements and regressions. Missing operands leave the difference null.
+`ecc report qor --compare BASELINE --json` accepts a workspace name or path and writes no files by default. Omit `--json` to append the comparison to the default text report. Use `-o comparison.md` for a Markdown verdict and closure gap table. The first JSON record contains `qor`, `compare_verdict` and `delta` with feasibility, final and potential scores, dimension and metric changes (current minus baseline), improvements and regressions. Missing operands leave the difference null.
 
 ## 12. Troubleshooting
 

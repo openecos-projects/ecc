@@ -1,5 +1,6 @@
 import json
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -92,15 +93,28 @@ def report_mocks(monkeypatch):
 
 
 class TestReportQor:
-    def test_qor_json_includes_complete_analysis(
-        self, tmp_path, capsys, create_cli_project, report_mocks
+    @pytest.mark.parametrize("existing", [False, True])
+    def test_qor_json_inspects_without_rendering_or_writing(
+        self, capsys, monkeypatch, create_cli_project, report_mocks, existing
     ):
-        import json
-
         project_dir = create_cli_project()
-        run_dir = os.path.join(project_dir, "default")
-        os.makedirs(run_dir)
-        report_mocks.workspace.directory = run_dir
+        run = Path(project_dir) / "default"
+        run.mkdir()
+        report_mocks.workspace.directory = str(run)
+        paths = (run / "signoff/gcd_qor_report.txt", run / "home/qor_report.json")
+        if existing:
+            for path in paths:
+                path.parent.mkdir()
+                path.write_bytes(b"previous report")
+
+        def snapshot():
+            return [(p.read_bytes(), p.stat().st_mtime_ns) for p in paths if p.exists()]
+
+        before = snapshot()
+        monkeypatch.setattr(
+            "chipcompiler.analysis.qor.report.generate_qor_report",
+            lambda *args: pytest.fail("JSON inspection should not render text"),
+        )
         payload = {"schema_version": 3, "feasibility": {"status": "PASS"}}
         report_mocks.qor.to_dict = lambda: payload
 
@@ -110,6 +124,30 @@ class TestReportQor:
         assert rc == 0
         assert records[0]["qor"] == payload
         assert records[0]["report"] == "qor"
+        assert records[0]["status"] == "ok"
+        assert "path" not in records[0]
+        assert report_mocks.json_writes == []
+        assert snapshot() == before
+        assert (run / "signoff").exists() == existing
+
+    def test_qor_json_writes_only_explicit_destination(
+        self, tmp_path, capsys, create_cli_project, report_mocks
+    ):
+        project_dir = create_cli_project()
+        run = Path(project_dir) / "default"
+        run.mkdir()
+        report_mocks.workspace.directory = str(run)
+        report_mocks.qor.to_dict = lambda: {"design": "gcd"}
+        path = tmp_path / "explicit.txt"
+        args = ["report", "qor", "--project", project_dir, "--json", "-o", str(path)]
+        assert cli_main.run(args) == 0
+        record = json.loads(capsys.readouterr().out)[0]
+        assert record["status"] == "written"
+        assert record["path"] == str(path)
+        assert record["qor"] == {"design": "gcd"}
+        assert path.read_text() == "QOR BODY"
+        assert not (run / "signoff").exists()
+        assert report_mocks.json_writes == []
 
     def test_qor_writes_default_destination(
         self, tmp_path, capsys, monkeypatch, create_cli_project, report_mocks, plain_records

@@ -2139,7 +2139,7 @@ report=qor path=.../signoff/gcd_qor_report.txt bytes=... design=gcd \
 
 报告包含总分与 profile、五维分解、可行性门禁、证据状态、确定性诊断和按优先级排列的干预假设。公式、profile、阈值和 JSON 契约见 [ECC QoR 参考手册](ecc-qor-ref.cn.md)。
 
-`ecc report qor --compare baseline --workspace trial --json` 按名称或路径选择基线工作区。文本报告附上当前值减基线值的差异。`[0].qor` 是完整分析，`[0].compare_verdict` 是对比结论，`[0].delta` 是具体差异。默认还会刷新 `home/qor_report.json`。用 `-o PATH` 指定文本路径可跳过该刷新。
+`ecc report qor --json` 是只读查询：首条记录包含完整分析 `[0].qor` 和 `status=ok`，不含 `path`。它不写文本报告，也不刷新 `home/qor_report.json`。加上 `--compare baseline` 可按工作区名称或路径选择基线，获取对比结论 `[0].compare_verdict` 和差异 `[0].delta`（当前值减基线值）。不加 `--json` 时，默认写入文本报告（含可选的对比结果）并刷新 `home/qor_report.json`。无论是否使用 `--json`，指定 `-o PATH` 时都只写指定的报告。
 
 ### 12.3 checklist — 签核清单报告
 
@@ -2156,7 +2156,7 @@ ecc report checklist --project gcd
 
 按步骤查指标 ID、计算方法、单位及缺失条件，见 [逐步骤指标参考](ecc-step-metrics.cn.md)。
 
-直接在终端预览**单个 step** 的三类产物，不写任何文件、不刷新任何快照（与 `report qor/checklist` 不同，本命令不加载 Workspace，因此不会触发配置迁移或追加 workspace 日志）。它是 `ecc status` 的深挖对应物：`status` 回答"run 跑到哪了"，`report step` 回答"这一步到底发生了什么"：
+直接在终端预览**单个 step** 的三类产物，不写任何文件、不刷新任何快照（本命令不加载 Workspace，因此不会触发配置迁移或追加 workspace 日志）。它是 `ecc status` 的深挖对应物：`status` 回答"run 跑到哪了"，`report step` 回答"这一步到底发生了什么"：
 
 - 不带参数：全部 step 概览表（状态、runtime、峰值内存、指标数、quality、checklist 状态）
 - 带 `STEP`：该 step 的三节明细

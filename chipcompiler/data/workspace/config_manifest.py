@@ -14,7 +14,8 @@ from collections.abc import Collection
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from chipcompiler.utility import file_digest, json_read, json_write
+from chipcompiler.data.config_params.floorplan import pdn_defaults
+from chipcompiler.utility import file_digest, json_read, json_read_object, json_write
 
 if TYPE_CHECKING:
     from .models import Workspace
@@ -54,6 +55,21 @@ def record_derived_config(workspace: "Workspace") -> bool:
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     existing = json_read(manifest_path) if manifest_path.is_file() else {}
     payload: dict[str, object] = {"files": files}
+    # A preserved edit will match the new hash too. Only non-default mesh
+    # lists left without a parameter owner need protection on the next refresh.
+    if "floorplan_ecc.json" in files:
+        pdn = json_read_object(config_dir / "floorplan_ecc.json").get_obj("pdn_generator")
+        overrides = workspace.parameters.data.get("config_overrides", {})
+        explicit = overrides.get("floorplan", {}).get("pdn_generator", {})
+        core = pdn_defaults(workspace.pdk, "auto")
+        chip = pdn_defaults(workspace.pdk, "io_cell")
+        edited = [
+            key
+            for key in core
+            if key not in explicit and key in pdn and pdn[key] not in (core[key], chip[key])
+        ]
+        if edited:
+            payload["hand_edited_pdn_mesh"] = edited
     if isinstance(existing, dict) and isinstance(existing.get("auto_bondpad_lef"), str):
         payload["auto_bondpad_lef"] = existing["auto_bondpad_lef"]
     return json_write(manifest_path, payload)

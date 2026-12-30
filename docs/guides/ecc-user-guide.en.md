@@ -2258,11 +2258,12 @@ report=qor path=.../signoff/gcd_qor_report.txt bytes=... design=gcd \
 
 The report contains the composite/profile, five-dimension breakdown, feasibility gates, evidence state, deterministic diagnoses, and prioritized intervention hypotheses. See the [ECC QoR Reference](ecc-qor-ref.en.md) for formulas, profiles, thresholds, and the JSON contract.
 
-`ecc report qor --compare baseline --workspace trial --json` compares the current
-workspace with a baseline name or path. The text report includes the differences
-(current minus baseline). Read `[0].qor` for the full analysis, `[0].compare_verdict`
-for the outcome and `[0].delta` for the comparison. By default the command also
-refreshes `home/qor_report.json`. Use `-o PATH` to redirect the text and skip that refresh.
+`ecc report qor --json` is read-only: it returns `[0].qor` with `status=ok` and no
+`path`. It neither writes a text report nor refreshes `home/qor_report.json`.
+Add `--compare baseline` (workspace name or path) to get `[0].compare_verdict` and
+`[0].delta` (current minus baseline). Without `--json`, the default command writes
+the text report, including any comparison, and refreshes `home/qor_report.json`.
+With or without `--json`, `-o PATH` writes only the requested report.
 
 ### 12.3 checklist — signoff checklist report
 
@@ -2279,7 +2280,7 @@ ecc report checklist --project gcd
 
 See the [Step metrics reference](ecc-step-metrics.en.md) for IDs, calculations, units and missing data by step.
 
-Previews the **current step artifacts** of one workspace directly in the terminal. It writes no files and refreshes nothing (unlike `report qor/checklist` it does not load a Workspace or append a workspace log). This is the deep-dive counterpart of `ecc status`: `status` answers "where is the run", `report step` answers "what exactly happened in this step":
+Previews the **current step artifacts** of one workspace directly in the terminal. It writes no files, refreshes no snapshots, and does not load a Workspace or append a workspace log. This is the deep-dive counterpart of `ecc status`: `status` answers "where is the run", `report step` answers "what exactly happened in this step":
 
 - Without arguments: an overview table of all steps (state, runtime, peak memory, metric count, quality, checklist status)
 - With `STEP`: the step's three detail sections
