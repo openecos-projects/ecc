@@ -17,16 +17,24 @@ from chipcompiler.data.handshake import (
     write_response,
 )
 from chipcompiler.data.step import STEP_DIRECTORIES
+from chipcompiler.data.types import AnalysisData
 from chipcompiler.data.workspace import Flow
 from chipcompiler.diagnostics.model import WorkspaceError
-from chipcompiler.engine.step.input_bindings import bind_design_inputs
+from chipcompiler.engine.step.input_bindings import (
+    _authoritative_request_upstream,
+    bind_design_inputs,
+)
 from chipcompiler.engine.step.worker.runner import _build_requested_step
 from chipcompiler.engine.storage.generations import GenerationStore
+from chipcompiler.storage.artifacts.readiness import missing_design_data
+from chipcompiler.storage.artifacts.request import build_step_request
 from chipcompiler.tools.ecc.post_harden_checklist import (
     post_harden_step_checklist_items,
     stage_post_harden_evidence,
 )
+from chipcompiler.tools.kepler_formal.builder import build_step
 from chipcompiler.tools.klayout_tool.gds_labels import chip_finish_origin_shift
+from test.flow_fixture import current_flow_document
 
 
 def _commit(root: Path, step: str, files: dict[str, str], *, source=None, summary=None):
@@ -223,3 +231,52 @@ def test_checklist_uses_pinned_summary_and_manifest_database(tmp_path):
     db.write_text("corrupt")
     report.write_text("mirror")
     assert all(item["blocked"] for item in post_harden_step_checklist_items(workspace, step))
+
+
+@pytest.mark.parametrize("owner", [0, 1], ids=["self", "later"])
+def test_golden_override_requires_an_earlier_step(tmp_path, owner):
+    workspace = Workspace(directory=tmp_path)
+    workspace.flow.data = current_flow_document(
+        [
+            {"name": "lec@cts", "tool": "kepler_formal", "state": "Unstart"},
+            {"name": "routing", "tool": "placeopt", "state": "Success"},
+        ]
+    )
+    records = workspace.flow.steps()
+    golden = tmp_path / records[owner]["directory"] / "output/golden.v"
+    golden.parent.mkdir(parents=True)
+    golden.write_text("mirror without generations")
+    records[0]["info"] = {"golden_verilog": str(golden)}
+    step = build_step(workspace, "lec@cts", None, tmp_path / "gate.v", golden)
+    request = build_step_request(tmp_path, records, step, attempt_id="lec", layout_image=False)
+
+    assert missing_design_data(request, step, declared_spef=None) == {AnalysisData.GOLDEN_NETLIST}
+    with pytest.raises(WorkspaceError, match="unanswered"):
+        _authoritative_request_upstream(workspace, request)
+    with ExitStack() as pins, pytest.raises(WorkspaceError):
+        bind_design_inputs(request, pins)
+
+
+@pytest.mark.parametrize("fault", ["outside_chain", "unlisted", "stale", "mismatched", "missing"])
+def test_golden_requires_an_accepted_source(tmp_path, fault):
+    golden = _commit(tmp_path, "synthesis", {"verilog": "golden.v"})
+    path = tmp_path / golden.step_directory / "output/golden.v"
+    request = _request(tmp_path, None, DesignFiles())
+    if fault == "unlisted":
+        path = path.with_name("unlisted.v")
+        path.write_text("mirror only")
+    elif fault == "stale":
+        golden = replace(golden, attempt_id="stale")
+    elif fault == "mismatched":
+        path = tmp_path / "mirror.v"
+        path.write_text("unverified")
+    elif fault == "missing":
+        path = None
+    request = replace(
+        request,
+        inputs=StepInputs(golden_verilog=path),
+        upstream={} if fault == "outside_chain" else {AnalysisData.GOLDEN_NETLIST: golden},
+    )
+    with ExitStack() as pins, pytest.raises(WorkspaceError) as caught:
+        bind_design_inputs(request, pins)
+    assert caught.value.code == "artifact.corrupt_or_stale"

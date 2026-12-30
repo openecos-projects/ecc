@@ -6,13 +6,15 @@ reads, the upstream step that provided each design data item it needs, and
 whether it is the final step.
 """
 
+import os
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 
+from chipcompiler.data.flow.chain import uses_frozen_filler
 from chipcompiler.data.flow.check import step_provides
-from chipcompiler.data.flow.policy import FlowInputResolver
+from chipcompiler.data.flow.policy import FlowInputResolver, is_lec_record
 from chipcompiler.data.handshake.inputs import step_inputs as step_inputs
 from chipcompiler.data.handshake.messages import (
     StepRequest,
@@ -21,11 +23,12 @@ from chipcompiler.data.handshake.messages import (
 from chipcompiler.data.step import StepDirectories, recorded_step_directory
 from chipcompiler.data.types import AnalysisData, DesignData, StateEnum, StepEnum, flow_step_policy
 from chipcompiler.data.workspace.derive import RETAINED_ANALYSIS_PROVIDERS
+from chipcompiler.data.workspace.errors import WorkspaceLifecycleError
 from chipcompiler.data.workspace.layout import EccOutput
 from chipcompiler.data.workspace.layout import WorkspaceStepBase as WorkspaceStep
 from chipcompiler.data.workspace.provenance import bounded_origin, read_upstream_provenance
 
-from .handshake import load_verified_response
+from .handshake import load_verified_response, resolve_verified_upstream_artifact
 
 
 def build_step_request(
@@ -61,10 +64,14 @@ def build_step_request(
             (record for record in reversed(records[:index]) if record.get("name") == source_name),
             None,
         )
-        if source is not None:
+        if source is not None and not uses_frozen_filler(records, records[index]):
             design_source = _link(workspace_directory, source)
         upstream = upstream_responses(
-            workspace_directory, records, index, declared_spef=declared_spef
+            workspace_directory,
+            records,
+            index,
+            declared_spef=declared_spef,
+            golden_verilog=inputs.golden_verilog,
         )
     if workspace_step.name == StepEnum.STA.value and isinstance(workspace_step.output, EccOutput):
         # STA reads the parasitics the flow wired onto it (RCX or info.spef).
@@ -83,12 +90,24 @@ def build_step_request(
     )
 
 
+def _artifact_owner(
+    root: Path, records: Sequence[Mapping[str, object]], path: Path
+) -> Mapping[str, object] | None:
+    # Following a mirror symlink could hide its owning step.
+    path = Path(os.path.abspath(root / path))
+    for record in records:
+        if path.is_relative_to(root / recorded_step_directory(record)):
+            return record
+    return None
+
+
 def upstream_responses(
     workspace_directory: Path,
     records: Sequence[Mapping[str, object]],
     index: int,
     *,
     declared_spef: Path | None = None,
+    golden_verilog: Path | None = None,
 ) -> Mapping[DesignData, UpstreamResponse]:
     """The upstream step that provided each design data item step *index* needs.
 
@@ -104,7 +123,20 @@ def upstream_responses(
     )
     upstream: dict[DesignData, UpstreamResponse] = {}
     needed = policy.requires | policy.uses
+    info = records[index].get("info")
+    if is_lec_record(records[index]) and isinstance(info, Mapping) and info.get("golden_verilog"):
+        golden_verilog = Path(info["golden_verilog"])
     for item in sorted(needed):
+        if item == AnalysisData.GOLDEN_NETLIST and golden_verilog is not None:
+            # Project inputs have no producer. Never substitute synthesis for an override.
+            owner = _artifact_owner(workspace_directory, earlier, golden_verilog)
+            if owner is not None:
+                upstream[item] = _link(workspace_directory, owner)
+            elif later := _artifact_owner(workspace_directory, records[index:], golden_verilog):
+                upstream[item] = UpstreamResponse(
+                    recorded_step_directory(later), None, require_committed=True
+                )
+            continue
         provider = next(
             (
                 record
@@ -197,6 +229,37 @@ def generation_bound(directory: Path, record: Mapping[str, object]) -> bool:
         or generations.exists()
         or generations.is_symlink()
     )
+
+
+def resolve_verified_entry_artifact(
+    workspace_dir: Path,
+    records: Sequence[Mapping[str, object]],
+    path: Path | None,
+    *,
+    strict: bool = False,
+) -> Path | None:
+    """Read committed inputs from their accepted generation, even without a mirror."""
+    if path is None:
+        return None
+    workspace_dir = Path(os.path.abspath(workspace_dir))
+    path = Path(os.path.abspath(workspace_dir / path))
+    record = _artifact_owner(workspace_dir, records, path)
+    if record is None or not generation_bound(
+        workspace_dir / recorded_step_directory(record), record
+    ):
+        return path if path.is_file() else None
+    verified = resolve_verified_upstream_artifact(
+        workspace_dir,
+        _link(workspace_dir, record),
+        path,
+        expected_step=str(record["name"]),
+        require_success=True,
+    )
+    if strict and verified is None:
+        raise WorkspaceLifecycleError(
+            "workspace_invalid", f"Cannot verify committed artifact: {path}"
+        )
+    return verified
 
 
 def retained_provider_link(directory: Path, name: str) -> UpstreamResponse | None:

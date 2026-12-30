@@ -85,6 +85,22 @@ def analysis_available(
             return getattr(step.input, "golden_verilog", None) is not None
 
 
+def _committed_golden(request: StepRequest, link: UpstreamResponse) -> Path | None:
+    """Check the selected netlist even when its producer publishes only physical outputs."""
+    path = request.inputs.golden_verilog
+    if not link.attempt_id or path is None:
+        return None
+    root = request.workspace_directory
+    directory = root / link.step_directory
+    # Workers have already pinned the path. Preflight sees the mirror name.
+    generation = directory / ".generations" / link.attempt_id
+    if path.is_relative_to(generation):
+        path = directory / path.relative_to(generation)
+    if not path.is_relative_to(directory / "output"):
+        return None
+    return resolve_verified_upstream_artifact(root, link, path)
+
+
 def parasitics_source(
     request: StepRequest, *, declared_spef: Path | None
 ) -> ParasiticsSource | None:
@@ -193,6 +209,9 @@ def _accepted_outputs(
     if link is None or not link.attempt_id:
         return ()
     require_committed = link_requires_committed_verification(request.workspace_directory, link)
+    if item == AnalysisData.GOLDEN_NETLIST and require_committed:
+        golden = _committed_golden(request, link)
+        return (golden,) if golden else ()
     response = load_verified_response(
         request.workspace_directory / link.step_directory,
         expected_attempt_id=link.attempt_id,
@@ -202,6 +221,10 @@ def _accepted_outputs(
     )
     if response is None or response.attempt_id != link.attempt_id:
         return ()
+    # Legacy physical producers declare their netlist as design data.
+    netlist = response.design.verilog
+    if item == AnalysisData.GOLDEN_NETLIST and netlist and netlist == request.inputs.golden_verilog:
+        return (netlist,)
     return response.outputs.get(item, ())
 
 

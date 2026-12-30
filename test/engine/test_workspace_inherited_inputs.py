@@ -4,9 +4,11 @@ import json
 import os
 from contextlib import ExitStack
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
+import yaml
 
 from chipcompiler.analysis.quality.reader import Workspace as EvidenceWorkspace
 from chipcompiler.cli import main as cli_main
@@ -20,10 +22,16 @@ from chipcompiler.data.handshake.messages import (
 )
 from chipcompiler.data.signoff.lineage import response_paths
 from chipcompiler.data.types import AnalysisData, StateEnum
+from chipcompiler.data.workspace.layout import LecInput
 from chipcompiler.data.workspace.provenance import bounded_origin, read_upstream_provenance
 from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.engine import rerun
-from chipcompiler.engine.step.input_bindings import bind_design_inputs
+from chipcompiler.engine.signoff.lineage import resolve_signoff_lineage
+from chipcompiler.engine.step.input_bindings import (
+    _authoritative_request_upstream,
+    bind_design_inputs,
+)
+from chipcompiler.engine.step.worker.runner import _build_requested_step
 from chipcompiler.engine.workspace.derive import derive_workspace
 from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
 from chipcompiler.engine.workspace.reset import build_flow_for_workspace
@@ -34,15 +42,23 @@ from chipcompiler.storage.artifacts.readiness import (
     power_source,
 )
 from chipcompiler.storage.artifacts.request import build_step_request
+from chipcompiler.storage.artifacts.response import build_step_response
 from chipcompiler.storage.artifacts.stale import stale_steps
 from chipcompiler.storage.generation.store import GenerationStore
+from chipcompiler.storage.ledger.writer import save_ledger
 from chipcompiler.storage.workspace import load_workspace
+from chipcompiler.tools.ecc.signoff.lec import evaluate_post_route_lec
+from chipcompiler.tools.lec_result import write_step_result
 from test.engine import test_workspace_derive as fixtures
 from test.engine import test_workspace_derive_range as ranges
+from test.flow_fixture import step_fields
 
 source_workspace = fixtures.source_workspace
 completed_source = ranges.completed_source
 committed_source = ranges.committed_source
+lec_source = ranges.lec_source
+preview_probes = ranges.preview_probes
+physical_source = ranges.physical_source
 
 
 def _publish(workspace, *, origin=None, power=False):
@@ -183,9 +199,11 @@ def test_matching_filename_cannot_authorize_another_origin(source_workspace, tmp
     }[fault]
     link = _publish(source_workspace, origin=origin)
     target = tmp_path / "copy"
-    derive_workspace(source, target, reset_from_step="routing")
     with pytest.raises(WorkspaceError):
-        _bound(_request(target, link))
+        _bound(_request(source, link))
+    with pytest.raises(WorkspaceLifecycleError, match="Cannot verify retained generation"):
+        derive_workspace(source, target, reset_from_step="routing")
+    assert not target.exists()
 
 
 @pytest.mark.parametrize(
@@ -456,3 +474,191 @@ def test_resume_routing_from_completed_bounded_parent(committed_source, monkeypa
         **cts,
         "info": {"golden_verilog": str(workspace.design.golden_verilog)},
     }
+
+
+@pytest.mark.parametrize("entry", ["lec@synthesis", "pre_floorplan"])
+def test_continuation_after_synthesis_without_def(physical_source, entry):
+    project, source, steps = physical_source
+    workspace = load_workspace(source)
+    synthesis = steps[0]
+    synthesis.output.def_.unlink()
+    ranges.commit_steps(workspace, steps)
+    rtl = workspace.design.origin_verilog
+    if entry == "lec@synthesis":
+        workspace.flow.data["steps"].insert(
+            1,
+            {
+                "name": entry,
+                "tool": "kepler_formal",
+                "state": "Unstart",
+                **step_fields(entry, "kepler_formal"),
+            },
+        )
+    else:
+        workspace.flow.get_step(entry).setdefault("info", {})["golden_verilog"] = str(rtl)
+    assert save_ledger(workspace.flow)
+
+    child = ranges._preview_and_fork(project, source, "continued", "--from", entry)
+    proof = read_upstream_provenance(child.directory)
+    assert proof and proof["mode"] == "continuation"
+    assert {key: item["path"] for key, item in proof["entry_inputs"].items()} == {
+        "golden_verilog": str(rtl.relative_to(source)),
+        "verilog": str(synthesis.output.verilog.relative_to(source)),
+    }
+
+
+def test_continuation_post_route_lec_inputs(lec_source, completed_source):
+    project, source, records, golden = lec_source
+    rows = {r["name"]: r for r in records}
+    outputs = {step.name: step.output for step in completed_source[2]}
+    expected = ranges._tamper_handoff(source, rows, "filler", golden)
+    paths = {
+        "verilog": outputs["filler"].verilog,
+        "def": outputs["filler"].def_,
+        "golden_verilog": outputs[golden].verilog,
+    }
+    lec = source / rows[ranges._LEC]["directory"]
+    config = lec / "script/lec_config.yaml"
+    stale = [[str(lec / "data" / f"{role}_compare.v")] for role in ("golden", "gate")]
+    config.write_text(yaml.safe_dump({"input_paths": stale}))
+    other = lec / "script/custom.yaml"
+    other.write_text(f"# keep {source}/ untouched")
+    target = project / "continued # branch"
+    workspace = derive_workspace(source, target, reset_from_step=ranges._LEC)
+    proof = read_upstream_provenance(target)
+    assert proof and proof["mode"] == "continuation"
+    text = (target / config.relative_to(source)).read_text()
+    assert text.startswith("# Auto-generated by kepler_formal.builder - DO NOT EDIT MANUALLY\n")
+    assert str(source) not in text and ".staging-" not in text
+    assert yaml.safe_load(text)["input_paths"] == [
+        [str(target / paths[key].relative_to(source))] for key in ("golden_verilog", "verilog")
+    ]
+    assert (target / other.relative_to(source)).read_bytes() == other.read_bytes()
+    assert proof["entry_inputs"] == {
+        role: {
+            "path": str(path.relative_to(source)),
+            "sha256": sha256(expected[role]).hexdigest(),
+            "size_bytes": len(expected[role]),
+        }
+        for role, path in paths.items()
+    }
+    assert proof["inherited_steps"]["filler"]["outputs"] == {
+        role: proof["entry_inputs"][role] for role in ("verilog", "def")
+    }
+    step = build_flow_for_workspace(workspace).get_workspace_step(ranges._LEC)
+    assert step is not None
+    request = build_step_request(
+        target, workspace.flow.steps(), step, attempt_id="resume", layout_image=False
+    )
+    with ExitStack() as pins:
+        bound = bind_design_inputs(request, pins)
+        worker = _build_requested_step(workspace, bound)
+        reference = (
+            target
+            / rows[golden]["directory"]
+            / ".generations"
+            / rows[golden]["active_generation_id"]
+            / "output"
+            / paths["golden_verilog"].name
+        )
+        assert isinstance(worker.input, LecInput) and worker.input.gate_verilog
+        assert worker.input.golden_verilog == bound.inputs.golden_verilog == reference
+        assert reference.read_bytes() == expected["golden_verilog"]
+        assert worker.input.gate_verilog.read_bytes() == expected["verilog"]
+        assert not missing_design_data(bound, worker, declared_spef=None)
+        write_step_result(worker, proven=True)
+    workspace.flow.get_step(ranges._LEC)["state"] = "Success"
+    assert save_ledger(workspace.flow)
+    lineage = resolve_signoff_lineage(workspace)
+    assert not lineage.issues
+    assert evaluate_post_route_lec(target, workspace=workspace, lineage=lineage).status == "proven"
+
+
+def test_legacy_lec_override_accepts_the_physical_response(completed_source):
+    _, source, steps = completed_source
+    outputs = {step.name: step.output.verilog for step in steps}
+    ranges._declare_golden_override(source, outputs["synthesis"], outputs["macro_placement"])
+    workspace = load_workspace(source)
+    flow = build_flow_for_workspace(workspace)
+    producer = flow.get_workspace_step("macro_placement")
+    lec = flow.get_workspace_step(ranges._LEC)
+    assert producer is not None and lec is not None
+
+    def request(step):
+        return build_step_request(
+            source, workspace.flow.steps(), step, attempt_id=step.name, layout_image=False
+        )
+
+    upstream = request(producer)
+    response = build_step_response(upstream, producer, succeeded=True, declared_spef=None)
+    write_response(upstream.directory, response)
+    assert not missing_design_data(request(lec), lec, declared_spef=None)
+
+
+def test_lec_override_requires_its_own_committed_producer(committed_source, completed_source):
+    project, source, records = committed_source
+    paths = {s.name: s.output.verilog for s in completed_source[2]}
+    ranges._declare_golden_override(source, paths["synthesis"], paths["macro_placement"])
+    workspace = load_workspace(source)
+    step = build_flow_for_workspace(workspace).get_workspace_step(ranges._LEC)
+    assert step is not None
+
+    def request_for_lec():
+        return build_step_request(
+            source, workspace.flow.steps(), step, attempt_id="lec", layout_image=False
+        )
+
+    request = request_for_lec()
+    row = next(r for r in records if r["name"] == "macro_placement")
+    link = request.upstream[AnalysisData.GOLDEN_NETLIST]
+    assert link == UpstreamResponse(
+        row["directory"],
+        row["active_generation_id"],
+        row["manifest_sha256"],
+        require_committed=True,
+    )
+    assert not missing_design_data(request, step, declared_spef=None)
+    assert _authoritative_request_upstream(workspace, request)["macro_placement"] == link.attempt_id
+    (source / link.step_directory / ".generations").rename(project / "offline")
+    assert paths["macro_placement"].is_file()
+    for stale in (request, request_for_lec()):
+        assert missing_design_data(stale, step, declared_spef=None) == {AnalysisData.GOLDEN_NETLIST}
+        with pytest.raises(WorkspaceError), ExitStack() as pins:
+            bind_design_inputs(stale, pins)
+        with pytest.raises(WorkspaceError):
+            _authoritative_request_upstream(workspace, stale)
+
+
+@pytest.mark.parametrize(
+    ("step", "entry"),
+    [
+        ("synthesis", ranges._LEC),
+        ("filler", ranges._LEC),
+        ("macro_placement", ranges._LEC),
+        ("synthesis", "cts"),
+        ("filler", "harden"),
+    ],
+)
+def test_continuation_rejects_corrupt_generation(
+    committed_source, completed_source, preview_probes, step, entry
+):
+    project, source, records = committed_source
+    paths = {s.name: s.output.verilog for s in completed_source[2]}
+    if step == "macro_placement":
+        ranges._declare_golden_override(source, paths["synthesis"], paths[step])
+    row = next(r for r in records if r["name"] == step)
+    sealed = (
+        source
+        / row["directory"]
+        / ".generations"
+        / row["active_generation_id"]
+        / "output"
+        / paths[step].name
+    )
+    sealed.chmod(0o644)
+    sealed.write_bytes(b"corrupt")
+    ranges._reject_fork(project, source, ("--from", entry))
+    with pytest.raises(WorkspaceLifecycleError) as caught:
+        derive_workspace(source, project / "invalid", reset_from_step=entry)
+    assert caught.value.code == "workspace_invalid"
+    assert not (project / "invalid").exists()

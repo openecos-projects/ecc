@@ -7,7 +7,7 @@ from chipcompiler.utility.path import path_text
 from ..parameter import reload_parameter
 from ..pdk.profile_catalog import validate_ics55_cell_paths
 from ..types import StepEnum
-from .layout import EccData
+from .layout import EccData, LecInput
 from .macro_location import refresh_generated_macro_location
 from .models import Workspace, WorkspaceStep
 from .paths import build_workspace_config_paths
@@ -310,7 +310,8 @@ def update_step_config(workspace: Workspace, step: WorkspaceStep) -> None:
             f"DB config missing or corrupt (no 'INPUT' or 'OUTPUT' key): {workspace.config['db']}"
         )
     db["INPUT"]["def_path"] = path_text(step.input.def_)
-    db["INPUT"]["verilog_path"] = path_text(step.input.verilog)
+    verilog = step.input.gate_verilog if isinstance(step.input, LecInput) else step.input.verilog
+    db["INPUT"]["verilog_path"] = path_text(verilog)
     db["OUTPUT"]["output_dir_path"] = path_text(step.output.dir)
     json_write(workspace.config["db"], db)
 
