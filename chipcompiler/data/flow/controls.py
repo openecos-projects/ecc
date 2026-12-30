@@ -12,34 +12,32 @@ CLOCK_TREE_KEY = "clock_tree"
 
 def geometry_snapshot_requested(workspace) -> bool:
     """Return the snapshot control, retaining capture for existing workspaces."""
+    return _control_value(workspace, "geometry.snapshot") is True
+
+
+def geometry_snapshot_codec(workspace) -> str:
+    return str(_control_value(workspace, "geometry.snapshot_codec"))
+
+
+def _control_value(workspace, name: str):
     from chipcompiler.data.parameter_schema import lookup_schema
     from chipcompiler.data.workspace.parameters import workspace_param_value
 
-    schema = lookup_schema("geometry.snapshot")
+    schema = lookup_schema(name)
     assert schema is not None
-    return workspace_param_value(workspace, schema) is True
+    return workspace_param_value(workspace, schema)
 
 
 def skip_display_plots_requested(workspace) -> bool:
     """Return whether the workspace suppresses display-only outputs."""
-    from chipcompiler.data.parameter_schema import lookup_schema
-    from chipcompiler.data.workspace.parameters import workspace_param_value
-
-    schema = lookup_schema("flow.skip_display_plots")
-    assert schema is not None
-    return workspace_param_value(workspace, schema) is True
+    return _control_value(workspace, "flow.skip_display_plots") is True
 
 
 def clock_tree_requested(workspace) -> bool:
     """Clock-tree visualization is enabled by default and requires geometry snapshots."""
-    from chipcompiler.data.parameter_schema import lookup_schema
-    from chipcompiler.data.workspace.parameters import workspace_param_value
-
-    schema = lookup_schema("geometry.clock_tree")
-    if schema is None:
-        return False
-    value = workspace_param_value(workspace, schema)
-    return value is True and geometry_snapshot_requested(workspace)
+    return _control_value(workspace, "geometry.clock_tree") is True and geometry_snapshot_requested(
+        workspace
+    )
 
 
 def project_flow_options(workspace) -> bool:

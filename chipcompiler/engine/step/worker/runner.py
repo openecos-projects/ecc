@@ -19,6 +19,7 @@ from chipcompiler.data.types import (
     SkippableStepEnum,
     StepEnum,
     ToolName,
+    is_sta_step,
 )
 from chipcompiler.data.workspace.layout import EccOutput, YosysStep
 from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
@@ -26,6 +27,7 @@ from chipcompiler.diagnostics.core.model import StepDiagnosticError
 from chipcompiler.engine.step.input_bindings import (
     _authoritative_request_upstream,
     bind_design_inputs,
+    database_arguments,
 )
 from chipcompiler.engine.step.worker.arbitration import (
     _diagnostic_matches_attempt,
@@ -96,7 +98,11 @@ def _build_requested_step(workspace: Workspace, request: StepRequest) -> Workspa
         eda=request.tool,
         input_def=inputs.design.def_,
         input_verilog=inputs.design.verilog,
-        input_db=inputs.golden_verilog if request.tool in LEC_STEP_TOOLS else inputs.design.db,
+        **database_arguments(
+            request.tool,
+            selected=inputs.golden_verilog if request.tool in LEC_STEP_TOOLS else inputs.design.db,
+            physical_db=inputs.design.db,
+        ),
         input_gds=inputs.design.gds,
         step_directory=request.directory,
         initialize_config=False,
@@ -192,14 +198,15 @@ def run_step_worker(
             active_upstream_generations(authoritative_upstream),
             child_termination_collector() as collected_terms,
         ):
-            flow.init_db_engine_for_step(step)
-            if flow.engine_db is None:
-                raise RuntimeError("ECC engine was not initialized")
-            initialization_error = getattr(flow.engine_db, "initialization_error", None)
-            if initialization_error is not None:
-                raise initialization_error
-
-            engine = flow.engine_db.engine
+            engine = None
+            if not is_sta_step(step):
+                flow.init_db_engine_for_step(step)
+                if flow.engine_db is None:
+                    raise RuntimeError("ECC engine was not initialized")
+                pins.callback(flow.engine_db.close)
+                if flow.engine_db.initialization_error is not None:
+                    raise flow.engine_db.initialization_error
+                engine = flow.engine_db.engine
             replay_attempt = payload.get("replay_attempt")
             if replay_attempt is not None and (
                 not isinstance(replay_attempt, str)

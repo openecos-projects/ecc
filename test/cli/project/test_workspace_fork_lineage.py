@@ -396,10 +396,10 @@ def test_successful_post_route_lec_fails_closed_when_independent_golden_disappea
     late = _fork_with_goldens(project, workspace, golden)
     _check_lec_package(
         late,
-        Path(_step(late, "post_route_lec").input.db),
+        Path(_step(late, "post_route_lec").input.golden_verilog),
         _step(workspace, "synthesis").output.verilog.read_bytes(),
     )
-    independent = Path(_step(late, "post_route_lec").input.db)
+    independent = Path(_step(late, "post_route_lec").input.golden_verilog)
     assert independent.parent == late.directory / "origin"
     assert independent != late.design.golden_verilog
     independent.unlink()

@@ -101,6 +101,24 @@ def test_kepler_formal_build_step_derives_golden_and_creates_workspace(tmp_path)
     assert step.data.dir.is_dir()
 
 
+def test_post_route_lec_keeps_snapshot_separate_from_reference_netlist(tmp_path):
+    from chipcompiler.tools.kepler_formal import builder
+
+    workspace = _workspace(tmp_path)
+    gate = tmp_path / "gcd.v"
+    reference = tmp_path / "reference.v.gz"
+    snapshot = tmp_path / "design.edb"
+    args = (workspace, "post_route_lec", tmp_path / "gcd.def", gate)
+
+    legacy = builder.build_step(*args, reference)
+    current = builder.build_step(*args, snapshot, golden_verilog=reference)
+    derived = builder.build_step(*args, snapshot)
+
+    assert (legacy.input.db, legacy.input.golden_verilog) == (None, reference)
+    assert (current.input.db, current.input.golden_verilog) == (snapshot, reference)
+    assert (derived.input.db, derived.input.golden_verilog) == (snapshot, tmp_path / "gcd_golden.v")
+
+
 def test_kepler_formal_build_step_config_writes_yaml(tmp_path):
     from chipcompiler.tools.kepler_formal import builder
 
@@ -159,7 +177,7 @@ def test_the_synthesis_lec_config_checks_the_rtl_against_the_netlist_with_sec(
         step_name="lec@synthesis",
         input_def=None,
         input_verilog=gate,
-        input_db=rtl,
+        golden_verilog=rtl,
     )
     builder.build_step_space(step)
 
@@ -222,7 +240,7 @@ def test_the_synthesis_lec_reads_the_sec_verdict(
         step_name="lec@synthesis",
         input_def=None,
         input_verilog=gate,
-        input_db=GCD_RTL,
+        golden_verilog=GCD_RTL,
     )
     builder.build_step_space(step)
     builder.build_step_config(workspace=workspace, step=step)
@@ -262,7 +280,7 @@ def test_kepler_formal_runner_marks_success_from_proven_marker(tmp_path, monkeyp
         step_name=StepEnum.LEC.value,
         input_def=None,
         input_verilog=gate_gz,
-        input_db=golden,
+        golden_verilog=golden,
     )
     builder.build_step_space(step)
     builder.build_step_config(workspace=workspace, step=step)
@@ -418,7 +436,7 @@ def test_the_synthesis_lec_fails_when_the_files_its_rtl_reads_cannot_be_identifi
         step_name="lec@synthesis",
         input_def=None,
         input_verilog=gate,
-        input_db=rtl,
+        golden_verilog=rtl,
     )
     builder.build_step_space(step)
     builder.build_step_config(workspace=workspace, step=step)
@@ -445,53 +463,6 @@ def test_the_synthesis_lec_fails_when_the_files_its_rtl_reads_cannot_be_identifi
         "kepler-formal SEC of the RTL and the netlist did not prove equivalence: cannot "
         f"identify the files the RTL reads: {rtl}:1: unsupported filelist option '-f'\n",
     )
-
-
-def test_prepare_compare_netlists_uses_liberty_supplies_and_lef_physical_classes(tmp_path):
-    from chipcompiler.tools.kepler_formal import builder, runner
-
-    workspace = _workspace(tmp_path)
-    lef = tmp_path / "io.lef"
-    lef.write_text(
-        "MACRO PCORNER\n  CLASS ENDCAP BOTTOMLEFT ;\nEND PCORNER\n"
-        "MACRO PFILL10\n  CLASS PAD SPACER ;\nEND PFILL10\n"
-    )
-    workspace.pdk.lefs = [lef]
-    workspace.pdk.libs[0].write_text(
-        "library(test) {\n"
-        "  cell (BUFX24_9TLVT) {\n"
-        "    pg_pin (VDD) { pg_type : primary_power; }\n"
-        "    pg_pin (VSS) { pg_type : primary_ground; }\n"
-        "  }\n"
-        "}\n"
-    )
-    netlist_text = (
-        "module gcd(input a, output y);\n"
-        "  BUFX24_9TLVT u0 (.A(a), .VDD(VDD), .VSS(VSS), .Y(y));\n"
-        "  PCORNER corner ();\n"
-        "  PFILL10 filler ();\n"
-        "endmodule\n"
-    )
-    gate = tmp_path / "Synthesis_yosys" / "output" / "gcd_Synthesis.v"
-    gate.parent.mkdir(parents=True)
-    gate.write_text(netlist_text)
-    golden = gate.with_name("gcd_Synthesis_golden.v")
-    golden.write_text(netlist_text)
-    step: Any = builder.build_step(
-        workspace=workspace,
-        step_name=StepEnum.LEC.value,
-        input_def=None,
-        input_verilog=gate,
-        input_db=golden,
-    )
-    builder.build_step_space(step)
-
-    prepared_golden, prepared_gate = runner._prepare_compare_netlists(workspace, step)
-
-    expected = ["module gcd(input a, output y);", "  BUFX24_9TLVT u0 (.A(a), .Y(y));", "endmodule"]
-    for prepared in (prepared_golden, prepared_gate):
-        assert [line for line in prepared.read_text().splitlines() if line.strip()] == expected
-    assert (golden.read_text(), gate.read_text()) == (netlist_text, netlist_text)
 
 
 @pytest.mark.parametrize("filelist", [False, True], ids=["rtl file", "filelist"])
@@ -556,7 +527,10 @@ def test_engine_flow_wires_kepler_lec_and_skips_pre_step_advance(tmp_path, monke
             return _kepler_step(
                 name=step,
                 tool=eda,
-                input=SimpleNamespace(gate_verilog=input_verilog, golden_verilog=input_db),
+                input=SimpleNamespace(
+                    gate_verilog=input_verilog,
+                    golden_verilog=kwargs.get("golden_verilog", input_db),
+                ),
                 output=OutputPaths(
                     json=tmp_path / "lec_kepler_formal" / "output" / "gcd_lec_result.json"
                 ),
@@ -631,7 +605,10 @@ def test_engine_flow_wires_kepler_post_route_lec_against_synthesis_gate(tmp_path
             return _kepler_step(
                 name=step,
                 tool=eda,
-                input=SimpleNamespace(gate_verilog=input_verilog, golden_verilog=input_db),
+                input=SimpleNamespace(
+                    gate_verilog=input_verilog,
+                    golden_verilog=kwargs.get("golden_verilog", input_db),
+                ),
                 output=OutputPaths(json=tmp_path / step / "output" / f"gcd_{step}_result.json"),
             )
         if eda == "yosys":

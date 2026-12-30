@@ -42,9 +42,7 @@ def test_defview_reuses_loaded_workspace_and_publishes_geometry(tmp_path, monkey
     def fake_run_defview(*, workspace, step):
         captured["workspace"] = workspace
         captured["step"] = step
-        assert step.output.geometry is not None
-        step.output.geometry.mkdir(parents=True)
-        step.output.geometry_manifest.write_text("schema_version=1\n", encoding="utf-8")
+        step.output.db.write_bytes(b"EDB")
         return True
 
     monkeypatch.setattr(
@@ -62,8 +60,8 @@ def test_defview_reuses_loaded_workspace_and_publishes_geometry(tmp_path, monkey
     assert step.directory == workspace.directory / "defview"
     assert step.input.def_ == source_def.resolve()
     assert step.output.def_ == workspace.directory / "defview" / "output" / "defview.def"
-    assert step.output.geometry == (workspace.directory / "defview" / "output" / "geometry")
-    assert result.records[0]["geometry_manifest"] == str(step.output.geometry_manifest)
+    assert step.output.db == (workspace.directory / "defview" / "output" / "design.edb")
+    assert result.records[0]["eccdb"] == str(step.output.db)
     assert flow_path.read_text(encoding="utf-8") == '{"steps": []}\n'
 
 
@@ -168,8 +166,7 @@ def test_defview_keeps_native_reader_output_off_stdout(tmp_path, monkeypatch, ca
 
     def fake_run_defview(*, workspace, step):
         os.write(1, f"{NATIVE_LINE}\n".encode())
-        step.output.geometry.mkdir(parents=True)
-        step.output.geometry_manifest.write_text("schema_version=1\n", encoding="utf-8")
+        step.output.db.write_bytes(b"EDB")
         return True
 
     monkeypatch.setattr(defview_handler, "run_defview", fake_run_defview)

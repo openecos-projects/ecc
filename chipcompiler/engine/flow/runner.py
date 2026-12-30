@@ -639,7 +639,7 @@ class EngineFlow(FlowWorkspace):
             return True
 
         if workspace_step.tool in LEC_STEP_TOOLS or workspace_step.tool == ToolName.KLAYOUT:
-            # LEC and KLayout GDS steps do not use the native ECC iDB.
+            # LEC and KLayout GDS steps do not use the native ECC database.
             return True
         from chipcompiler.tools.registry import get_tool_manifest
 

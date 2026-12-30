@@ -2579,15 +2579,17 @@ ecc defview --def layout.def.gz --workspace baseline --json
 ```
 
 用 `--def` 指定 `.def` 或 `.def.gz` 文件。ECC 使用所选工作区的 LEF 和参数，
-将几何数据写入 `<workspace>/defview/`。成功时，JSON 记录的 `geometry`、
-`geometry_manifest` 和 `log` 分别给出几何数据、几何清单和日志的路径。
+将版图写入 `<workspace>/defview/output/design.edb`。成功时，JSON 记录的
+`eccdb` 和 `log` 分别给出设计文件和日志的路径。加上 `--launch` 可直接打开 Chip Viewer。
 
 ## 13.6. edit — 查看或编辑版图布线
 
 先运行 `ecc edit inspect --workspace NAME --step routing`。`--step` 可选已完成的 `post_floorplan`、`routing` 或 `filler`。
 用 `show` 查看编辑历史，`verify FILE` 校验 JSON 补丁，`apply FILE` 应用补丁（`-` 从标准输入读取）。
 `ecc edit pdn` 操作电源与地线，`ecc edit net` 操作普通网络。两组命令都能增删、移动走线或过孔，调整线宽和设置状态。
-用 `export --output FILE` 导出编辑结果，`reset` 清空编辑。更改默认提交到步骤输出，可用 `--no-commit-step-output` 关闭。
+`export --output FILE` 在 ECCDB 工作区导出 JSON，在旧版工作区默认导出 Tcl。
+`reset --previous` 撤销最近一次 ECCDB 布线保存，`reset` 恢复原始版图。
+更改默认提交到步骤输出，可用 `--no-commit-step-output` 关闭。
 
 ## 14. chipview — 打开保存的 geometry 版图
 
@@ -2595,19 +2597,21 @@ ecc defview --def layout.def.gz --workspace baseline --json
 ecc chipview --project <project> --workspace <workspace> --step <step>
 ```
 
-该命令打开与 ECOS Studio 点击版图缩略图相同的原生 Chip Viewer。命令读取
-`<step>/output/geometry/geometry.manifest` 及其 sidecar 文件，不读取 GDS，
-也不生成 PNG。请从 ECOS Studio AppImage 的内置终端运行，以便
+该命令打开与 ECOS Studio 点击版图缩略图相同的原生 Chip Viewer。命令优先打开
+`<step>/output/design.edb`。旧版工作区会校验
+`<step>/output/geometry/geometry.manifest` 及其附属文件。
+`--materialize-only` 可检查已发布的 ECCDB 文件或准备旧版几何数据，无需启动 Viewer。
+请从 ECOS Studio AppImage 的内置终端运行，以便
 `ECOS_CHIP_VIEWER_BIN` 指向 AppImage 内的 `chip-viewer-native`；开发环境也
 可以通过该变量显式指定可执行文件。
 
-命令启动前会检查项目、workspace、flow step、geometry manifest、Viewer
+命令启动前会检查项目、workspace、flow step、版图快照、Viewer
 可执行文件和 Linux 图形环境。缺少任一条件时会返回明确的错误原因、期望路径
 和修复建议。Viewer 的 stdout/stderr 保存在
 `<workspace>/.chip-viewer/logs/`。
 
 命令支持 `--plain`（输出稳定的 `key=value` 记录）和 `--json`（输出 JSON
-记录数组）。成功记录包含 `status=started`、step、manifest 路径、Viewer
+记录数组）。成功记录包含 `status=started`、step、`eccdb` 或 `manifest` 路径、Viewer
 路径、Viewer PID 以及日志路径。workspace/geometry、Viewer、显示环境或
 Viewer 启动失败时返回退出码 `1`，常见错误码包括
 `chipview_step_not_found`、`chipview_geometry_invalid`、
@@ -2621,11 +2625,7 @@ AppImage 不作为 GDS 输入解析。命令只要求 AppImage 内的
 可执行 Viewer，请从 AppImage 内置终端运行，或显式设置
 `ECOS_CHIP_VIEWER_BIN`；命令不会回退到 `gdsview`。
 
-只有 geometry snapshot 集合中的步骤会发布该 manifest（例如
-`pre_floorplan`、`macro_placement`、`post_floorplan`、`placement`、
-`diff_sizing`、`cts`、`timing_optimization`、`legalization`、`routing`、
-`filler`、`lvs`、`drc`、`rcx` 和 `sta`）。Harden 不发布 geometry snapshot，
-因此打开 Chip Viewer 时应选择会生成快照的步骤：
+Harden 的版图快照是可选输出。若该步骤已成功但没有生成快照，可打开较早的物理步骤，例如 `filler`。
 
 ```bash
 ecc chipview --workspace default --step filler

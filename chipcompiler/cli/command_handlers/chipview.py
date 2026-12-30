@@ -1,10 +1,7 @@
 """Launch the native Chip Viewer for a saved workspace geometry snapshot."""
 
-from __future__ import annotations
-
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -17,7 +14,9 @@ from chipcompiler.cli.inspection.discovery import resolve_workspace_path
 from chipcompiler.data.artifacts.names import GEOMETRY_MANIFEST_PATH
 from chipcompiler.data.step import recorded_step_directory
 from chipcompiler.engine.workspace.geometry_materialize import materialize_step_geometry
+from chipcompiler.tools.chip_viewer import viewer_candidates
 from chipcompiler.tools.geometry import validate_manifest
+from chipcompiler.utility.binary_v3_toc import BUNDLE_DOMAIN, PACK_DRC_POD, inspect_binary_v3
 
 _STARTUP_CHECK_SECONDS = 0.8
 
@@ -76,6 +75,7 @@ def _resolve_step_geometry(workspace_dir: Path, requested: str) -> dict:
             "tool": tool,
             "directory": step_dir,
             "output": output_dir,
+            "eccdb": output_dir / "design.edb",
             "manifest": output_dir / GEOMETRY_MANIFEST_PATH,
             "drc_statis": step_dir / "analysis" / "drc_statis.csv",
             "map_root": step_dir / "feature",
@@ -116,24 +116,8 @@ def _validate_manifest(manifest: Path, *, require_drc: bool = False) -> dict[str
         raise CommandError.from_result(_manifest_failure(manifest, str(exc))) from exc
 
 
-def _viewer_candidates(env: dict[str, str]) -> list[tuple[Path, str]]:
-    candidates: list[tuple[Path, str]] = []
-    explicit = env.get("ECOS_CHIP_VIEWER_BIN", "").strip()
-    if explicit:
-        candidates.append((Path(explicit).expanduser(), "ECOS_CHIP_VIEWER_BIN"))
-
-    resources = env.get("ECOS_ELECTRON_RESOURCES_PATH", "").strip()
-    if resources:
-        candidates.append((Path(resources) / "binaries" / "chip-viewer-native", "AppImage"))
-
-    path_viewer = shutil.which("chip-viewer-native", path=env.get("PATH"))
-    if path_viewer:
-        candidates.append((Path(path_viewer), "PATH"))
-    return candidates
-
-
 def _resolve_viewer(env: dict[str, str]) -> tuple[Path, str]:
-    candidates = _viewer_candidates(env)
+    candidates = viewer_candidates(env)
     for path, source in candidates:
         if path.is_file() and os.access(path, os.X_OK):
             return path, source
@@ -275,43 +259,52 @@ def chipview(command_input, ctx: CommandContext) -> CommandResult:
 
     workspace = Path(workspace_dir)
     resolved = _resolve_step_geometry(workspace, command_input.step)
+    bundle = resolved["eccdb"]
     manifest = resolved["manifest"]
-    if (
-        command_input.materialize_only
-        or not manifest.is_file()
-        or manifest.with_name("headless.json").exists()
+    if command_input.materialize_only or (
+        not bundle.is_file()
+        and (not manifest.is_file() or manifest.with_name("headless.json").exists())
     ):
         try:
             result = materialize_step_geometry(workspace, resolved["name"])
         except (OSError, ValueError, RuntimeError) as exc:
-            return _manifest_failure(manifest, str(exc))
+            return _manifest_failure(bundle if bundle.is_file() else manifest, str(exc))
         if command_input.materialize_only:
             return CommandResult.ok([result])
-        manifest = Path(result["manifest"])
-        if manifest != resolved["manifest"]:
-            resolved = _resolve_step_geometry(workspace, resolved["name"])
-    manifest_values = _validate_manifest(
-        manifest,
-        require_drc=resolved["name"].lower().startswith("drc"),
-    )
+        resolved = _resolve_step_geometry(workspace, resolved["name"])
+        bundle = resolved["eccdb"]
+        manifest = resolved["manifest"]
 
-    env = dict(os.environ)
-    viewer, viewer_source = _resolve_viewer(env)
+    if bundle.is_symlink():
+        return _manifest_failure(bundle, "Unsafe ECCDB snapshot")
+    if bundle.is_file():
+        try:
+            toc = inspect_binary_v3(bundle)
+        except (OSError, ValueError) as exc:
+            return _manifest_failure(bundle, str(exc))
+        embedded_drc = toc.domain == BUNDLE_DOMAIN and toc.has_chunk(PACK_DRC_POD)
+        drc_data = None if embedded_drc else resolved["map_root"] / "drc.step.json"
+        args = ["--eccdb", str(bundle), "--mode", "view"]
+        artifact = {"eccdb": str(bundle)}
+    else:
+        fields = _validate_manifest(
+            manifest, require_drc=resolved["name"].lower().startswith("drc")
+        )
+        drc_data = manifest.parent / fields["drc"] if "drc" in fields else None
+        args = ["--manifest", str(manifest), "--mode", "view"]
+        artifact = {"manifest": str(manifest)}
 
+    viewer, viewer_source = _resolve_viewer(dict(os.environ))
     _require_display()
 
-    args = ["--manifest", str(manifest), "--mode", "view"]
     step_dir = resolved["directory"]
     features = resolved["map_root"]
     name = resolved["name"].lower()
     sidecars = []
     if name.startswith("drc"):
-        sidecars.extend(
-            [
-                ("--drc-data", manifest.parent / manifest_values["drc"]),
-                ("--drc-statis", resolved["drc_statis"]),
-            ]
-        )
+        if drc_data:
+            sidecars.append(("--drc-data", drc_data))
+        sidecars.append(("--drc-statis", resolved["drc_statis"]))
     elif name == "antenna_check":
         for filename in ("antenna_check.step.json", "antennaCheck.step.json"):
             if (features / filename).is_file():
@@ -336,7 +329,7 @@ def chipview(command_input, ctx: CommandContext) -> CommandResult:
                 "status": "started",
                 "workspace": str(workspace),
                 "step": resolved["name"],
-                "manifest": str(manifest),
+                **artifact,
                 "viewer": str(viewer),
                 "viewer_source": viewer_source,
                 **launch,

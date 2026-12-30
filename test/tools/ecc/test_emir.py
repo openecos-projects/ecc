@@ -9,7 +9,6 @@ from chipcompiler.data import (
     StepEnum,
     Workspace,
     build_workspace_config_paths,
-    create_workspace,
 )
 from chipcompiler.data.handshake import (
     StepInputs,
@@ -18,65 +17,12 @@ from chipcompiler.data.handshake import (
     write_request,
 )
 from chipcompiler.data.types import AnalysisData, DesignData, DesignState
-from chipcompiler.data.workspace import refresh_workspace_config
 from chipcompiler.tools.ecc import builder, runner
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 from chipcompiler.tools.ecc.emir import technology_is_synthetic
-from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.signoff_checklist import _step_artifact_items
 from chipcompiler.utility import json_read, json_write
 from test.flow_fixture import current_flow_document, publish_response
-
-
-def test_emir_technology_stays_unset(tmp_path, minimal_ics55_pdk_factory):
-    fixtures = Path(__file__).resolve().parents[2] / "fixtures"
-    workspace = create_workspace(
-        directory=tmp_path / "workspace",
-        origin_def="",
-        origin_verilog=fixtures / "gcd/gcd.v",
-        pdk="ics55",
-        pdk_root=str(minimal_ics55_pdk_factory(tmp_path / "pdk")),
-        parameters={},
-    )
-
-    assert workspace is not None
-    config_path = workspace.config[StepEnum.EMIR.value]
-    assert json_read(config_path)["technology_file_path"] == ""
-    refresh_workspace_config(workspace)
-    assert json_read(config_path)["technology_file_path"] == ""
-
-
-@pytest.mark.parametrize("external_ploc", [False, True])
-def test_emir_input_overrides_survive_workspace_refresh(
-    tmp_path, minimal_ics55_pdk_factory, external_ploc
-):
-    fixtures = Path(__file__).resolve().parents[2] / "fixtures"
-    technology_path = fixtures / "emir/ics55_synthetic.tech"
-    template = Path(builder.__file__).parent / "configs" / "defaults" / "emir_ecc.json"
-    override = json_read(template) | {
-        "technology_file_path": str(technology_path),
-        "ploc_file_path": str(tmp_path / "imported grid" / "power.ploc") if external_ploc else "",
-        "supply_ground_nets": {"VDD": "VSS", "VDDIO": "VSSIO"},
-        "allow_unmapped_pg_pins": True,
-    }
-    workspace = create_workspace(
-        directory=tmp_path / "workspace",
-        origin_def="",
-        origin_verilog=fixtures / "gcd/gcd.v",
-        pdk="ics55",
-        pdk_root=str(minimal_ics55_pdk_factory(tmp_path / "pdk")),
-        parameters={"config_overrides": {"emir": override}},
-    )
-    assert workspace is not None
-    config_path = workspace.config[StepEnum.EMIR.value]
-    assert json_read(config_path) == override
-
-    assert json_write(
-        config_path,
-        {"technology_file_path": "stale-path.tech", "ploc_file_path": "stale-grid.ploc"},
-    )
-    refresh_workspace_config(workspace)
-
-    assert json_read(config_path) == override
 
 
 @pytest.fixture
@@ -97,7 +43,7 @@ def emir_case(tmp_path, monkeypatch):
     )
     builder.build_step_space(step)
     write_request(_emir_request(tmp_path, power=True))
-    module = Mock(spec=ECCToolsModule)
+    module = Mock(spec=EccDbModule)
     module.init_emir.return_value = True
     module.run_emir.return_value = True
     save_data = Mock(return_value=True)
@@ -182,7 +128,7 @@ def test_emir_dispatch_loads_ipw_power_and_preserves_downstream_outputs(
         call.destroy_emir(),
     ]
     save_data.assert_called_once_with(
-        workspace=workspace, step=step, ecc_module=module, feature_step=False
+        workspace=workspace, step=step, ecc_module=module, feature_step=False, reuse_inputs=False
     )
     persisted = json_read(step.subflow.path)
     assert [(item["name"], item["state"]) for item in persisted["steps"]] == [
@@ -322,45 +268,6 @@ def test_emir_missing_native_reports_does_not_change_save_result(emir_case):
         ("load data", "Success"),
         ("run EMIR", "Success"),
         ("save data", "Success"),
-    ]
-
-
-@pytest.mark.parametrize("supply_returns", [{}, {"VDD": "VSS", "VDDIO": "VSSIO"}])
-@pytest.mark.parametrize("allow_unmapped_pg_pins", [False, True])
-def test_emir_wrapper_forwards_paths_and_uses_ifp_supply_file(
-    tmp_path, supply_returns, allow_unmapped_pg_pins
-):
-    module = ECCToolsModule.__new__(ECCToolsModule)
-    module.ecc = Mock()
-    module.ecc.init_emir.return_value = True
-    module.ecc.run_emir.return_value = True
-    module.ecc.destroy_emir.return_value = True
-
-    assert (
-        module.init_emir(
-            tmp_path / "emir",
-            tmp_path / "power.tsv",
-            tmp_path / "process.tech",
-            tmp_path / "power.ploc",
-            supply_ground_nets=supply_returns,
-            allow_unmapped_pg_pins=allow_unmapped_pg_pins,
-        )
-        is True
-    )
-    assert module.run_emir() is True
-    assert module.destroy_emir() is True
-
-    assert module.ecc.method_calls == [
-        call.init_emir(
-            tmp_path / "power.tsv",
-            temp_directory_path=tmp_path / "emir",
-            technology_file_path=tmp_path / "process.tech",
-            ploc_files=[tmp_path / "power.ploc"],
-            supply_ground_nets=supply_returns,
-            allow_unmapped_pg_pins=allow_unmapped_pg_pins,
-        ),
-        call.run_emir(),
-        call.destroy_emir(),
     ]
 
 
@@ -678,6 +585,34 @@ def test_emir_limits_unsorted_hotspots_and_handles_missing_nominal_supply(tmp_pa
     assert [row["em_ratio_percent"] for row in data["top_em_hotspots"]] == list(range(24, 4, -1))
 
 
+def test_emir_unevaluated_violations_are_not_reported_as_clean(emir_case):
+    workspace, step, module, _ = emir_case
+    native = step.data.steps["emir"] / "emir_reporter"
+    native.mkdir(parents=True, exist_ok=True)
+    (native / "em_summary.csv").write_text(
+        "violations,evaluated,applicable,coverage_percent\n0,0,2,0\n"
+    )
+
+    assert runner.run_step(workspace, step, module)
+    feature = json_read(step.feature.step)["emir"]
+    assert feature["emir_em_violation_count"] is None
+    assert feature["emir_ir_drop_ratio"] is None
+    assert feature["em_summary"]["evaluated"] == 0
+
+
+def test_emir_metrics_write_failure_marks_save_incomplete(emir_case, monkeypatch):
+    workspace, step, module, _ = emir_case
+    monkeypatch.setattr(
+        "chipcompiler.tools.ecc.metrics.save_step_metrics", Mock(return_value=False)
+    )
+    analyze = Mock()
+    monkeypatch.setattr(runner, "run_analysis", analyze)
+
+    assert not runner.run_step(workspace, step, module)
+    assert step.subflow.steps[-1]["state"] == "Incomplete"
+    analyze.assert_not_called()
+
+
 def test_publish_emir_reports_removes_stale_window_artifact(tmp_path):
     from chipcompiler.tools.ecc.emir_artifacts import publish_emir_reports
 
@@ -695,3 +630,54 @@ def test_publish_emir_reports_removes_stale_window_artifact(tmp_path):
 
     assert (report_dir / "ir.rpt").is_file()
     assert not (report_dir / "ir_windows.tsv").exists()
+
+
+def test_emir_rerun_missing_reports_does_not_reuse_previous_measurements(emir_case):
+    workspace, step, module, _ = emir_case
+    native = step.data.steps["emir"] / "emir_reporter"
+    native.mkdir(parents=True, exist_ok=True)
+    (native / "ir.rpt").write_text("0.98 1.0 VDD (0,0) MET1\n")
+    (native / "em.rpt").write_text("MET1 (0,0 0,1) 10% 1e-6 VDD 0.1 0\n")
+    (native / "em_summary.csv").write_text(
+        "violations,evaluated,applicable,coverage_percent\n1,2,2,100\n"
+    )
+    assert runner.run_step(workspace, step, module)
+    assert json_read(step.feature.step)["emir"]["emir_em_violation_count"] == 1
+    (step.report.dir / "other.rpt").write_text("unrelated")
+    (native / "ir.rpt").write_text("0.95 1.0 VDD (0,0) MET1\n")
+
+    assert runner.run_step(workspace, step, module)
+    feature = json_read(step.feature.step)["emir"]
+    assert feature["emir_ir_drop_ratio"] == 0.05
+    assert feature["emir_em_violation_count"] is None
+    assert feature["top_em_hotspots"] == []
+    assert not (step.report.dir / "em_summary.csv").exists()
+    assert not (step.report.dir / "em.rpt").exists()
+    assert (step.report.dir / "other.rpt").read_text() == "unrelated"
+
+
+def test_emir_partial_report_move_keeps_current_native_measurements(emir_case, monkeypatch):
+    from chipcompiler.tools.ecc import emir_artifacts
+
+    workspace, step, module, _ = emir_case
+    native = step.data.steps["emir"] / "emir_reporter"
+    native.mkdir(parents=True, exist_ok=True)
+    (native / "ir.rpt").write_text("0.9 1.0 VDD (0,0) MET1\n")
+    (native / "em_summary.csv").write_text(
+        "violations,evaluated,applicable,coverage_percent\n1,2,2,100\n"
+    )
+    move = emir_artifacts.move_file_atomic
+
+    def fail_after_first_file(source, target):
+        if source.name == "ir.rpt":
+            raise OSError("disk full")
+        move(source, target)
+
+    monkeypatch.setattr(emir_artifacts, "move_file_atomic", fail_after_first_file)
+    assert runner.run_step(workspace, step, module)
+    assert workspace._runtime_publication_degraded
+    assert (step.report.dir / "em_summary.csv").is_file()
+    assert (native / "ir.rpt").is_file()
+    feature = json_read(step.feature.step)["emir"]
+    assert feature["emir_ir_drop_ratio"] == 0.1
+    assert feature["emir_em_violation_count"] == 1

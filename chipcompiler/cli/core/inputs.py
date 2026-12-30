@@ -111,6 +111,7 @@ class DefviewInput:
     output: OutputOptions
     project: ProjectOptions
     def_path: str
+    launch: bool = False
     workspace: str | None = None
 
 
@@ -610,10 +611,12 @@ class EditInput:
     action: str
     step: str
     path: str = ""
-    fmt: str = "json"
+    fmt: str | None = "json"
     operation: dict | None = None
     units: str = "um"
     expected_revision: int | None = None
     command_id: str = ""
     no_wait: bool = False
     commit_step_output: bool = True
+    net: str | None = None
+    domain: str | None = None

@@ -51,6 +51,7 @@ def build_workspace_step_for_info(
         input_def=inputs.def_,
         input_verilog=inputs.verilog,
         input_db=inputs.db,
+        **({"golden_verilog": inputs.golden_verilog} if inputs.golden_verilog is not None else {}),
         step_directory=Path(workspace.directory) / recorded_step_directory(flow_step),
         input_gds=inputs.gds,
     )

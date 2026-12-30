@@ -89,3 +89,32 @@ def test_missing_committed_database_marks_replay_unavailable(monkeypatch, tmp_pa
     assert json.loads((tmp_path / "error.json").read_text()) == {
         "error": "Cannot load committed placement for Replay"
     }
+
+
+def test_step_capture_reopens_committed_eccdb_snapshot(monkeypatch, tmp_path):
+    from unittest.mock import Mock
+
+    from chipcompiler.tools.ecc.eccdb_module import EccDbModule
+
+    monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(tmp_path))
+    monkeypatch.setenv("ECC_REPLAY_START_NS", "0")
+    step = EccStep(name="timing_optimization")
+    step.output.db = tmp_path / "design.edb"
+    objects = {"inst:a": {"kind": "instance", "bbox": [20, 0, 30, 10]}}
+    native = Mock()
+    native.replay_geometry.return_value = json.dumps(objects)
+    module = EccDbModule(native)
+    workspace = Workspace(directory=tmp_path)
+
+    def load(ws, source):
+        assert ws is workspace
+        assert source.input.db == step.output.db
+        return module
+
+    monkeypatch.setattr(runner, "create_db_engine", load)
+    replay.capture_step_database(workspace, step, final=True)
+
+    native.replay_geometry.assert_called_once_with()
+    assert module.eccdb_database is None
+    frame = json.loads((tmp_path / "native-final.json").read_text())
+    assert (frame["phase"], frame["objects"]) == ("committed_database", objects)

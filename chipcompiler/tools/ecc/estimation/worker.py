@@ -3,6 +3,7 @@
 import json
 import multiprocessing
 import os
+import sys
 from pathlib import Path
 
 from chipcompiler.data.types import StepEnum
@@ -30,7 +31,7 @@ def _run(workspace: Workspace, step: YosysStep, log: Path, top_paths: int) -> No
         if key == StepEnum.STA.value:
             # Include met paths in each group, even when the global top N all
             # belong to one group. The native text default is violations only.
-            config.setdefault("STA", {})["-slack_lesser_than"] = "inf"
+            config.setdefault("STA", {})["-slack_lesser_than"] = sys.float_info.max
         path.write_text(json.dumps(config))
     if not run_sta_without_spef(workspace, step, output_sdf=False, max_paths=top_paths):
         raise SystemExit(1)

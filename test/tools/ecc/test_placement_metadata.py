@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.ecc.placement_metadata import prepare_placement_metadata
 
 
 def test_placement_metadata_loads_inputs_without_native_sta(tmp_path):
@@ -17,8 +17,12 @@ def test_placement_metadata_loads_inputs_without_native_sta(tmp_path):
 
         return invoke
 
-    module = ECCToolsModule.__new__(ECCToolsModule)
+    module = SimpleNamespace()
     module._place_timing_active = False
+    module._place_timing_config = lambda **kwargs: {
+        "config": kwargs["config"],
+        "-thread_number": str(kwargs["thread_number"]),
+    }
     module._place_timing_inputs = None
     module.ecc = SimpleNamespace(
         lib_init=record("lib"),
@@ -29,7 +33,7 @@ def test_placement_metadata_loads_inputs_without_native_sta(tmp_path):
         placement_metadata_reason=lambda: "",
     )
     inputs = {"lib_paths": [tmp_path / "tt.lib"], "sdc_path": tmp_path / "design.sdc"}
-    summary = module.prepare_placement_metadata(inputs)
+    summary = prepare_placement_metadata(module, inputs)
 
     assert calls == [
         ("lib", (), {"lib_paths": [str(tmp_path / "tt.lib")]}),
@@ -40,11 +44,6 @@ def test_placement_metadata_loads_inputs_without_native_sta(tmp_path):
             {
                 "config": "",
                 "config_dict": {
-                    "-output_sdf": "0",
-                    "-output_timing_reports": "0",
-                    "-output_timing_features": "0",
-                    "-timing_path_limit": "20",
-                    "-max_paths": "20",
                     "-thread_number": "2",
                 },
             },
@@ -61,8 +60,7 @@ def test_placement_metadata_loads_inputs_without_native_sta(tmp_path):
         "sdc_path": str(tmp_path / "design.sdc"),
     }
     assert module._place_timing_inputs == inputs
-    module.destroy_place_timing()
-    assert calls[-1] == ("destroy", (), {})
+    assert module._place_timing_active
 
 
 def test_placement_metadata_falls_back_when_sdc_exceeds_the_model(tmp_path):
@@ -75,8 +73,12 @@ def test_placement_metadata_falls_back_when_sdc_exceeds_the_model(tmp_path):
 
         return invoke
 
-    module = ECCToolsModule.__new__(ECCToolsModule)
+    module = SimpleNamespace()
     module._place_timing_active = False
+    module._place_timing_config = lambda **kwargs: {
+        "config": kwargs["config"],
+        "-thread_number": str(kwargs["thread_number"]),
+    }
     module._place_timing_inputs = None
     module.ecc = SimpleNamespace(
         lib_init=record("lib"),
@@ -89,7 +91,7 @@ def test_placement_metadata_falls_back_when_sdc_exceeds_the_model(tmp_path):
     module.prepare_place_timing = lambda inputs: {"status": "ok", "mode": "native_timing"}
     inputs = {"lib_paths": [tmp_path / "tt.lib"], "sdc_path": tmp_path / "design.sdc"}
 
-    summary = module.prepare_placement_metadata(inputs)
+    summary = prepare_placement_metadata(module, inputs)
 
     assert summary == {
         "status": "ok",
@@ -103,6 +105,6 @@ def test_placement_metadata_falls_back_when_sdc_exceeds_the_model(tmp_path):
 
 @pytest.mark.parametrize("field", ["spef", "spef_path", "rcx_config"])
 def test_placement_metadata_rejects_routing_parasitics_before_loading(field):
-    module = ECCToolsModule.__new__(ECCToolsModule)
+    module = SimpleNamespace()
     with pytest.raises(ValueError, match="placement RC"):
-        module.prepare_placement_metadata({field: "routing_parasitics"})
+        prepare_placement_metadata(module, {field: "routing_parasitics"})

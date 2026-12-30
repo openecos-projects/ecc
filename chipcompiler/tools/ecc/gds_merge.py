@@ -1,9 +1,9 @@
-"""Merge PDK cell layouts into the GDS written by ecc-tools.
+"""Export step GDS with PDK layouts and post-process abstract or legacy GDS.
 
-The native GDS writer emits one abstract ``Master_<cell>`` cell per LEF master
-(boundary plus pin/obstruction metal), so the device layers (active, n-well,
-poly, contacts, ...) of standard cells, IO cells and macros are missing. This
-module fills those cells from the PDK's own GDS libraries with KLayout.
+The native EccDB ``GdsDesignExporter`` merges the PDK structures transitively
+referenced by the design and emits a single top cell. It uses reusable
+``Master_<cell>`` abstracts for masters absent from the PDK libraries.
+``merge_pdk_gds`` provides KLayout post-processing for abstract or legacy GDS.
 """
 
 import gzip
@@ -28,9 +28,11 @@ from chipcompiler.data.pdk import PDK
 from chipcompiler.data.types import StepEnum
 from chipcompiler.data.workspace.layout import EccStep
 from chipcompiler.data.workspace.models import Workspace
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule, eccdb_capability
 from chipcompiler.utility import json_write
 from chipcompiler.utility.log import Logger
 
+_NO_PDK_GDS_WARNING = "No PDK GDS libraries configured (pdk.gds); %s keeps abstract cells"
 MASTER_PREFIX = "Master_"
 HARDEN_GDS_ARTIFACT_ITEM_ID = "artifact.harden.gds"
 HARDEN_GDS_MERGE_ITEM_ID = "quality.harden.gds_merge"
@@ -242,19 +244,106 @@ def missing_macro_layouts(lefs: Iterable[Path], libraries: Iterable[Path]) -> li
     return missing
 
 
+def _native_gds_merges_transitively(ecc_module: EccModule) -> bool:
+    return not isinstance(ecc_module, EccDbModule) or eccdb_capability(
+        "GDS_TRANSITIVE_LIBRARY_MERGE"
+    )
+
+
+def _warn_abstract_masters(logger: Logger | logging.Logger, missing: list[str]) -> None:
+    if missing:
+        logger.warning(
+            "GDS merge: no PDK layout for %d cell(s), left abstract: %s",
+            len(missing),
+            ", ".join(missing[:10]) + (" ..." if len(missing) > 10 else ""),
+        )
+
+
+def _require_declared_libraries(workspace: Workspace) -> None:
+    from chipcompiler.analysis.diagnostics.origin import tool_error
+
+    missing = missing_declared_gds_paths(workspace)
+    if missing:
+        raise tool_error(
+            "harden.export_failed",
+            "gds_merge",
+            "harden",
+            "Declared PDK GDS libraries are missing",
+            {"paths": missing, "reason": "missing_pdk_gds"},
+        )
+
+
+class GdsSaveError(RuntimeError):
+    """The native exporter returned an explicit failure."""
+
+
+def export_step_gds(workspace: Workspace, step: EccStep, ecc_module: EccModule) -> None:
+    """Export GDS through EccDB with the configured or derived PDK libraries."""
+    harden = step.name == StepEnum.HARDEN.value
+    if harden:
+        _require_declared_libraries(workspace)
+    output_path = step.output.gds or ""
+    libraries = workspace_gds_libraries(workspace)
+    if output_path and not libraries:
+        workspace.logger.warning(_NO_PDK_GDS_WARNING, output_path)
+    native_merge = not libraries or _native_gds_merges_transitively(ecc_module)
+    abstract_masters = ecc_module.gds_save(
+        output_path=output_path,
+        layer_map_path=workspace.pdk.mapping_file or "",
+        lib_gds_paths=libraries,
+    )
+    if abstract_masters is False:
+        raise GdsSaveError(
+            f"Harden failed to export GDS to {output_path}"
+            if harden
+            else f"Failed to save GDS to {output_path}"
+        )
+    if isinstance(abstract_masters, dict):
+        result = GdsMergeResult(
+            merged=abstract_masters["merged_masters"], missing=abstract_masters["abstract_masters"]
+        )
+        _warn_abstract_masters(workspace.logger, result.missing)
+        if output_path:
+            gds = Path(output_path)
+            outcome = _merge_outcome(libraries, result, _file_sha256(gds))
+            if outcome.advisory:
+                workspace.logger.warning("%s: %s", gds, outcome.advisory)
+            evidence = {
+                **outcome.to_dict(),
+                "merged_masters": result.merged,
+                "abstract_masters": result.missing,
+                "unmerged_abstract_masters": result.missing,
+                "libraries": [str(lib) for lib in libraries],
+            }
+            if not json_write(gds_merge_metadata_path(gds), evidence):
+                raise GdsSaveError(f"Failed to record GDS merge metadata for {gds}")
+        return
+    if native_merge and isinstance(abstract_masters, list):
+        _warn_abstract_masters(workspace.logger, abstract_masters)
+        if harden and libraries:
+            # Earlier exporters cannot prove which cells were merged.
+            gds = Path(output_path)
+            if not json_write(
+                gds_merge_metadata_path(gds), _merge_outcome([], None, _file_sha256(gds)).to_dict()
+            ):
+                raise GdsSaveError(f"Failed to record GDS merge metadata for {gds}")
+            return
+    if (not native_merge or harden) and not merge_pdk_cell_layouts(workspace, step):
+        raise GdsSaveError(f"Failed to merge PDK GDS into {output_path}")
+
+
 def merge_pdk_gds(
     gds_path: str | Path,
     library_paths: Iterable[str | Path],
     logger: Logger | logging.Logger | None = None,
     *,
     macro_cells: Mapping[Path, set[str]] | None = None,
+    top_name: str = "",
 ) -> GdsMergeResult:
     """Replace every ``Master_<cell>`` in ``gds_path`` with the full layout from the libraries.
 
-    The file is rewritten in place (atomically) only when at least one cell is merged.
-    Matched abstract cells have non-boundary shapes cleared before copying the PDK
-    layout so LEF pin/obstruction rectangles do not pollute mask layers; unmatched
-    cells remain untouched.
+    Clear LEF pin and obstruction shapes on matched masters while preserving
+    abstract boundaries. When top_name is supplied, retain only the used hierarchy.
     """
     import klayout.db as db
 
@@ -272,7 +361,13 @@ def merge_pdk_gds(
         for cell in layout.each_cell()
         if cell.name.startswith(MASTER_PREFIX)
     }
-    if not masters:
+    top = layout.cell(top_name) if top_name else None
+    top_index = (
+        top.cell_index()
+        if top is not None and top.is_top() and len(layout.top_cells()) > 1
+        else None
+    )
+    if not masters and top_index is None:
         return result
 
     pending = dict(masters)
@@ -309,18 +404,15 @@ def merge_pdk_gds(
         name: sum(parent.inst().size() for parent in master.each_parent_inst())
         for name, master in pending.items()
     }
-    if result.missing:
-        log.warning(
-            "GDS merge: no PDK layout for %d cell(s), left abstract: %s",
-            len(result.missing),
-            ", ".join(result.missing[:10]) + (" ..." if len(result.missing) > 10 else ""),
-        )
+    _warn_abstract_masters(log, result.missing)
 
-    if not result.merged:
+    if not result.merged and top_index is None:
         return result
 
     options = db.SaveLayoutOptions()
     options.set_format_from_filename(str(gds_path))
+    if top_index is not None:
+        options.select_cell(top_index)
     suffix = "".join(gds_path.suffixes) or ".gds"
     fd, tmp_name = tempfile.mkstemp(dir=gds_path.parent, prefix=f".{gds_path.name}.", suffix=suffix)
     os.close(fd)
@@ -331,7 +423,8 @@ def merge_pdk_gds(
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
-    log.info("GDS merge: filled %d cell(s) from PDK GDS in %s", len(result.merged), gds_path)
+    if result.merged:
+        log.info("GDS merge: filled %d cell(s) from PDK GDS in %s", len(result.merged), gds_path)
     return result
 
 
@@ -339,7 +432,9 @@ def _merge_outcome(
     libraries: list[Path], result: GdsMergeResult | None, gds_sha256: str
 ) -> GdsMergeOutcome:
     if not libraries or result is None:
-        return GdsMergeOutcome("abstract", 0, 0, gds_sha256, _ABSTRACT_GDS_ADVISORY)
+        return GdsMergeOutcome(
+            "abstract", 0, len(result.missing) if result else 0, gds_sha256, _ABSTRACT_GDS_ADVISORY
+        )
     if result.missing:
         if result.merged:
             advisory = (
@@ -402,7 +497,8 @@ def _harden_gds_evidence_path(items: Iterable[Mapping[str, object]]) -> str | No
             if isinstance(entry, str) and entry:
                 return entry
             if isinstance(entry, Mapping):
-                path = entry.get("path")
+                record = dict(entry.items())
+                path = record.get("path")
                 if isinstance(path, str) and path:
                     return path
     return None
@@ -458,17 +554,7 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
     if not gds_path.is_file():
         return True
     if harden:
-        from chipcompiler.analysis.diagnostics.origin import tool_error
-
-        missing = missing_declared_gds_paths(workspace)
-        if missing:
-            raise tool_error(
-                "harden.export_failed",
-                "gds_merge",
-                "harden",
-                "Declared PDK GDS libraries are missing",
-                {"paths": missing, "reason": "missing_pdk_gds"},
-            )
+        _require_declared_libraries(workspace)
     try:
         base, discovered = workspace_gds_sources(workspace)
         libraries = [*base, *discovered]
@@ -478,7 +564,13 @@ def merge_pdk_cell_layouts(workspace: Workspace, step: EccStep) -> bool:
             )
             return True
         result = (
-            merge_pdk_gds(gds_path, libraries, workspace.logger, macro_cells=discovered)
+            merge_pdk_gds(
+                gds_path,
+                libraries,
+                workspace.logger,
+                macro_cells=discovered,
+                top_name=workspace.design.top_module or workspace.design.name,
+            )
             if libraries
             else None
         )

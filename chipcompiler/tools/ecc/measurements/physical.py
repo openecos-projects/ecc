@@ -20,7 +20,7 @@ def _scaled_qor_number(value, scale: float = 1.0):
     if not isfinite(scaled):
         return None
     if scale == 1.0:
-        return int(scaled) if scaled.is_integer() else scaled
+        return int(scaled) if float(scaled).is_integer() else scaled
 
     rounded = round(scaled, 6)
     return int(rounded) if float(rounded).is_integer() else rounded

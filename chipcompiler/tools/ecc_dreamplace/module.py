@@ -5,7 +5,7 @@ import logging
 import math
 import os
 import sys
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,9 +15,10 @@ from chipcompiler.tools.ecc.execution.constraints import (
     reads_clock_tree,
     step_tcl_path,
 )
-from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.ecc.module import EccModule
 from chipcompiler.utility.path import optional_path
 
+from .native import database_api
 from .run_modes import GEOMETRY_ONLY_CONFIG, MODE_FLAGS, DreamplaceRunMode
 
 _LEGALIZE_OWNERS = frozenset(
@@ -26,7 +27,6 @@ _LEGALIZE_OWNERS = frozenset(
         SkippableStepEnum.TIMING_OPT.value,
     }
 )
-_TIMING_DP_OWNERS = frozenset({SkippableStepEnum.TIMING_OPT.value})
 
 
 class DreamplaceModule:
@@ -34,7 +34,7 @@ class DreamplaceModule:
         self,
         workspace: Workspace,
         step: WorkspaceStep,
-        ecc_module: ECCToolsModule | None,
+        ecc_module: EccModule | None,
         input_def: Path | None,
         input_verilog: Path | None,
         output_def: Path | None,
@@ -71,6 +71,16 @@ class DreamplaceModule:
         elif mode is not DreamplaceRunMode.PLACEMENT:
             config.update(GEOMETRY_ONLY_CONFIG)
 
+        # Both backends use the same FastEGR defaults. Keep explicit overrides
+        # when normalizing a previously resolved placement configuration.
+        database = getattr(self.ecc_module, "eccdb_database", self.ecc_module)
+        if (
+            mode is not DreamplaceRunMode.PLACEMENT
+            or database_api(database) is not None
+            or config.get("place_io_engine", "ecc") == "ecc"
+        ):
+            config["place_io_engine"] = "eccdb"
+
         params = params_cls()
         params.fromJson(config)
         for name in config:
@@ -95,26 +105,25 @@ class DreamplaceModule:
         for name, value in MODE_FLAGS.get(mode, {}).items():
             setattr(params, name, value)
 
-        if mode in (
+        discrete = mode in (
             DreamplaceRunMode.DIFF_OPT,
             DreamplaceRunMode.DIFF_SIZING,
             DreamplaceRunMode.TIMING_DRIVEN_DP,
-        ):
-            params.place_io_engine = "ecc"
-            params.design_inputs = self._ecc_design_inputs(params)
-            if mode in (DreamplaceRunMode.DIFF_OPT, DreamplaceRunMode.TIMING_DRIVEN_DP):
-                params.design_inputs.update(spef="", spef_path="", rcx_config="")
-        elif mode is not DreamplaceRunMode.PLACEMENT:
-            params.place_io_engine = "ecc"
+        )
+        if not discrete and mode is not DreamplaceRunMode.PLACEMENT:
             params.diff_timing_driven_placement = 0
             params.with_sta = 0
             params.timing_opt_flag = 0
             params.timing_eval_flag = 0
             params.differentiable_timing_obj = 0
-        elif getattr(params, "place_io_engine", "ieda") == "openroad":
+
+        backend = params.place_io_engine
+        if backend == "openroad":
             params.design_inputs = self._openroad_design_inputs(params)
-        elif getattr(params, "place_io_engine", "ieda") == "ecc" and self._timing_active(params):
+        elif backend in ("ecc", "eccdb") and (discrete or self._timing_active(params)):
             params.design_inputs = self._ecc_design_inputs(params)
+            if mode in (DreamplaceRunMode.DIFF_OPT, DreamplaceRunMode.TIMING_DRIVEN_DP):
+                params.design_inputs.update(spef="", spef_path="", rcx_config="")
 
         return params
 
@@ -323,11 +332,7 @@ class DreamplaceModule:
             if place_io_engine == "openroad":
                 data_manager = SimpleNamespace(dir_workspace=str(self.workspace.directory))
             else:
-                if self.ecc_module is None:
-                    raise RuntimeError("iEDA placement requires an initialized ECC database")
-                data_manager = self.ecc_module
-                with suppress(AttributeError):
-                    data_manager.dir_workspace = str(self.workspace.directory)
+                data_manager = getattr(self.ecc_module, "eccdb_database", self.ecc_module)
             engine.setup_rawdb(data_manager=data_manager)
             ppa = engine.run()
 
@@ -354,11 +359,19 @@ class DreamplaceModule:
                 from .diff_opt import finalize_diff_opt
 
                 ppa = finalize_diff_opt(engine)
-            if place_io_engine in {"openroad", "ecc"}:
+            if place_io_engine == "openroad":
                 if self.output_def:
                     engine.write_back(str(self.output_def))
-                if place_io_engine in {"openroad", "ecc"} and self.output_verilog:
+                if self.output_verilog:
                     engine.write_verilog(self.output_verilog)
+            elif (
+                mode is DreamplaceRunMode.TIMING_DRIVEN_DP
+                and place_io_engine in {"ecc", "eccdb"}
+                and self.output_def
+            ):
+                # The next Sizer pass consumes this intermediate DEF before the
+                # owning step publishes its final ECCDB snapshot.
+                engine.write_back(str(self.output_def))
 
             return True
 
@@ -380,7 +393,7 @@ class DreamplaceModule:
         return self._run(mode=DreamplaceRunMode.LEGALIZATION)
 
     def run_timing_driven_dp(self) -> bool:
-        if self.step.name not in _TIMING_DP_OWNERS:
+        if self.step.name != SkippableStepEnum.TIMING_OPT.value:
             return False
         return self._run(mode=DreamplaceRunMode.TIMING_DRIVEN_DP)
 

@@ -49,3 +49,17 @@ def test_transaction_rejects_caller_paths_outside_fixed_workspace_areas(tmp_path
 
     with pytest.raises(OSError, match="Invalid Workspace transaction path"):
         WorkspaceFileTransaction.begin(workspace, [workspace / "other" / "file.json"])
+
+
+def test_only_filler_gds_is_in_the_edit_transaction_scope(tmp_path):
+    workspace = tmp_path / "workspace"
+    output = workspace / "09_filler_ecc/output"
+    output.mkdir(parents=True)
+    layout = output / "gcd_filler.gds"
+    layout.write_bytes(b"original")
+    transaction = WorkspaceFileTransaction.begin(workspace, [layout])
+    layout.write_bytes(b"edited")
+    transaction.rollback()
+    assert layout.read_bytes() == b"original"
+    with pytest.raises(OSError, match="Invalid Workspace transaction path"):
+        WorkspaceFileTransaction.begin(workspace, [output / "customer.gds"])

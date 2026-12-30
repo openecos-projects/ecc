@@ -2,14 +2,20 @@ import logging
 import os
 import shutil
 import signal
+import zlib
 from collections.abc import Callable
+from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 from chipcompiler.data.types import StateEnum, StepEnum
 from chipcompiler.data.workspace.layout import EccOutput, EccStep
 from chipcompiler.data.workspace.models import Workspace
+from chipcompiler.data.workspace.sdc import is_generated_sdc
+from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 from chipcompiler.runtime.protocol.termination import FATAL_NATIVE_SIGNAL_CODES
 from chipcompiler.tools.ecc import runner as ecc_runner
+from chipcompiler.tools.ecc.snapshot import save_eccdb_snapshot
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context
 from chipcompiler.tools.ecc_dreamplace.runner import legalize_layout, refine_layout_timing_dp
 from chipcompiler.tools.ecc_dreamplace.utility import is_eda_exist as is_dreamplace_exist
@@ -17,6 +23,7 @@ from chipcompiler.utility.compressed_io import move_file_atomic
 from chipcompiler.utility.path import MissingPathError, require_path
 
 from .builder import (
+    _cmd_text,
     build_hold_config,
     build_post_dp_config,
     min_corner_libs,
@@ -34,6 +41,7 @@ from .measurements import (
     parse_dual_corner_slack,
     parse_opensta_drv_summary,
 )
+from .net_order import order_sizer_nets
 from .subflow import SizerSubFlow, SizerSubFlowEnum
 from .utility import get_sizer_command, is_eda_exist, is_sizer_runtime_exist
 
@@ -228,6 +236,15 @@ def _run_sizer_pass(
             _first_fatal_log_line(log_path),
         )
         return False
+    # Normalize only fresh Sizer output, before any DP or hold retry can
+    # consume it. This keeps the same declaration order in DEF and EDB.
+    if step.output.db and Path(step.output.db).suffix == ".edb":
+        try:
+            order_sizer_nets(sizer_staging_def(step))
+        except (OSError, EOFError, zlib.error):
+            logger.exception("Cannot normalize %s output for %s", label, step.name)
+            _delete_pass_outputs(step)
+            return False
     return True
 
 
@@ -413,6 +430,87 @@ def _run_hold_with_drv_recovery(
     return True
 
 
+def _can_rename_output_nets(workspace: Workspace) -> bool:
+    # Primary clocks and built-in constraints target ports/pins. Arbitrary
+    # Tcl in a legacy SDC or custom snippets can address physical net names.
+    if workspace.pdk.sdc is not None and not is_generated_sdc(workspace.pdk.sdc):
+        return False
+    return not SdcInputs.from_parameters(workspace.parameters.data).has_custom_tcl
+
+
+@contextmanager
+def _sizer_database(workspace: Workspace, step: EccStep, error: str):
+    """Keep each Sizer handoff database local to its worker and close it on failure."""
+    module = ecc_runner.create_db_engine(workspace, step)
+    if module is None:
+        raise RuntimeError(error)
+    try:
+        yield module
+    finally:
+        module.close()
+
+
+def _timing_dp_verilog(workspace: Workspace, step: EccStep) -> Path | None:
+    """Select the timing view of the flat Sizer output for detailed placement."""
+    staged = sizer_staging_verilog(step)
+    bundle = step.input.db
+    if not bundle or Path(bundle).suffix != ".edb":
+        return staged
+
+    # Sizer can split outputs even when their names were valid before
+    # optimization. Repair any new collision only in the timing hierarchy.
+    # DP and custom SDC still address the original physical DEF nets.
+    inputs = replace(step.input, db=None, def_=sizer_staging_def(step), verilog=None)
+    with _sizer_database(workspace, replace(step, input=inputs), "Cannot load Sizer DEF") as module:
+        aliases = module.eccdb_database.netlist.rename_detached_output_nets()
+        if not aliases:
+            return staged
+        if not _can_rename_output_nets(workspace):
+            # A flat Verilog port would shadow its namesake physical wire.
+            # Resolve custom constraints on the same DEF nets as Sizer.
+            return None
+        hierarchy = staged.with_name("sizer_timing.v.gz")
+        hierarchy.unlink(missing_ok=True)
+        if not module.verilog_save(hierarchy) or not hierarchy.is_file():
+            raise RuntimeError("Cannot export Sizer timing hierarchy")
+        logger.info("Separated %d output nets in the Sizer timing hierarchy", len(aliases))
+        return hierarchy
+
+
+def _prepare_sizer_inputs(
+    workspace: Workspace, step: EccStep, output_dir: Path, cmd_path: Path
+) -> None:
+    """Materialize paired inputs from a private copy of the upstream snapshot."""
+    bundle = step.input.db
+    has_def = bool(step.input.def_ and Path(step.input.def_).is_file())
+    can_rename = step.name != StepEnum.PREPLACE.value and _can_rename_output_nets(workspace)
+    if (
+        not bundle
+        or Path(bundle).suffix != ".edb"
+        or not Path(bundle).is_file()
+        or (has_def and not can_rename)
+    ):
+        prepare_timing_context(workspace, step)
+        return
+
+    with _sizer_database(workspace, step, "Cannot materialize ECC Sizer inputs") as module:
+        prepare_timing_context(workspace, step, module)
+        # Leave intact multi-output nets alone. Reserving aliases for
+        # them changes subsequent wire names and can alter routing order.
+        renamed = can_rename and module.eccdb_database.netlist.rename_detached_output_nets()
+        if has_def and not renamed:
+            return
+        definition = output_dir / "input.def"
+        module.def_save(definition)
+        verilog = step.input.verilog
+        if renamed:
+            verilog = output_dir / "input.v.gz"
+            module.verilog_save(verilog)
+            logger.info("Separated %d detached output nets for Sizer", len(renamed))
+        inputs = replace(step.input, def_=definition, verilog=verilog)
+        cmd_path.write_text(_cmd_text(workspace, replace(step, input=inputs)), encoding="utf-8")
+
+
 def run_step(
     workspace: Workspace,
     step: EccStep,
@@ -469,7 +567,7 @@ def run_step(
     _delete_staging_outputs(step)
     sub_flow.update_step(step_name=run_sizer_step, state=StateEnum.Ongoing)
 
-    prepare_timing_context(workspace, step)
+    _prepare_sizer_inputs(workspace, step, Path(output_dir), Path(cmd_path))
     from chipcompiler.replay.capture import capture_step_database
 
     capture_step_database(workspace, step, create_db_engine=ecc_runner.create_db_engine)
@@ -505,10 +603,19 @@ def run_step(
                 sizer_staging_verilog(step),
                 require_path(step.output.verilog, "sizer output verilog"),
             )
-        except (OSError, MissingPathError):
+            if step.output.db and Path(step.output.db).suffix == ".edb":
+                result_step = replace(
+                    step, input=replace(step.input, def_=step.output.def_, db=None)
+                )
+                with _sizer_database(
+                    workspace, result_step, "Could not open preplace output"
+                ) as module:
+                    if not save_eccdb_snapshot(workspace, step, module):
+                        raise RuntimeError("Could not publish preplace snapshot")
+        except Exception:
             logger.exception("Failed to publish preplace outputs for %s", step.name)
-            _delete_published_outputs(step)
             sub_flow.update_step(step_name=save_data_step, state=StateEnum.Imcomplete)
+            _delete_published_outputs(step)
             return False
         finally:
             _delete_staging_outputs(step)
@@ -521,6 +628,7 @@ def run_step(
         )
         return True
 
+    timing_verilog = _timing_dp_verilog(workspace, step)
     hold_libs = min_corner_libs(workspace)
     if hold_libs:
         before_dp = parse_opensta_drv_summary(
@@ -534,7 +642,7 @@ def run_step(
             workspace,
             step,
             sizer_staging_def(step),
-            sizer_staging_verilog(step),
+            timing_verilog,
             output_def=sizer_setup_staging_def(step),
         ):
             sub_flow.update_step(step_name=run_sizer_step, state=StateEnum.Success)
@@ -552,7 +660,7 @@ def run_step(
         workspace,
         step,
         sizer_staging_def(step),
-        sizer_staging_verilog(step),
+        sizer_staging_verilog(step) if hold_libs else timing_verilog,
         timing_driven_dp=not bool(hold_libs),
     )
     published = False

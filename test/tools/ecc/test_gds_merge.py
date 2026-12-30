@@ -1,9 +1,13 @@
+from importlib import import_module
+from pathlib import Path
+from unittest.mock import Mock
+
 import pytest
 
+eccdb = import_module("ecc_tools_bin.ecc_py").eccdb
 db = pytest.importorskip("klayout.db")
 
 from chipcompiler.data import (  # noqa: E402
-    EccData,
     EccOutput,
     EccStep,
     OriginDesign,
@@ -11,9 +15,11 @@ from chipcompiler.data import (  # noqa: E402
     Workspace,
 )
 from chipcompiler.data.pdk import PDK  # noqa: E402
-from chipcompiler.tools.ecc import runner as ecc_runner  # noqa: E402
+from chipcompiler.tools.ecc import gds_merge  # noqa: E402
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule  # noqa: E402
 from chipcompiler.tools.ecc.gds_merge import (  # noqa: E402
     derive_gds_from_lefs,
+    export_step_gds,
     merge_pdk_cell_layouts,
     merge_pdk_gds,
     pdk_gds_files,
@@ -106,52 +112,119 @@ def test_pdk_gds_files_prefers_configured_and_derives_from_lefs(tmp_path):
     assert pdk_gds_files(PDK(gds=[tmp_path / "missing.gds"], lefs=[lef])) == []
 
 
-def test_merge_pdk_cell_layouts_and_run_filler_fail_closed(tmp_path, monkeypatch):
+@pytest.mark.parametrize("capability", [True, False, None])
+def test_export_step_gds_uses_fallback_for_legacy_writer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, capability: bool | None
+) -> None:
     gds = tmp_path / "out.gds"
     lib = tmp_path / "lib.gds"
-    _write_abstract_design(gds, ["INVX1"])
+    mapping = tmp_path / "layers.map"
     _write_library(lib, ["INVX1"])
+    workspace = Workspace(directory=tmp_path, pdk=PDK(gds=[lib], mapping_file=mapping))
+    step = EccStep(name=StepEnum.FILLER.value, output=EccOutput(gds=gds))
+    if capability is None:
+        monkeypatch.delattr(eccdb, "GDS_TRANSITIVE_LIBRARY_MERGE", raising=False)
+    else:
+        monkeypatch.setattr(eccdb, "GDS_TRANSITIVE_LIBRARY_MERGE", capability, raising=False)
+    monkeypatch.setattr(eccdb, "GDS_EXPORT_REPORT", False, raising=False)
+    merge = Mock(wraps=merge_pdk_cell_layouts)
+    monkeypatch.setattr(gds_merge, "merge_pdk_cell_layouts", merge)
+    native = Mock()
+    native.write_gds.side_effect = lambda path, *_: _write_abstract_design(path, ["INVX1"])
+
+    export_step_gds(workspace, step, EccDbModule(native))
+
+    native.write_gds.assert_called_once_with(gds, mapping, [lib])
+    if capability:
+        merge.assert_not_called()
+    else:
+        merge.assert_called_once_with(workspace, step)
+        assert ACTIVE in _layers(gds)
+
+
+@pytest.mark.parametrize("missing", [[], ["MACRO", "PAD"], [f"CELL{i}" for i in range(11)]])
+def test_export_step_gds_warns_about_native_abstract_masters(tmp_path, monkeypatch, missing):
+    gds = tmp_path / "out.gds"
+    lib = tmp_path / "lib.gds"
+    lib.touch()
+    mapping = tmp_path / "layers.map"
+    workspace = Workspace(directory=tmp_path, pdk=PDK(gds=[lib], mapping_file=mapping))
+    step = EccStep(name=StepEnum.FILLER.value, output=EccOutput(gds=gds))
+    monkeypatch.setattr(eccdb, "GDS_TRANSITIVE_LIBRARY_MERGE", True, raising=False)
+    warning = Mock()
+    monkeypatch.setattr(workspace.logger, "warning", warning)
+    module = Mock(spec=EccDbModule)
+    module.gds_save.return_value = missing
+
+    export_step_gds(workspace, step, module)
+
+    module.gds_save.assert_called_once_with(
+        output_path=gds, layer_map_path=mapping, lib_gds_paths=[lib]
+    )
+    if missing:
+        sample = ", ".join(missing[:10])
+        if len(missing) > 10:
+            sample += " ..."
+        warning.assert_called_once_with(
+            "GDS merge: no PDK layout for %d cell(s), left abstract: %s", len(missing), sample
+        )
+    else:
+        warning.assert_not_called()
+
+
+def test_native_report_names_unmerged_masters_in_signoff(tmp_path):
+    from chipcompiler.data.artifacts.gds import missing_master_summary
+
+    gds = tmp_path / "out.gds"
+    gds.touch()
+    lib = tmp_path / "lib.gds"
+    lib.touch()
+    workspace = Workspace(directory=tmp_path, pdk=PDK(gds=[lib]))
+    step = EccStep(name=StepEnum.FILLER.value, output=EccOutput(gds=gds))
+    module = Mock(spec=EccDbModule)
+    module.gds_save.return_value = {"merged_masters": ["BUF"], "abstract_masters": ["PAD"]}
+    export_step_gds(workspace, step, module)
+    assert missing_master_summary(gds_merge.gds_merge_metadata_path(gds)) == (
+        "Non-manufacturing GDS with unmerged abstract masters: PAD"
+    )
+
+
+def test_export_step_gds_fails_closed_when_pdk_merge_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gds = tmp_path / "out.gds"
+    lib = tmp_path / "lib.gds"
+    lib.touch()
     workspace = Workspace(
-        directory=tmp_path,
-        pdk=PDK(name="ics55", gds=[lib], mapping_file=tmp_path / "layer.map"),
-        design=OriginDesign(name="gcd", top_module="gcd"),
-        config={StepEnum.FILLER.value: tmp_path / "filler.json"},
+        directory=tmp_path, pdk=PDK(gds=[lib], mapping_file=tmp_path / "layers.map")
     )
-    step = EccStep(
-        name=StepEnum.FILLER.value,
-        data=EccData(steps={StepEnum.FILLER.value: tmp_path / "data"}),
-        output=EccOutput(gds=gds),
-    )
+    step = EccStep(name=StepEnum.FILLER.value, output=EccOutput(gds=gds))
+    monkeypatch.setattr(eccdb, "GDS_TRANSITIVE_LIBRARY_MERGE", False, raising=False)
+    monkeypatch.setattr(gds_merge, "merge_pdk_gds", Mock(side_effect=RuntimeError("corrupt gds")))
+    native = Mock()
+    native.write_gds.side_effect = lambda path, *_: path.touch()
 
-    def boom(*_args, **_kwargs):
-        raise RuntimeError("corrupt gds")
+    with pytest.raises(RuntimeError) as exc_info:
+        export_step_gds(workspace, step, EccDbModule(native))
 
-    monkeypatch.setattr("chipcompiler.tools.ecc.gds_merge.merge_pdk_gds", boom)
-    assert merge_pdk_cell_layouts(workspace, step) is False
+    assert str(exc_info.value) == f"Failed to merge PDK GDS into {gds}"
 
-    class FakeFiller:
-        def init_mj(self, **_kwargs):
-            return True
 
-        def run_filler(self, **_kwargs):
-            return True
+def test_legacy_gds_keeps_referenced_library_cells_under_the_design_top(tmp_path):
+    path = tmp_path / "legacy.gds"
+    layout = db.Layout()
+    top = layout.create_cell("top")
+    used = layout.create_cell("used")
+    layout.create_cell("unused")
+    top.insert(db.CellInstArray(used.cell_index(), db.Trans()))
+    layout.write(str(path))
 
-        def destroy_mj(self):
-            return True
+    merge_pdk_gds(path, [], top_name="top")
 
-        def gds_save(self, **_kwargs):
-            return True
-
-    class FakeSubFlow:
-        def __init__(self, **_kwargs):
-            pass
-
-        def update_step(self, **_kwargs):
-            pass
-
-    monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
-    monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **_kwargs: FakeFiller())
-    assert ecc_runner.run_filler(workspace, step) is False
+    result = db.Layout()
+    result.read(str(path))
+    assert [cell.name for cell in result.top_cells()] == ["top"]
+    assert {cell.name for cell in result.each_cell()} == {"top", "used"}
 
 
 def test_macro_preflight_matches_cells_not_filenames(tmp_path):

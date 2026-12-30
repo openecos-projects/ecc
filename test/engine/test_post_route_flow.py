@@ -1,13 +1,105 @@
 import pytest
 
 from chipcompiler.data import OriginDesign, StepEnum, Workspace
+from chipcompiler.data.handshake.inputs import step_inputs
 from chipcompiler.engine.flow.runner import EngineFlow
+from chipcompiler.engine.step.input_bindings import database_arguments
+from chipcompiler.engine.step.worker.runner import _build_requested_step
 from chipcompiler.rtl2gds import build_flow_range
+from chipcompiler.storage.artifacts.request import build_step_request
+from chipcompiler.tools.chain import build_workspace_step_for_info, iter_workspace_steps
 from chipcompiler.tools.ecc.builder import build_step as build_ecc_step
 from chipcompiler.tools.kepler_formal.builder import build_step as build_kepler_step
 from chipcompiler.tools.yosys.builder import build_step as build_yosys_step
 from chipcompiler.utility import json_write
-from test.flow_fixture import step_fields
+from test.flow_fixture import current_flow_document, step_fields
+
+
+def test_routed_database_and_lec_reference_are_wired_separately(tmp_path):
+    physical = tmp_path / "design.edb"
+    golden = tmp_path / "reference.v"
+    assert database_arguments("kepler_formal", golden, physical) == {
+        "input_db": physical,
+        "golden_verilog": golden,
+    }
+    assert database_arguments("kepler_formal", physical, physical) == {
+        "input_db": physical,
+        "golden_verilog": None,
+    }
+
+
+def _build_lec_flow(tmp_path, design, records):
+    workspace = Workspace(directory=tmp_path, design=design)
+    path = tmp_path / "flow.json"
+    workspace.flow.path = path
+    json_write(path, current_flow_document(records))
+    flow = EngineFlow(workspace)
+    flow.create_step_workspaces(executable_steps=set(), initialize_config=False)
+    return flow
+
+
+@pytest.mark.parametrize("reference", ["design.v", "design.f", "filelist"])
+def test_synthesis_lec_keeps_rtl_reference_in_execution_and_inspection(tmp_path, reference):
+    rtl = tmp_path / "design.v"
+    rtl.write_text("module gcd(); endmodule\n")
+    golden = tmp_path / reference
+    design = OriginDesign(name="gcd", top_module="gcd", origin_verilog=rtl)
+    if golden != rtl:
+        golden.write_text(f"{rtl}\n")
+        design.input_filelist = golden
+    flow = _build_lec_flow(
+        tmp_path,
+        design,
+        [
+            {"name": "synthesis", "tool": "yosys", "state": "Unstart"},
+            {"name": "lec@synthesis", "tool": "kepler_formal", "state": "Unstart"},
+        ],
+    )
+    workspace = flow.workspace
+    synthesis, lec = flow.workspace_steps
+    records = workspace.flow.steps()
+    inspected = build_workspace_step_for_info(workspace, records[1], synthesis)
+    _, (_, projected) = iter_workspace_steps(workspace)
+    request = build_step_request(tmp_path, records, lec, attempt_id="lec", layout_image=False)
+    worker = _build_requested_step(workspace, request)
+
+    for step in (lec, inspected, projected, worker):
+        assert step is not None
+        inputs = step_inputs(step)
+        assert (inputs.design.verilog, inputs.golden_verilog, inputs.design.db) == (
+            synthesis.output.verilog,
+            golden,
+            None,
+        )
+    assert database_arguments("kepler_formal", golden, None) == {
+        "input_db": None,
+        "golden_verilog": golden,
+    }
+
+
+def test_post_route_lec_reads_physical_inputs_through_harden(tmp_path):
+    golden = tmp_path / "reference.v"
+    flow = _build_lec_flow(
+        tmp_path,
+        OriginDesign(name="gcd", golden_verilog=golden),
+        [
+            {"name": "filler", "tool": "ecc", "state": "Unstart"},
+            {"name": "harden", "tool": "ecc", "state": "Unstart"},
+            {
+                "name": "post_route_lec",
+                "tool": "kepler_formal",
+                "input_step": "harden",
+                "state": "Unstart",
+            },
+        ],
+    )
+    filler, harden, lec = flow.workspace_steps
+    assert filler.output.db != harden.output.db
+    assert (lec.input.db, lec.input.gate_verilog, lec.input.golden_verilog) == (
+        filler.output.db,
+        filler.output.verilog,
+        golden,
+    )
 
 
 @pytest.mark.parametrize("skip", [(), ("post_route_lec",)])
@@ -71,6 +163,7 @@ def test_post_route_flow_preserves_physical_inputs_and_sta_parasitics(
             input_def=input_def,
             input_verilog=input_verilog,
             input_db=input_db,
+            **({"golden_verilog": kwargs["golden_verilog"]} if "golden_verilog" in kwargs else {}),
         )
         if step == StepEnum.RCX.value:
             result.output.spef = [tmp_path / "gcd.spef"]
@@ -101,8 +194,6 @@ def test_post_route_flow_preserves_physical_inputs_and_sta_parasitics(
     )
 
     # Read-only workspace projections must use the same bypass as execution.
-    from chipcompiler.engine.step.chain import iter_workspace_steps
-
     projected = {entry["name"]: step for entry, step in iter_workspace_steps(workspace)}
     for name in ("lvs", "drc", "rcx", "sta", "power_analysis", "emir", "harden"):
         projected_step = projected[name]
@@ -130,6 +221,16 @@ def test_post_route_flow_preserves_physical_inputs_and_sta_parasitics(
             filler.output.verilog,
             expected_golden,
         )
+        request = build_step_request(
+            tmp_path, workspace.flow.steps(), lec, attempt_id="lec", layout_image=False
+        )
+        worker = _build_requested_step(workspace, request)
+        assert filler.output.db == filler.directory / "output/design.edb"
+        assert lec.input.db == request.inputs.design.db == filler.output.db
+        assert request.inputs.golden_verilog == expected_golden
+        inspected = projected["post_route_lec"]
+        assert inspected is not None
+        assert step_inputs(worker) == step_inputs(inspected) == request.inputs
 
 
 def test_loading_existing_workspace_preserves_persisted_post_route_order(tmp_path):
@@ -207,6 +308,7 @@ def test_an_inserted_lec_checks_its_steps_netlist_and_stays_out_of_the_chain(
             input_def=input_def,
             input_verilog=input_verilog,
             input_db=input_db,
+            **({"golden_verilog": kwargs["golden_verilog"]} if "golden_verilog" in kwargs else {}),
         )
 
     monkeypatch.setattr(tools, "create_step", create_step)

@@ -40,6 +40,12 @@ def _case(root, name):
     design = DesignFiles(def_=filler.output.def_, verilog=filler.output.verilog)
     step = build_step(workspace, name, input_def=design.def_, input_verilog=design.verilog)
     build_step_space(step)
+    # The legacy reuse helper accepts explicit v2 geometry paths. The ECCDB
+    # builder now publishes its own snapshot in design.edb instead.
+    for item in (filler, step):
+        assert item.output.dir is not None
+        item.output.geometry = item.output.dir / "geometry"
+        item.output.geometry_manifest = item.output.geometry / "geometry.manifest"
     assert step.directory and filler.directory
     write_response(
         filler.directory,
@@ -143,9 +149,9 @@ def test_independent_manifest_multi_epoch_and_native_overwrite(tmp_path, name, v
         and filler.output.image
         and step.output.image.samefile(filler.output.image)
     )
-    native = object.__new__(ECCToolsModule)
-    native.ecc = Mock()
-    native.ecc.def_save.side_effect = lambda def_name: def_name.write_text("new")
+    database = Mock()
+    database.write_def.side_effect = lambda def_name: def_name.write_text("new")
+    native = ECCToolsModule(database)
     native.def_save(step.output.def_)
     assert filler.output.def_.read_text() == filler.output.def_.name
 

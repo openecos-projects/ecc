@@ -1,21 +1,28 @@
-"""Prepare one validated STA plan for serial or isolated execution."""
+"""Full-corner STA with isolated native processes.
+
+Parallel STA applies to every workspace's `sta` step. The generated STA
+configuration supplies the upper bound; memory headroom limits dispatch.
+"""
 
 import os
-from dataclasses import dataclass, replace
+import time
+from contextlib import suppress
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from chipcompiler.analysis.qor.sta import sta_artifact_directory
-from chipcompiler.data.types import StepEnum, is_sta_step
-from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.types import is_sta_step
 from chipcompiler.data.workspace.models import Workspace
-from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
-from chipcompiler.tools.ecc import corner_runner
-from chipcompiler.tools.ecc.corner_runner import check_cancelled, corner_workers, run_corner_pool
+from chipcompiler.runtime.supervisor.memory import get_process_rss_mb
+from chipcompiler.runtime.worker.signals import arm_parent_death_signal
+from chipcompiler.tools.ecc.corner_runner import (
+    check_cancelled,
+    corner_workers,
+    emit_corner_progress,
+    isolated_corner_module,
+    run_corner_processes,
+)
 from chipcompiler.tools.ecc.corner_supervisor import Corner
-from chipcompiler.tools.ecc.design_input import require_design_input
-from chipcompiler.tools.ecc.execution.constraints import step_tcl_path
-from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.sta_artifacts import (
     copy_sta_artifact,
     record_sta_published_corners,
@@ -23,7 +30,21 @@ from chipcompiler.tools.ecc.sta_artifacts import (
     sta_signoff_item_corners,
 )
 from chipcompiler.utility import json_read
+from chipcompiler.utility.binary_v3_toc import BUNDLE_DOMAIN, BinaryV3Toc, inspect_binary_v3
+from chipcompiler.utility.log import redirect_stdio_to_file
 from chipcompiler.utility.path import MissingPathError, require_path
+from chipcompiler.utility.threads import env_thread_budget
+
+from ..artifact_reuse import copy_design_file, existing_input_bundle, reusable_db_summary
+from ..eccdb_module import EccDbModule
+from ..layout_parameters import persist_layout_parameters
+from ..native_guard import install_native_crash_guard
+from .constraints import prepare_loaded_context
+from .database import write_data
+
+# SymbolTable, LibMastersPod, DesignGlobalPod, DesignInstancesPod,
+# DesignNetlistCsrPod, DesignGeometryPod (entity table) and TechRulesOpaque.
+_STA_CHUNKS = (0x1, 0x5, 0x6, 0x8, 0x9, 0xB, 0x1001)
 
 
 def sta_workers(workspace, step) -> int:
@@ -32,8 +53,69 @@ def sta_workers(workspace, step) -> int:
     return corner_workers(workspace)
 
 
-def get_sta_process_rss_mb(pid: int) -> float:
-    return corner_runner.get_process_tree_rss_mb(pid)
+def run_timing_corner(module, context, **job):
+    from chipcompiler.replay.capture import anchor_native_capture
+    from chipcompiler.replay.events import analysis_event
+
+    analysis_event("corner_started", "run sta", context)
+    anchor_native_capture()
+    module.run_timing(**job)
+    analysis_event("corner_completed", "run sta", context)
+
+
+def serial_timing_runner(module, total: int):
+    completed = 0
+
+    def execute(context, **job):
+        nonlocal completed
+        label = job["corner"]
+        emit_corner_progress(completed, total, active=[label])
+        started = time.monotonic()
+        run_timing_corner(module, context, **job)
+        completed += 1
+        emit_corner_progress(completed, total, latest=label, elapsed_s=time.monotonic() - started)
+
+    return execute
+
+
+def _validate_sta_bundle(path: Path) -> BinaryV3Toc:
+    try:
+        toc = inspect_binary_v3(path)
+    except (OSError, ValueError) as error:
+        raise ValueError(f"Invalid STA Binary v3 bundle {path}: {error}") from error
+    if toc.domain != BUNDLE_DOMAIN:
+        raise ValueError(f"STA requires a self-contained Binary v3 bundle: {path}")
+    for kind in _STA_CHUNKS:
+        if not toc.has_chunk(kind):
+            raise ValueError(
+                f"Invalid STA Binary v3 bundle {path}: missing or invalid chunk {kind:#x}"
+            )
+    return toc
+
+
+def _run_corner(db_config, snapshot, job, log_path):
+    with isolated_corner_module(
+        db_config, snapshot, job["work_dir"], job["feature_dir"], log_path, netlist_only=True
+    ) as module:
+        job.pop("supervision", None)
+        context = job.pop("replay_context")
+        run_timing_corner(module, context, **job)
+
+
+def get_sta_process_rss_mb(pid):
+    pending = [pid]
+    seen = set()
+    rss = 0.0
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        rss += get_process_rss_mb(current)
+        for path in Path(f"/proc/{current}/task").glob("*/children"):
+            with suppress(OSError, ValueError):
+                pending.extend(int(value) for value in path.read_text().split())
+    return rss
 
 
 def track_sta_process_memory(pid, stop_event, peak_memory):
@@ -43,198 +125,198 @@ def track_sta_process_memory(pid, stop_event, peak_memory):
             return
 
 
-@dataclass(frozen=True)
-class StaCornerJob:
-    work_dir: Path
-    report_dir: Path
-    feature_dir: Path
-    log_path: Path
-    config: str
-    lib_paths: tuple[str, ...]
-    min_lib_paths: tuple[str, ...]
-    sdc_path: Path
-    spef_path: str
-    max_paths: int
-    corner: str
-    rc: str
-    temperature: int | float | str
-    output_sdf: bool
-
-    @property
-    def supervision(self) -> Corner:
-        return Corner("sta", self.corner, self.rc, str(self.temperature))
-
-    @property
-    def liberty_key(self) -> tuple[str, ...]:
-        return self.lib_paths + self.min_lib_paths
-
-    @property
-    def label(self) -> str:
-        return self.corner
+def _export_timing_summary(bundle: Path, destination: Path, log_path: Path) -> None:
+    arm_parent_death_signal()
+    redirect_stdio_to_file(str(log_path))
+    module = EccDbModule()
+    install_native_crash_guard(module, tool_id="ecc")
+    module.load_data(bundle)
+    if not module.feature_sammry(json_path=destination):
+        raise RuntimeError(f"Cannot export current EccDB IO-cell count for {bundle}")
 
 
-def prepare_sta_jobs(
-    workspace: Workspace,
-    step: EccStep,
-    module: ECCToolsModule,
-    items: list[dict],
-    sta_config: str | None,
-) -> list[StaCornerJob]:
-    if not items:
-        workspace.logger.error("No signoff STA items found")
-        return []
-    if sta_config is None:
-        workspace.logger.error("workspace STA config path is not configured")
-        return []
-    if not workspace.pdk.sdc or not os.path.isfile(workspace.pdk.sdc):
-        workspace.logger.error("STA SDC does not exist: %s", workspace.pdk.sdc)
-        return []
-
-    output_sdf = corner_runner.sta_output_sdf(workspace)
-    # Use the current iDB's instantiated PAD cells, not loaded IO libraries or stale features.
-    if not module.feature_sammry(json_path=step.feature.db or ""):
-        raise RuntimeError("Cannot export current iDB IO-cell count for signoff SDC")
-    has_io_cells = json_read(step.feature.db or "")["Instances"]["iopads"]["num"] > 0
-    generate_timing_scripts(workspace, has_io_cells=has_io_cells)
-
-    work_dir = require_path((step.data.steps or {}).get(StepEnum.STA.value), "STA work directory")
-    jobs = []
-    destinations = set()
-    scenarios = set()
-    for index, item in enumerate(items):
-        corner, temp, rc = item["corner"], item["temperature"], item["rcx_corner"]
-        spef = item["spef_file"]
-        libs = item["liberty_files"]
-        min_libs = item.get("min_liberty_files", [])
-        if not os.path.isfile(spef):
-            workspace.logger.error(
-                "STA SPEF does not exist for %s/%s at %sC: %s", corner, rc, temp, spef
-            )
-            return []
-        missing = [path for path in [*libs, *min_libs] if not os.path.isfile(path)]
-        if not libs or missing:
-            workspace.logger.error(
-                "STA liberty does not exist for %s: %s; missing: %s", corner, libs, missing
-            )
-            return []
-        report = sta_artifact_directory(step.report.dir, corner, temp, rc)
-        feature = sta_artifact_directory(step.feature.dir, corner, temp, rc)
-        if report is None or feature is None:
-            workspace.logger.error(
-                "STA report or feature directory is not configured for %s/%s", corner, rc
-            )
-            return []
-        if report in destinations or (corner, rc) in scenarios:
-            workspace.logger.error("Duplicate STA corner: %s/%s", corner, rc)
-            return []
-        destinations.add(report)
-        scenarios.add((corner, rc))
-        sdc = step_tcl_path(workspace, step, corner=corner, rc=rc)
-        if sdc is None or not sdc.is_file():
-            workspace.logger.error("STA SDC does not exist for %s/%s: %s", corner, rc, sdc)
-            return []
-        jobs.append(
-            StaCornerJob(
-                work_dir=work_dir,
-                report_dir=report,
-                feature_dir=feature,
-                log_path=Path(step.log.dir or work_dir) / f"sta-corner-{index}.log",
-                config=sta_config,
-                lib_paths=tuple(libs),
-                min_lib_paths=tuple(min_libs),
-                sdc_path=sdc,
-                spef_path=spef,
-                max_paths=workspace.parameters.data.get("sta_max_paths", 1000),
-                corner=f"{report.parent.name}/{report.name}",
-                rc=rc,
-                temperature=temp,
-                output_sdf=output_sdf,
-            )
-        )
-    return jobs
-
-
-def run_timing_corner(module: ECCToolsModule, job: StaCornerJob) -> None:
-    from chipcompiler.replay.capture import anchor_native_capture
-    from chipcompiler.replay.events import analysis_event
-
-    context = {"corner": job.corner, "rc_corner": job.rc, "temperature_c": job.temperature}
-    analysis_event("corner_started", "run sta", context)
-    anchor_native_capture()
-    module.run_timing(
-        config=job.config,
-        work_dir=job.work_dir,
-        report_dir=job.report_dir,
-        feature_dir=job.feature_dir,
-        lib_paths=list(job.lib_paths),
-        min_lib_paths=list(job.min_lib_paths),
-        sdc_path=job.sdc_path,
-        spef_path=job.spef_path,
-        output_modes=("report", "structured"),
-        output_sdf=job.output_sdf,
-        max_paths=job.max_paths,
-        corner=job.corner,
+def _bundle_timing_summary(workspace, step, bundle: Path, destination: Path) -> None:
+    summary = reusable_db_summary(step, bundle)
+    if summary is not None:
+        copy_design_file(summary, destination)
+        return
+    # The native summary materializes the database even on a partial read view.
+    log = require_path(step.log.dir, "STA log directory") / "sta-timing-context.log"
+    run_corner_processes(
+        _export_timing_summary,
+        [(bundle, destination, log)],
+        1,
+        lambda: check_cancelled(workspace),
     )
-    analysis_event("corner_completed", "run sta", context)
 
 
-def run_staged_sta(
-    workspace: Workspace, step: EccStep, jobs: list[StaCornerJob], workers: int
-) -> None:
-    data_dir = require_path(step.data.dir, "STA data directory")
-    data_dir.mkdir(parents=True, exist_ok=True)
-    require_path(step.log.dir, "STA log directory").mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix="ecc-sta-", dir=data_dir) as directory:
-        staged = []
-        for index, job in enumerate(jobs):
-            root = Path(directory) / str(index)
-            task = replace(
-                job,
+def _publish_layout(directory, parameters, step, path, reuse_inputs, feature_step, log_path):
+    from chipcompiler.replay.capture import capture_native
+
+    arm_parent_death_signal()
+    redirect_stdio_to_file(str(log_path))
+    workspace = Workspace(directory=directory, parameters=parameters)
+    module = EccDbModule()
+    install_native_crash_guard(module, tool_id="ecc")
+    module.load_data(path)
+    if reuse_inputs and os.environ.get("ECC_REPLAY_SHARED_GEOMETRY") != "1":
+        capture_native(module)
+    if not write_data(
+        workspace, step, module, reuse_inputs=reuse_inputs, feature_step=feature_step
+    ):
+        raise RuntimeError(f"Failed to publish STA layout for {path}")
+
+
+def publish_sta_layout(workspace, step, path, *, reuse_inputs: bool, feature_step: bool):
+    # Only the snapshot settings are needed in the child. Cancellation stays in the parent.
+    log_path = require_path(step.log.dir, "STA log directory") / "sta-layout.log"
+    job = (
+        workspace.directory,
+        workspace.parameters,
+        step,
+        path,
+        reuse_inputs,
+        feature_step,
+        log_path,
+    )
+    run_corner_processes(_publish_layout, [job], 1, lambda: check_cancelled(workspace))
+
+
+class _ParallelTiming:
+    def __init__(self, prepare_snapshot, workspace, step, workers, count, root):
+        self.prepare_snapshot = prepare_snapshot
+        self.workspace = workspace
+        self.step = step
+        self.workers = workers
+        self.count = count
+        self.root = root
+        self.jobs = []
+
+    def run_timing(self, replay_context, **job):
+        # The last call is the barrier: run_sta cannot mark success early.
+        self.jobs.append({**job, "replay_context": replay_context})
+        if len(self.jobs) != self.count:
+            return
+        snapshot, toc = self.prepare_snapshot()
+        raw_mb = sum(toc.chunks[kind].raw_bytes for kind in _STA_CHUNKS) / 1024**2
+        budget = env_thread_budget()
+        tasks = []
+        for index, original in enumerate(self.jobs):
+            root = self.root / str(index)
+            context = original["replay_context"]
+            task: dict = dict(
+                original,
+                supervision=Corner(
+                    "sta",
+                    str(original["corner"]),
+                    str(context.get("rc_corner", "")),
+                    str(context.get("temperature_c", "")),
+                ),
                 work_dir=root / "work",
                 report_dir=root / "report",
                 feature_dir=root / "feature",
             )
-            for path in (task.work_dir, task.report_dir, task.feature_dir):
-                path.mkdir(parents=True)
-            staged.append(task)
-        run_corner_pool(
-            require_design_input(workspace, step),
-            run_timing_corner,
-            staged,
-            workers,
-            lambda: check_cancelled(workspace),
+            if budget is not None:
+                task["thread_number"] = max(1, budget // self.workers)
+            for key in ("work_dir", "report_dir", "feature_dir"):
+                task[key].mkdir(parents=True)
+            log_path = (
+                require_path(self.step.log.dir, "STA log directory") / f"sta-corner-{index}.log"
+            )
+            tasks.append((self.workspace.config.get("db", ""), snapshot, task, log_path))
+        run_corner_processes(
+            _run_corner,
+            tasks,
+            self.workers,
+            lambda: check_cancelled(self.workspace),
+            initial_memory_mb=4 * raw_mb,
         )
-        for job, task in zip(jobs, staged, strict=True):
-            for source, destination in (
-                (task.report_dir, job.report_dir),
-                (task.feature_dir, job.feature_dir),
-            ):
-                for artifact in source.iterdir():
+        for original, (_, _, job, _) in zip(self.jobs, tasks, strict=True):
+            for key in ("report_dir", "feature_dir"):
+                for artifact in job[key].iterdir():
                     if artifact.is_file():
-                        copy_sta_artifact(artifact, destination)
+                        copy_sta_artifact(artifact, Path(original[key]))
 
 
 def run_parallel_sta(
-    workspace: Workspace,
-    step: EccStep,
-    ecc_module: ECCToolsModule | None,
-    workers: int,
+    workspace,
+    step,
+    ecc_module,
+    workers,
     *,
     collect_sta_signoff_items,
     get_eda_instance,
     run_prepared_sta,
-) -> bool:
+):
     def execute() -> bool:
         items = collect_sta_signoff_items(workspace, step)
         record_sta_published_corners(step, sta_signoff_item_corners(items))
         if not step.analysis.dir:
             return False
-        module = get_eda_instance(workspace, step, ecc_module)
-        if module is None:
-            return False
+        source = existing_input_bundle(step) if ecc_module is None else None
+        toc = _validate_sta_bundle(source) if source is not None else None
+        module = None
         try:
-            return run_prepared_sta(workspace, step, module, items, workers)
+            if source is None:
+                module = get_eda_instance(workspace, step, ecc_module)
+                if module is None:
+                    return False
+            else:
+                from chipcompiler.replay.capture import capture_native
+
+                if os.environ.get("ECC_REPLAY_SHARED_GEOMETRY") == "1":
+                    capture_native(EccDbModule())
+                prepare_loaded_context(
+                    workspace,
+                    step,
+                    None,
+                    export_summary=partial(_bundle_timing_summary, workspace, step, source),
+                )
+            data_dir = require_path(step.data.dir, "STA data directory")
+            data_dir.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(prefix="ecc-sta-", dir=data_dir) as directory:
+                root = Path(directory)
+                snapshot = source or root / "design.edb"
+
+                def prepare_snapshot():
+                    nonlocal module
+                    if toc is not None:
+                        return snapshot, toc
+                    assert module is not None
+                    if module.save_data(snapshot, codec="none") is False:
+                        raise ValueError(f"Cannot save STA Binary v3 bundle: {snapshot}")
+                    if ecc_module is None:
+                        module.close()
+                        module = None
+                    return snapshot, _validate_sta_bundle(snapshot)
+
+                def save_outputs():
+                    publish_sta_layout(
+                        workspace,
+                        step,
+                        snapshot,
+                        reuse_inputs=source is not None,
+                        feature_step=False,
+                    )
+                    return persist_layout_parameters(
+                        workspace, step, json_read(step.feature.db or "")
+                    )
+
+                proxy = _ParallelTiming(
+                    prepare_snapshot, workspace, step, workers, len(items), root
+                )
+                return run_prepared_sta(
+                    workspace,
+                    step,
+                    ecc_module,
+                    proxy.run_timing,
+                    signoff_items=items,
+                    save_outputs=save_outputs if ecc_module is None else None,
+                )
         except MissingPathError:
             return False
+        finally:
+            if ecc_module is None and module is not None:
+                module.close()
 
     return run_sta_attempt(step, execute, workspace=workspace)

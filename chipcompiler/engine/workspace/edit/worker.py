@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 from chipcompiler.data.artifacts.names import GEOMETRY_MANIFEST_PATH
+from chipcompiler.engine.workspace.edit.legacy import LegacyGeometry
 from chipcompiler.engine.workspace.edit.patch import canonical_patch
 from chipcompiler.runtime.worker.process import (
     spawn,
@@ -14,7 +15,7 @@ from chipcompiler.runtime.worker.process import (
 )
 from chipcompiler.runtime.worker.signals import arm_parent_death_signal
 from chipcompiler.tools.ecc.bindings import schema_kwargs
-from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.ecc.module import EccDbModule, ECCToolsModule
 from chipcompiler.tools.geometry import check_version, read_manifest
 
 
@@ -23,6 +24,26 @@ def _rejected(code: str, message: str):
 
 
 def execute(request, stage):
+    if request["action"] in {
+        "inspect_routes",
+        "verify_routes",
+        "apply_routes",
+        "publish_routes",
+        "restore_routes",
+        "publish_macros",
+    }:
+        from chipcompiler.tools.ecc.eccdb_module import database_type, require_design_bundle
+
+        require_design_bundle(Path(request["source"]))
+        if request["action"] == "publish_macros":
+            from chipcompiler.tools.ecc import macro_placement
+
+            return macro_placement.stage_macro_snapshot(request, stage, database_type())
+
+        from chipcompiler.engine.workspace.edit.route_worker import execute_routes
+
+        return execute_routes(request, stage, database_type())
+
     version = request.get("geometry_schema_version")
     if version is None:
         patch = request.get("patch")
@@ -37,6 +58,14 @@ def execute(request, stage):
 
     started = time.perf_counter()
     module = ECCToolsModule()
+    if isinstance(module, EccDbModule):
+        binding = module.get_ecc()
+        if hasattr(binding, "eccdb"):
+            raise RuntimeError(
+                "Workspace wire edits require the legacy geometry backend. "
+                "Use an ECCDB workspace with a published design.edb."
+            )
+        module = LegacyGeometry(binding)
     imported = time.perf_counter()
     if not module.init_config(request["config"], str(stage), str(stage)):
         raise ValueError("Could not initialize DB config")

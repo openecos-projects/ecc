@@ -115,27 +115,21 @@ def test_missing_io_coordinates_follow_pad_pins(tmp_path):
         END DESIGN
     """)
     )
-    ecc_py.reset_data()
-    try:
-        assert ecc_py.tech_lef_init(str(tech_lef))
-        assert ecc_py.lef_init([str(cells_lef)])
-        assert ecc_py.def_init(str(design_def))
-        before_def = tmp_path / "before.def"
-        assert ecc_py.def_save(str(before_def))
-        db = ecc_py.pydb(ecc_py.get_dmInst(), 2, 2, False, False)  # noqa: FBT003
-        nodes = dict(zip(db.node_names, zip(db.node_x, db.node_y, strict=True), strict=True))
-        assert {name: xy for name, xy in nodes.items() if name.startswith("io_")} == {
-            "io_n": (13000, 24000),
-            "io_s": (37000, 36000),
-            "io_e": (54000, 27000),
-            "io_w": (86000, 23000),
-            "io_layer": (150000, 30000),
-            "io_port": (160000, 30000),
-            "io_only": (170000, 30000),
-            "io_core_side": (-1, -1),
-        }
-        after_def = tmp_path / "after.def"
-        assert ecc_py.def_save(str(after_def))
-        assert after_def.read_text() == before_def.read_text()
-    finally:
-        ecc_py.reset_data()
+    database = ecc_py.eccdb.Database.open_lef_def([tech_lef, cells_lef], design_def)
+    before_def = tmp_path / "before.def"
+    database.write_def(before_def)
+    db = ecc_py.eccdb.PlaceSession(database, {"grid_x": 2, "grid_y": 2}).physical_table()
+    nodes = dict(zip(db.node_names, zip(db.node_x, db.node_y, strict=True), strict=True))
+    assert {name: xy for name, xy in nodes.items() if name.startswith("io_")} == {
+        "io_n": (13000, 24000),
+        "io_s": (37000, 36000),
+        "io_e": (54000, 27000),
+        "io_w": (86000, 23000),
+        "io_layer": (150000, 30000),
+        "io_port": (160000, 30000),
+        "io_only": (170000, 30000),
+        "io_core_side": (-1, -1),
+    }
+    after_def = tmp_path / "after.def"
+    database.write_def(after_def)
+    assert after_def.read_text() == before_def.read_text()

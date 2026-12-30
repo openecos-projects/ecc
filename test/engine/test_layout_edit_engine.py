@@ -1,19 +1,20 @@
 import gzip
 import json
 from functools import partial
+from importlib import import_module
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
 from chipcompiler.engine.workspace.edit import engine, mutate, query, worker
+from chipcompiler.engine.workspace.edit.legacy import LegacyGeometry
 from chipcompiler.engine.workspace.edit.patch import validate_patch
 from chipcompiler.engine.workspace.edit.worker import run_worker
 from chipcompiler.engine.workspace.lifecycle import (
     WorkspaceLifecycleError,
     read_committed_workspace,
 )
-from chipcompiler.tools.ecc.module import ECCToolsModule
 
 WIRE = {"op": "add_wire", "domain": "pdn", "net": "VDD", "layer": "M2", "points": [[0, 0], [0, 2]]}
 PATCH = {"schema_version": 1, "units": "um", "ops": [WIRE]}
@@ -32,21 +33,14 @@ def files(root):
 
 
 def test_native_wrappers():
-    module = object.__new__(ECCToolsModule)
-    module.ecc = Mock()
+    module = LegacyGeometry(Mock(spec=["layout_edit_apply", "layout_edit_inspect"]))
     module.ecc.layout_edit_inspect.return_value = '{"dbu_per_micron":2000}'
     module.ecc.layout_edit_apply.return_value = '{"ok":true}'
-    module.ecc.sync_net_geometry.return_value = True
-    module.ecc.sync_special_net_geometry.return_value = False
     assert module.layout_edit_inspect() == {"dbu_per_micron": 2000}
     assert module.layout_edit_apply(PATCH, dry_run=True) == {"ok": True}
     module.ecc.layout_edit_apply.assert_called_once_with(
         json.dumps(PATCH), dry_run=True, snap_to_grid=True
     )
-    assert module.sync_net_geometry("clk")
-    assert not module.sync_special_net_geometry("VDD")
-    module.ecc.sync_net_geometry.assert_called_once_with("clk")
-    module.ecc.sync_special_net_geometry.assert_called_once_with("VDD")
 
 
 @pytest.fixture
@@ -89,8 +83,20 @@ def test_edit_uses_source_schema_for_shape_ids_and_export(
 ):
     patch = {**PATCH, "ops": [op]}
 
-    module = object.__new__(ECCToolsModule)
-    native = module.ecc = Mock()
+    native = Mock(
+        spec=[
+            "layout_edit_apply",
+            "layout_edit_inspect",
+            "def_save",
+            "thumbnail_save",
+            "geometry_snapshot_save",
+            "db_init",
+            "tech_lef_init",
+            "lef_init",
+            "def_init",
+        ]
+    )
+    module = LegacyGeometry(native)
     native.layout_edit_inspect.return_value = '{"dbu_per_micron":2000}'
     native.layout_edit_apply.return_value = '{"ok":true}'
     native.def_save.side_effect = lambda def_name: def_name.write_bytes(gzip.compress(b"edited"))
@@ -120,8 +126,7 @@ def test_edit_uses_source_schema_for_shape_ids_and_export(
 
 @pytest.mark.parametrize("op", [WIRE, REMOVE_VIA])
 def test_legacy_binding_rejects_instanced_edits(op):
-    module = object.__new__(ECCToolsModule)
-    module.ecc = Mock()
+    module = LegacyGeometry(Mock(spec=["layout_edit_apply", "layout_edit_inspect"]))
     module.ecc.layout_edit_apply = lambda patch, dry_run, snap_to_grid: '{"ok":true}'
     patch = {**PATCH, "ops": [op]}
     assert module.layout_edit_apply(patch, geometry_schema_version=1) == {"ok": True}
@@ -214,10 +219,24 @@ def test_filler_edit_invalidates_gds_and_metadata(edit_workspace):
         output / name
         for name in ("gcd_filler.gds", "gcd_filler.merge.json", "gcd_filler.gds.provenance.json")
     ]
+    customer_files = [
+        output / name
+        for name in (
+            "customer.gds",
+            "customer_filler.gds",
+            "customer.merge.json",
+            "customer_filler.merge.json",
+            "customer_filler.gds.provenance.json",
+            "customer.gds.provenance.json",
+        )
+    ]
+    for path in customer_files:
+        path.write_bytes(b"keep")
     for path in files:
         path.write_bytes(b"stale")
     mutate(edit_workspace, "filler", action="apply", patch=PATCH)
     assert not any(path.exists() for path in files)
+    assert all(path.read_bytes() == b"keep" for path in customer_files)
 
 
 def test_failure_after_publication_rolls_back(edit_workspace, monkeypatch):
@@ -286,6 +305,20 @@ END SPECIALNETS
 END DESIGN
 """)
     output.write_bytes(original)
+    ecc_py = import_module("ecc_tools_bin.ecc_py")
+
+    if hasattr(ecc_py, "eccdb"):
+        before = files(edit_workspace)
+        with pytest.raises(RuntimeError, match="require the legacy geometry backend"):
+            query(edit_workspace, "routing")
+        assert files(edit_workspace) == before
+        bundle = output.with_name("design.edb")
+        ecc_py.eccdb.Database.create_empty().write_binary(bundle)
+        before = files(edit_workspace)
+        with pytest.raises(RuntimeError, match="dbu_per_micron"):
+            mutate(edit_workspace, "routing", action="apply", patch=PATCH)
+        assert files(edit_workspace) == before
+        return
     # Exercise the v1 round trip even on installations predating versioned bindings.
     (output.parent / "geometry/geometry.manifest").write_text("schema_version=1\n")
     try:

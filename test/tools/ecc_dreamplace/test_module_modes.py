@@ -424,7 +424,7 @@ def test_timing_driven_dp_params_and_log_isolation(tmp_path):
         "detailed_place_lock_clock_tree_flag": 1,
         "zero_clock_net_weight_flag": 1,
         "with_sta": 1,
-        "place_io_engine": "ecc",
+        "place_io_engine": "eccdb",
         "spef": "",
         "rcx_config": "",
     }
@@ -434,27 +434,40 @@ def test_timing_driven_dp_params_and_log_isolation(tmp_path):
 
 
 def test_refine_layout_timing_dp_writes_output_and_closes_engine(tmp_path, monkeypatch):
+    import dreamplace.Params as params_module
+    import dreamplace.Placer as placer_module
+
     from chipcompiler.tools.ecc_dreamplace import runner as dreamplace_runner
-    from chipcompiler.tools.ecc_dreamplace.module import DreamplaceModule
 
     module: Any = _module_for_owner(tmp_path, SkippableStepEnum.TIMING_OPT.value)
     closed = []
     engine = SimpleNamespace(close=lambda: closed.append(True))
     out_def = tmp_path / "sizer_setup.def.gz"
+    out_def.write_text("stale")
 
-    def fake_run_tdp(self) -> bool:
-        assert self.output_def == out_def
-        assert self.output_verilog is None
-        Path(self.output_def).write_text("tdp def\n", encoding="utf-8")
-        return True
+    class FakeEngine:
+        def __init__(self, params):
+            assert params.place_io_engine == "eccdb"
 
+        def setup_rawdb(self, *, data_manager):
+            assert data_manager is engine
+
+        def run(self):
+            return {"status": "ok"}
+
+        def write_back(self, path):
+            assert Path(path) == out_def
+            assert not out_def.exists()
+            out_def.write_text("tdp def\n", encoding="utf-8")
+
+    monkeypatch.setattr(params_module, "Params", FakeParams)
+    monkeypatch.setattr(placer_module, "PlacementEngine", FakeEngine)
     monkeypatch.setattr(dreamplace_runner, "is_eda_exist", lambda: True)
     monkeypatch.setattr(
         dreamplace_runner.ecc_runner,
         "create_db_engine",
         lambda *args, **kwargs: engine,
     )
-    monkeypatch.setattr(DreamplaceModule, "run_timing_driven_dp", fake_run_tdp)
 
     assert (
         dreamplace_runner.refine_layout_timing_dp(
@@ -468,3 +481,21 @@ def test_refine_layout_timing_dp_writes_output_and_closes_engine(tmp_path, monke
     )
     assert out_def.read_text(encoding="utf-8") == "tdp def\n"
     assert closed == [True]
+
+
+@pytest.mark.parametrize("mode", list(DreamplaceRunMode))
+def test_real_params_resolve_eccdb_modes(tmp_path, mode, dreamplace_default_config):
+    params = pytest.importorskip("dreamplace.Params").Params
+    module = _module_for_owner(tmp_path, mode.value)
+    config = dict(dreamplace_default_config)
+    if mode is DreamplaceRunMode.PLACEMENT:
+        from chipcompiler.tools.ecc_dreamplace.builder import resolve_placement_parameters
+
+        config = resolve_placement_parameters(config, {}, None)
+    if mode is DreamplaceRunMode.DIFF_OPT:
+        config["buffering_candidate_drive_strength_table"] = str(tmp_path / "drive.json")
+    json_write(module.param_path, config)
+    actual = module._build_params(params, mode=mode)
+    assert actual.place_io_engine == "eccdb"
+    if mode is DreamplaceRunMode.PLACEMENT:
+        assert actual.fast_egr_l_shape_flag == actual.fast_egr_area_adjust_flag == 1

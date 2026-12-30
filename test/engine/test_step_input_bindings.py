@@ -42,7 +42,7 @@ def _commit(root: Path, step: str, files: dict[str, str], *, source=None, summar
         target = staging / "output" / name
         target.parent.mkdir(exist_ok=True)
         artifacts[kind] = path
-        if kind == "db":
+        if kind == "db" and path.suffix != ".edb":
             path.mkdir()
             target.mkdir()
             path = path / "layout.bin"
@@ -185,6 +185,16 @@ def test_project_and_legacy_inputs_are_preserved(tmp_path, declared):
         for link in (None, UpstreamResponse("old_ecc", "legacy")):
             legacy = _request(tmp_path, link, DesignFiles(gds=tmp_path / "old_ecc/output/top.gds"))
             assert bind_design_inputs(legacy, pins) == legacy
+
+
+def test_bundle_binding_pins_the_accepted_file_instead_of_the_mirror(tmp_path):
+    source = _commit(tmp_path, "filler", {"db": "design.edb"})
+    mirror = tmp_path / source.step_directory / "output/design.edb"
+    request = _request(tmp_path, source, DesignFiles(db=mirror))
+    with ExitStack() as pins:
+        db = bind_design_inputs(request, pins).inputs.design.db
+        assert db is not None
+        assert db.read_text() == "accepted filler db"
 
 
 def test_database_binding_checks_every_file_in_the_snapshot(tmp_path):

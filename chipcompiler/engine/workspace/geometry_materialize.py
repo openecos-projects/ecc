@@ -197,6 +197,19 @@ def materialize_step_geometry(
         manifest = _resolve(root, step_name)
         geometry = manifest.parent
         output = geometry.parent
+        bundle = output / "design.edb"
+        if bundle.is_file():
+            if bundle.is_symlink():
+                raise ValueError("Unsafe ECCDB snapshot")
+            return {
+                "eccdb": str(bundle),
+                "cache_hit": True,
+                "disk_bytes": bundle.stat().st_size,
+                "timings_ms": {"total": (time.perf_counter() - started) * 1000},
+            }
+        response = load_response(output.parent)
+        if response and response.design.db == bundle:
+            raise ValueError(f"Missing ECCDB snapshot: {bundle}")
         sidecars = _headless(manifest, step_name)
         drc = step_name == StepEnum.DRC.value
         resolved = time.perf_counter()

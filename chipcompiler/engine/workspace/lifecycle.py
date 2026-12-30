@@ -22,9 +22,6 @@ from chipcompiler.engine.workspace.commands import (
     _copy_workspace_commands as _copy_workspace_commands,
 )
 from chipcompiler.engine.workspace.commands import (
-    _workspace_commands as _workspace_commands,
-)
-from chipcompiler.engine.workspace.commands import (
     command_retry_matches as command_retry_matches,
 )
 from chipcompiler.engine.workspace.commands import (

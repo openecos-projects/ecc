@@ -9,10 +9,9 @@ import pytest
 from chipcompiler.data import PDK, OriginDesign, Parameters, Workspace, create_workspace
 from chipcompiler.data.parameter import get_design_parameters
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
-from chipcompiler.tools.ecc import ECCToolsModule
 from chipcompiler.tools.ecc import runner as ecc_runner
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 from chipcompiler.utility import json_write
-from test.geometry_fixture import write_manifest
 from test.tools.ecc.sta_requests import sta_config
 
 
@@ -78,7 +77,8 @@ def floorplan_workspace(tmp_path, minimal_ics55_pdk_factory):
 
 
 @pytest.fixture
-def native_geometry(monkeypatch):
+def native_geometry(monkeypatch, thumbnail_renderer):
+    thumbnail_renderer()
     # Site/row alignment makes this realized die non-square even when the
     # requested aspect ratio is 1. It must remain an output, not a new input.
     layout = {
@@ -89,15 +89,11 @@ def native_geometry(monkeypatch):
         "core_bounding_height": 1484.0,
         "core_area": 2201068.8,
     }
-    module = Mock(spec=ECCToolsModule)
+    module = Mock(spec=EccDbModule)
     module.feature_sammry.side_effect = lambda json_path: json_write(
         json_path, {"Design Layout": layout}
     )
 
-    def save_geometry(output_dir, **_kwargs):
-        write_manifest(Path(output_dir))
-        return True
-
-    module.geometry_snapshot_save.side_effect = save_geometry
+    module.save_data.side_effect = lambda path, **_: path.write_bytes(b"EDB")
     monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **_kwargs: module)
     return module, layout

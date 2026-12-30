@@ -169,6 +169,18 @@ class TestLatestLogLine:
 
 
 class TestIncrementalLogTail:
+    def test_timestamp_change_before_append_does_not_replay_previous_attempt(self, tmp_path):
+        log = tmp_path / "sta.log"
+        log.write_text("old result\n")
+        mark = LogMark.take(log)
+        assert mark is not None
+        tail = progress._IncrementalLogTail(log, "sta", since=mark)
+        os.utime(log, ns=(mark.mtime_ns, mark.mtime_ns + 1_000_000_000))
+        assert tail.poll() == "running sta, waiting for step log 0s..."
+        with log.open("a") as stream:
+            stream.write("new result\n")
+        assert tail.poll() == "new result"
+
     def test_first_poll_includes_immediate_output_but_not_the_previous_attempt(self, tmp_path):
         log = tmp_path / "sta.log"
         log.write_text("old result without a newline")

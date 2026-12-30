@@ -4,6 +4,7 @@ from pathlib import Path
 
 import yaml
 
+from chipcompiler.data.artifacts.names import SUBFLOW_FILENAME
 from chipcompiler.data.flow.controls import geometry_snapshot_requested
 from chipcompiler.data.step import new_step_directory
 from chipcompiler.data.types import SkippableStepEnum, StepEnum
@@ -82,6 +83,7 @@ def build_step(
     *,
     step_directory: Path | None = None,
     input_gds: Path | None = None,
+    golden_verilog: Path | str | None = None,
 ) -> KeplerFormalStep:
     directory = step_directory or Path(workspace.directory) / new_step_directory(
         step_name, "kepler_formal"
@@ -91,7 +93,18 @@ def build_step(
     report_dir = directory / "report"
     feature_dir = directory / "feature"
     gate_verilog = optional_path(input_verilog)
-    golden_verilog = optional_path(input_db) or derive_golden_path(gate_verilog)
+    checked_layout = step_name == SkippableStepEnum.POST_ROUTE_LEC and bool(input_def)
+    physical_db = optional_path(input_db)
+    # Before ECCDB, callers passed a reference netlist in the fifth slot.
+    # Keep this unambiguous for Verilog without ever comparing a binary snapshot.
+    if (
+        not golden_verilog
+        and physical_db
+        and physical_db.name.lower().endswith((".v", ".sv", ".v.gz", ".sv.gz"))
+    ):
+        golden_verilog = physical_db
+    if not checked_layout or physical_db is None or physical_db.suffix != ".edb":
+        physical_db = None
 
     return KeplerFormalStep(
         name=step_name,
@@ -101,19 +114,18 @@ def build_step(
         input=KeplerFormalInput(
             def_=optional_path(input_def),
             gate_verilog=gate_verilog,
-            golden_verilog=golden_verilog,
-            db=optional_path(input_db),
+            golden_verilog=optional_path(golden_verilog) or derive_golden_path(gate_verilog),
+            db=physical_db,
             gds=optional_path(input_gds),
         ),
         output=OutputPaths(
             dir=output_dir,
             image=(
-                output_dir / f"{workspace.design.name}_{step_name}.png"
-                if step_name == SkippableStepEnum.POST_ROUTE_LEC
-                and input_def
-                and geometry_snapshot_requested(workspace)
+                output_dir / "thumbnail.png"
+                if checked_layout and geometry_snapshot_requested(workspace)
                 else None
             ),
+            db=output_dir / "design.edb" if checked_layout else None,
             json=output_dir / f"{workspace.design.name}_{step_name}_result.json",
         ),
         data=KeplerFormalData(dir=data_dir, config=directory / "script/lec_config.yaml"),
@@ -136,7 +148,7 @@ def build_step(
             dir=directory / "analysis",
             metrics=directory / "analysis" / f"{step_name}_metrics.json",
         ),
-        subflow=SubflowState(path=directory / "subflow.json", steps=[]),
+        subflow=SubflowState(path=directory / SUBFLOW_FILENAME, steps=[]),
         checklist=ChecklistState(path=directory / "checklist.json", checklist=[]),
     )
 

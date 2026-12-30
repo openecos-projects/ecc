@@ -9,7 +9,7 @@ from pathlib import Path
 
 from rosettakit import tcl
 
-from chipcompiler.data.artifacts.names import output_verilog_path
+from chipcompiler.data.artifacts.names import SUBFLOW_FILENAME, output_verilog_path
 from chipcompiler.data.flow.selection import resolve_no_clock
 from chipcompiler.data.parameter_schema import (
     DEFAULT_SYNTHESIS_STRATEGY,
@@ -483,7 +483,7 @@ def build_step(
             qor_summary=directory / "analysis" / "qor_summary.json",
             qor_hotspots=directory / "analysis" / "qor_hotspots.json",
         ),
-        subflow=SubflowState(path=directory / "subflow.json", steps=[]),
+        subflow=SubflowState(path=directory / SUBFLOW_FILENAME, steps=[]),
         checklist=ChecklistState(path=directory / "checklist.json", checklist=[]),
     )
 

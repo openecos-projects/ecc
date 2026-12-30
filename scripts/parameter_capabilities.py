@@ -45,26 +45,29 @@ def _code(source: str) -> str:
 
 
 def options(parser: str, interface: str) -> list[str]:
-    """Only count JSON fields passed through the Python iRT path and read by iRT."""
-
-    body = _body(_code(parser), "initRTConfigMapByJSON")
-    fields = re.findall(r'getJsonData\(json,\s*\{"RT",\s*"([^"]+)"\}\)', body)
-    forwarded = re.findall(r'config_map\["([^"]+)"\]\s*=', body)
-    consumed = set(
-        re.findall(
-            r'getConfigValue<[^>]+>\(config_map,\s*"([^"]+)"',
-            _body(_code(interface), "RTInterface::wrapConfig"),
-        )
-    )
+    """ECCDB forwards scalar options generically, except for frontend-only keys."""
+    commands = _unconditional(_code(parser))
+    conversion = _compact(_body(commands, "configMapFromJson"))
+    dispatch = _compact(commands)
     if (
-        not fields
-        or fields != forwarded
-        or len(fields) != len(set(fields))
-        or not set(fields).intersection(consumed)
-        or any(not re.fullmatch(r"-[a-zA-Z0-9_]+", field) for field in fields)
+        "toolSection(config_root,tool)" not in _compact(_body(commands, "mergedToolOptions"))
+        or "constJsonoptions=mergedToolOptions(config,tool,options_json);" not in dispatch
+        or "autonative_options=options;" not in dispatch
+        or "constConfigMaptool_config=configMapFromJson(native_options);" not in dispatch
+        or 'if(tool=="rt"){runRt(context,options,tool_config);' not in dispatch
+        or "interface.initRT(config);" not in _compact(_body(commands, "runRt"))
+        or "if(isFrontendKey(it.key())){continue;}" not in conversion
+        or "result[key]=jsonInt32(value,key);" not in conversion
+        or "result[key]=value.get<std::string>();" not in conversion
     ):
-        raise ValueError("Review the native router's JSON and config-map conventions")
-    return sorted(set(fields) & consumed)
+        raise ValueError("Review ECCDB routing configuration forwarding")
+
+    frontend = set(re.findall(r'plain\s*==\s*"([^"]+)"', _body(commands, "isFrontendKey")))
+    reader = _body(_code(interface), "RTInterface::wrapConfig")
+    fields = re.findall(r'getConfigValue<(?:int32_t|std::string)>\(config_map,\s*"(-\w+)"', reader)
+    if not frontend or not fields or len(fields) != reader.count("getConfigValue<"):
+        raise ValueError("Review the native router's config-map conventions")
+    return sorted(key for key in fields if key[1:] not in frontend)
 
 
 def render() -> str:
@@ -75,7 +78,7 @@ def render() -> str:
         return _git(f"--git-dir={repo}", "show", f"{version}:{relative}")
 
     keys = options(
-        source("src/interface/python/py_irt/py_irt_utils.cpp"),
+        source("src/interface/eccdb/EccdbCommands.cpp"),
         source("src/operation/iRT/interface/RTInterface.cpp"),
     )
     entries = "".join(f'    "{key}",\n' for key in keys)

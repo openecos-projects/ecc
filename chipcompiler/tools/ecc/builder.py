@@ -2,13 +2,16 @@
 from pathlib import Path
 
 from chipcompiler.data.artifacts.names import (
-    GEOMETRY_MANIFEST_FILENAME,
     QOR_SUMMARY_FILENAME,
+    SUBFLOW_FILENAME,
     output_verilog_path,
 )
-from chipcompiler.data.flow.controls import geometry_snapshot_requested
+from chipcompiler.data.flow.controls import (
+    geometry_snapshot_requested,
+    skip_display_plots_requested,
+)
 from chipcompiler.data.step import new_step_directory
-from chipcompiler.data.types import SkippableStepEnum, StepEnum
+from chipcompiler.data.types import SkippableStepEnum, StepEnum, ToolName
 from chipcompiler.data.workspace.layout import (
     ChecklistState,
     EccAnalysis,
@@ -67,7 +70,6 @@ def build_step(
     analysis_dir = directory / "analysis"
     qor_metrics_path = analysis_dir / QOR_METRICS_FILENAME
     capture_geometry = step_name == StepEnum.DEFVIEW.value or geometry_snapshot_requested(workspace)
-    output_geometry = output_dir / "geometry" if capture_geometry else None
 
     return EccStep(
         name=step_name,
@@ -89,13 +91,13 @@ def build_step(
                 else output_verilog_path(directory, design, step_name)
             ),
             gds=Path(output_gds) if output_gds else output_dir / f"{design}_{step_name}.gds",
-            db=output_dir / f"{design}_{step_name}_db",
-            image=output_dir / f"{design}_{step_name}.png" if capture_geometry else None,
+            db="" if tool == ToolName.KLAYOUT else output_dir / "design.edb",
+            image=(
+                output_dir / "thumbnail.png"
+                if capture_geometry and not skip_display_plots_requested(workspace)
+                else None
+            ),
             json=output_dir / f"{design}_{step_name}.json",
-            geometry=output_geometry,
-            geometry_manifest=output_geometry / GEOMETRY_MANIFEST_FILENAME
-            if output_geometry
-            else None,
             lef=output_dir / f"{design}_{step_name}.lef",
             lib=output_dir / f"{design}_{step_name}.lib",
             spef=[],
@@ -158,7 +160,7 @@ def build_step(
             sta_timing_issues=analysis_dir / "sta_timing_issues.json",
             statis_csv=analysis_dir / f"{step_name}_statis.csv",
         ),
-        subflow=SubflowState(path=directory / "subflow.json", steps=[]),
+        subflow=SubflowState(path=directory / SUBFLOW_FILENAME, steps=[]),
         checklist=ChecklistState(path=directory / "checklist.json", checklist=[]),
     )
 

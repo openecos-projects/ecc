@@ -3,11 +3,14 @@ import os
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
+
 from chipcompiler.replay.artifacts import reference_geometry
 from chipcompiler.replay.capture import capture_native, capture_step, capture_subflow
 from chipcompiler.replay.completion import finalize, prepare
 from chipcompiler.replay.integrity import fingerprint
 from chipcompiler.replay.metrics import attach_comparisons
+from test.data.bundle import bundle_directory
 from test.geometry_fixture import write_manifest
 
 
@@ -146,7 +149,7 @@ def test_failed_check_exposes_current_diagnostics_without_success_semantics(tmp_
     step.output.geometry_manifest = tmp_path / "absent.manifest"
     step.input = SimpleNamespace(def_=tmp_path / "input.def")
     step.input.def_.touch()
-    native = Mock()
+    native = Mock(spec=["ecc", "close"])
     scene = {"die": {"kind": "die", "bbox": [0, 0, 100, 100]}}
     native.ecc.replay_geometry.return_value = json.dumps(scene)
     monkeypatch.setattr("chipcompiler.tools.ecc.runner.create_db_engine", lambda *_: native)
@@ -212,3 +215,35 @@ def test_worker_seals_inventory_before_parent_completes(tmp_path, monkeypatch):
     assert json.loads(manifest.read_text())["files"] == files
     assert json.loads((root / "manifest.json").read_text())["status"] == "complete"
     inventory.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("domain", "chunk", "embedded"), [(4, 0x000F, True), (4, 0x000E, False), (3, 0x000F, False)]
+)
+def test_reference_geometry_reports_embedded_clock_tree(tmp_path, domain, chunk, embedded):
+    source = tmp_path / "design.edb"
+    source.write_bytes(bundle_directory(chunk, domain=domain))
+    assert reference_geometry(source) == {
+        "shared_geometry": {
+            "manifest": source.name,
+            "files": {source.name: fingerprint(source)},
+            "clock_tree": embedded,
+        }
+    }
+
+
+def test_reference_geometry_preserves_non_v3_edb_and_display(tmp_path):
+    source = tmp_path / "design.edb"
+    source.write_bytes(b"EDB")
+    display = tmp_path / "display.manifest"
+    display.write_text("display.power=power.gdisplay\n")
+    asset = tmp_path / "power.gdisplay"
+    asset.write_bytes(b"power")
+
+    assert reference_geometry(source, display=display) == {
+        "shared_geometry": {
+            "manifest": source.name,
+            "files": {path.name: fingerprint(path) for path in (source, display, asset)},
+            "clock_tree": False,
+        }
+    }

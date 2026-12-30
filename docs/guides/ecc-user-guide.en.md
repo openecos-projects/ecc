@@ -2532,8 +2532,8 @@ ecc defview --def layout.def.gz --workspace baseline --json
 ```
 
 Pass a `.def` or `.def.gz` file to `--def`. ECC uses the selected workspace's LEF and
-parameters to write geometry under `<workspace>/defview/`. On success, the JSON record
-includes paths for `geometry`, `geometry_manifest`, and `log`.
+parameters to write `<workspace>/defview/output/design.edb`. The JSON record
+includes `eccdb` and `log` paths. Add `--launch` to open the result in Chip Viewer.
 
 ## 13.6. edit — inspect or change layout routing
 
@@ -2542,7 +2542,10 @@ Start with `ecc edit inspect --workspace NAME --step routing`. Select a complete
 to validate patch JSON, and `apply FILE` to apply it (`-` reads stdin).
 `ecc edit pdn` targets power and ground, while `ecc edit net` targets regular nets.
 Both groups can add, move and remove wires or vias, resize wires and set status.
-`export --output FILE` exports edits and `reset` clears them. Changes commit to step output by default. Use `--no-commit-step-output` to opt out.
+`export --output FILE` writes JSON for an ECCDB workspace and defaults to Tcl for
+legacy wire edits. Use `reset --previous` to undo the latest ECCDB route save or
+`reset` to return to the original layout. Changes commit to step output by default.
+Use `--no-commit-step-output` to opt out.
 
 ## 14. chipview — open a saved geometry snapshot
 
@@ -2551,13 +2554,15 @@ ecc chipview --project <project> --workspace <workspace> --step <step>
 ```
 
 This opens the same native Chip Viewer used by ECOS Studio's layout thumbnail.
-The command reads `<step>/output/geometry/geometry.manifest` and its sidecar
-files; it does not read GDS or generate a PNG. Run it from ECOS Studio's
+The command opens `<step>/output/design.edb` first. For a legacy workspace it
+validates `<step>/output/geometry/geometry.manifest` and its sidecars.
+Use `--materialize-only` to check for the published bundle or prepare legacy
+geometry without launching the viewer. Run it from ECOS Studio's
 AppImage terminal so `ECOS_CHIP_VIEWER_BIN` points at the packaged
 `chip-viewer-native`. An explicit executable path can be supplied with that
 variable when using a development checkout.
 
-The command checks the project, workspace, flow step, geometry manifest, Viewer
+The command checks the project, workspace, flow step, saved layout, Viewer
 binary, and Linux display environment before spawning the detached Viewer. If
 any prerequisite is missing, it returns a diagnostic with the expected path and
 the remediation. Viewer stdout and stderr are saved under
@@ -2565,7 +2570,7 @@ the remediation. Viewer stdout and stderr are saved under
 
 The command accepts `--plain` for one stable key-value result and `--json` for a
 JSON record array. A successful result includes `status=started`, the selected
-step, the manifest path, the resolved Viewer path, the Viewer PID, and the two
+step, the `eccdb` or `manifest` path, the resolved Viewer path, the Viewer PID, and the two
 log paths. It returns exit code `1` for a missing or invalid workspace/geometry,
 an unavailable Viewer or display, or a Viewer that exits during startup. The
 most useful error codes are `chipview_step_not_found`,
@@ -2580,11 +2585,8 @@ is executable, run the command from the AppImage's built-in terminal or set
 `ECOS_CHIP_VIEWER_BIN` explicitly. The command never falls back to
 `gdsview`.
 
-Only steps in the geometry-snapshot set publish this manifest (for example
-`pre_floorplan`, `macro_placement`, `post_floorplan`, `placement`,
-`diff_sizing`, `cts`, `timing_optimization`, `legalization`, `routing`,
-`filler`, `lvs`, `drc`, `rcx`, and `sta`). Harden does not publish a geometry
-snapshot, so select a step that does when opening Chip Viewer:
+Harden can finish successfully without publishing its optional layout. If the
+snapshot is unavailable, open an earlier physical step such as `filler`.
 
 ```bash
 ecc chipview --workspace default --step filler

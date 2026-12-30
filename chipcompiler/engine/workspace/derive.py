@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 """Derive a fresh-identity Workspace copy from an existing Workspace."""
 
+import re
 import tempfile
 from collections.abc import Callable
 from contextlib import AbstractContextManager, contextmanager, nullcontext
@@ -69,7 +70,7 @@ def _validate_fork_metadata(source: Path) -> None:
             raise WorkspaceLifecycleError("workspace_invalid", f"Linked workspace metadata: {path}")
 
 
-def _validate_fork_steps(source: Path, records: list[FlowStepEntry]) -> None:
+def _validate_fork_steps(source: Path, records: list[FlowStepEntry]) -> set[str]:
     """Check ownership before copytree follows links or reset removes any step's outputs."""
     names: set[str] = set()
     reserved = {"home", "origin", "config", "log", "defview", ".agent"}
@@ -89,6 +90,7 @@ def _validate_fork_steps(source: Path, records: list[FlowStepEntry]) -> None:
             )
         names.add(name)
         directories.add(directory)
+    return directories
 
 
 def publish_copied_workspace(
@@ -145,7 +147,7 @@ def publish_copied_workspace(
                 "workspace_invalid", f"Workspace has no Engineering Snapshot: {source}"
             )
         records = load_flow_document(source / "home/flow.json").get("steps", [])
-        _validate_fork_steps(source, records)
+        step_dirs = _validate_fork_steps(source, records)
         prior_provenance = read_upstream_provenance(source)
         plan = plan_derive(
             source,
@@ -168,7 +170,8 @@ def publish_copied_workspace(
                     return [
                         name
                         for name in names
-                        if name in STEP_GENERATION_ENTRIES
+                        if re.fullmatch(r"route-stale-(report|analysis|feature)-[0-9]+", name)
+                        or name in STEP_GENERATION_ENTRIES
                         or (
                             name in {"output", "data", "feature", "analysis", "report", "log"}
                             and (directory / name).is_dir()
@@ -194,7 +197,30 @@ def publish_copied_workspace(
                     # Pins belong to readers of the source. They cannot be released in the copy.
                     return [PINS_DIR_NAME]
                 if directory == source / "home":
-                    return [name for name in names if name == _REPLAY_VIEW_FILENAME]
+                    return [
+                        name
+                        for name in names
+                        if name == _REPLAY_VIEW_FILENAME
+                        or re.fullmatch(r"route-stale-(qor|checklist)-[0-9]+\.json", name)
+                    ]
+                # A fork starts a new edit history at the inherited design.
+                if directory.parent == source and directory.name in step_dirs:
+                    return [
+                        name
+                        for name in names
+                        if re.fullmatch(r"route-stale-(report|analysis|feature)-[0-9]+", name)
+                    ]
+                if (
+                    directory.name == "output"
+                    and directory.parent.parent == source
+                    and directory.parent.name in step_dirs
+                ):
+                    return [
+                        name
+                        for name in names
+                        if name == "route-history.json"
+                        or re.fullmatch(r"route-before-[0-9]+\.edb", name)
+                    ]
                 if history:
                     return [name for name in names if is_run_history_file(name)]
                 return []

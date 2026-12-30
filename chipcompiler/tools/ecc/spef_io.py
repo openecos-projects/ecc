@@ -7,6 +7,7 @@ from chipcompiler.data.artifacts.spef import RcxSummaryEntry as RcxSummaryEntry
 from chipcompiler.data.artifacts.spef import find_spef_files as find_spef_files
 from chipcompiler.data.artifacts.spef import is_spef_path as is_spef_path
 from chipcompiler.data.artifacts.spef import load_rcx_summary as load_rcx_summary
+from chipcompiler.data.artifacts.spef import ordered_spefs as ordered_spefs
 from chipcompiler.data.artifacts.spef import (
     read_spef_electrical_summary as read_spef_electrical_summary,
 )

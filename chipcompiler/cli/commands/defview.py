@@ -21,6 +21,9 @@ def defview_cmd(
         str,
         typer.Option("--def", help="DEF or DEF.GZ layout to load into the Workspace"),
     ],
+    launch: Annotated[
+        bool, typer.Option("--launch", help="Open the snapshot in Chip Viewer")
+    ] = False,
     project: ProjectOption = None,
     workspace: WorkspaceOption = None,
     plain: PlainOption = False,
@@ -31,5 +34,6 @@ def defview_cmd(
         project=project_options(project),
         workspace=workspace,
         def_path=def_path,
+        launch=launch,
     )
     execute_command("defview", command_input, defview_handlers.defview)

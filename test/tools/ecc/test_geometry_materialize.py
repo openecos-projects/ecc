@@ -16,7 +16,7 @@ from chipcompiler.engine.workspace.edit import worker
 from chipcompiler.engine.workspace.geometry_materialize import materialize_step_geometry
 from chipcompiler.tools import geometry_display
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
-from chipcompiler.tools.ecc.runner import _save_geometry_snapshot
+from chipcompiler.tools.ecc.headless import save_headless
 from chipcompiler.tools.geometry import CLOCK_TREE_FILES, read_manifest, validate_manifest
 from chipcompiler.utility.workspace_lock import workspace_lock
 from test.flow_fixture import current_flow_document
@@ -57,6 +57,9 @@ def _step(root, name, monkeypatch):
     workspace.parameters.data["geometry"] = {"clock_tree": True}
     monkeypatch.setattr(materialize, "load_workspace", lambda *args, **kwargs: workspace)
     step = build_step(workspace, name, None, None)
+    assert step.directory is not None
+    step.output.geometry = step.directory / "output/geometry"
+    step.output.geometry_manifest = step.output.geometry / "geometry.manifest"
     build_step_space(step)
     flow = current_flow_document([{"name": name, "tool": "ecc", "state": "Success"}])
     (root / "home").mkdir()
@@ -93,7 +96,7 @@ def test_drc_display_survives_cleanup_and_publishes_once(tmp_path, native, monke
         )
     )
     started = geometry_display.begin(step)
-    assert _save_geometry_snapshot(workspace, step, native)
+    assert save_headless(step, native, None, None)
     original = step_dir / "data/sta.gdisplay"
     info = asset(original, kind="sta")
     assert geometry_display.publish(step, started)
@@ -155,7 +158,7 @@ def test_drc_display_survives_cleanup_and_publishes_once(tmp_path, native, monke
 @pytest.mark.parametrize("graph", [None, {"clocks": []}])
 def test_clock_request_and_new_attempt_invalidate_cache(tmp_path, native, monkeypatch, graph):
     workspace, step = _step(tmp_path, "cts", monkeypatch)
-    assert _save_geometry_snapshot(workspace, step, native, clock_tree_graph=graph)
+    assert save_headless(step, native, "cts", graph)
     assert not materialize_step_geometry(tmp_path, "cts")["cache_hit"]
     kwargs = native.geometry_snapshot_save.call_args.kwargs
     assert (kwargs["clock_tree_stage"], kwargs["clock_tree_graph"]) == ("cts", graph)
@@ -163,7 +166,7 @@ def test_clock_request_and_new_attempt_invalidate_cache(tmp_path, native, monkey
     manifest = step.output.geometry_manifest
     assert manifest is not None
     before = manifest.read_bytes()
-    assert _save_geometry_snapshot(workspace, step, native)
+    assert save_headless(step, native, "cts", None)
     manifest.write_bytes(before)
     assert not materialize_step_geometry(tmp_path, "cts")["cache_hit"]
 
@@ -227,7 +230,7 @@ def test_manifest_rename_failure_leaves_only_previous_epoch(tmp_path, native, mo
 def test_bad_marker_never_falls_back_to_another_def(tmp_path, native, monkeypatch):
     workspace, step = _step(tmp_path, "routing", monkeypatch)
     assert step.output.geometry is not None
-    assert _save_geometry_snapshot(workspace, step, native)
+    assert save_headless(step, native, None, None)
     marker = step.output.geometry / "headless.json"
     data = json.loads(marker.read_text())
     for change in ({"def": "a.pre_edit.def.gz"}, {"step": "cts"}, {"attempt_id": ".."}):

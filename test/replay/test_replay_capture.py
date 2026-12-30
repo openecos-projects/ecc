@@ -233,15 +233,15 @@ def test_completion_artifacts_exclude_stale_metrics_and_maps(tmp_path):
     for path in (layout, current, stale):
         path.write_text("1,2,3\n")
     for path in (layout, current, metrics):
-        os.utime(path, ns=(200, 200))
-    os.utime(stale, ns=(50, 50))
+        os.utime(path, (200, 200))
+    os.utime(stale, (50, 50))
     step = SimpleNamespace(
         name="placement",
         feature=SimpleNamespace(dir=feature),
         analysis=SimpleNamespace(qor_metrics=metrics),
     )
     directory = tmp_path / "attempt"
-    result = collect_results(step, directory, 100)
+    result = collect_results(step, directory, 100_000_000_000)
     assert result == {
         "result_metrics": [{"id": "area", "value": 20}],
         "maps": "subflows/run-placement/overlays/maps",
@@ -249,7 +249,7 @@ def test_completion_artifacts_exclude_stale_metrics_and_maps(tmp_path):
     }
     copied = directory / result["maps"] / "density_map"
     assert sorted(p.name for p in copied.iterdir()) == ["current.csv", "layout.csv"]
-    assert collect_results(step, tmp_path / "next-attempt", 300) == {
+    assert collect_results(step, tmp_path / "next-attempt", 300_000_000_000) == {
         "result_metrics": [],
         "unavailable": [],
     }
@@ -427,7 +427,7 @@ def test_read_only_geometry_capture(execution, snapshot):
     geometry = step.output.geometry
     manifest = geometry / "geometry.manifest" if snapshot else None
     step.output.geometry_manifest = manifest
-    native = Mock()
+    native = Mock(spec=["ecc", "close"])
     scene = {"inst:a": instance(0)}
     native.ecc.replay_geometry.return_value = json.dumps(scene)
     with capture_step(workspace, step) as outcome:

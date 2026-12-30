@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 
+import os
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,7 @@ def test_ics55_gcd(run_workspace_flow_factory):
     assert run_workspace_flow_factory(
         build_rtl2gds_flow,
         workspace_suffix="ics55_gcd_tool",
+        pdk_root=os.environ.get("ECC_PDK_ROOT") or None,
         with_engine_db=True,
     )
 

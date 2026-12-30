@@ -40,8 +40,11 @@ assert "ecc_tools_bin.ecc_py" not in sys.modules
 def test_all_manifest_capabilities_have_a_native_probe():
     manifest = get_tool_manifest("ecc")
     assert manifest is not None
+    from importlib import import_module
+
+    binding = import_module("ecc_tools_bin.ecc_py")
     for capability in manifest.capabilities:
-        assert runtime_contract.probe_capability(Mock(), capability) == ProbeReport(
+        assert runtime_contract.probe_capability(binding, capability) == ProbeReport(
             available=True, tool_id="ecc"
         )
     assert runtime_contract.probe_capability(Mock(), "power.emir@2") == ProbeReport(
@@ -52,16 +55,18 @@ def test_all_manifest_capabilities_have_a_native_probe():
 @pytest.mark.parametrize(
     ("step", "symbol"),
     [
-        ("emir", "init_emir"),
-        ("macro_placement", "run_macro_placement"),
-        ("power_analysis", "run_pw"),
+        ("emir", "emir"),
+        ("macro_placement", "fp"),
+        ("power_analysis", "pw"),
         ("sta", "install_crash_handler_fd"),
     ],
 )
 def test_incompatible_binding_fails_before_execution(monkeypatch, step, symbol):
     monkeypatch.delenv("ECOS_CRASH_PIPE_FD", raising=False)
     binding = Mock()
-    setattr(binding, symbol, 42)
+    binding.eccdb.supported_tools.return_value = []
+    if symbol == "install_crash_handler_fd":
+        binding.install_crash_handler_fd = None
     monkeypatch.setitem(sys.modules, "ecc_tools_bin.ecc_py", binding)
     with in_step_worker(), pytest.raises(RuntimeError, match=symbol):
         runtime_contract.prepare_worker_binding(step)
@@ -74,6 +79,7 @@ def test_probe_does_not_call_a_solver_or_require_unrelated_capabilities(monkeypa
     binding = SimpleNamespace(
         install_crash_handler=install,
         install_crash_handler_fd=Mock(),
+        eccdb=SimpleNamespace(supported_tools=lambda: ["pw"]),
         init_pw=Mock(),
         run_pw=solve,
         destroy_pw=Mock(),

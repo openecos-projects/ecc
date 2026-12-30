@@ -7,11 +7,13 @@ from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.tools.ecc.lifecycle import finalize_save_stage
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.rcx_artifacts import (
+    execution_rcx_config,
     wipe_stale_spef_artifacts,
 )
-from chipcompiler.tools.ecc.spef_io import supports_gzip_spef
 from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
+from chipcompiler.utility import JsonReadError
 
+from ..artifact_reuse import can_reuse_input_bundle
 from .operations import StepOperations
 
 
@@ -35,6 +37,7 @@ def run_rcx(
     ecc_module = ops.get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
 
     if ecc_module is not None:
+        reuse_inputs = can_reuse_input_bundle(step, ecc_module)
         sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
         # A rerun keeps the step directory, so drop previously extracted SPEFs
@@ -47,13 +50,15 @@ def run_rcx(
         try:
             config = workspace.config.get(StepEnum.RCX.value, "")
             if config and data_dir is not None:
-                from ..rcx_artifacts import execution_rcx_config
+                # EccDB's SPEF writer and all native readers support gzip.
+                data_dir.mkdir(parents=True, exist_ok=True)
+                config = execution_rcx_config(Path(config), data_dir, compress=True)
+        except (JsonReadError, OSError) as exc:
+            workspace.logger.error("Failed to prepare RCX config: %s", exc)
+            sub_flow.update_step(step_name=EccSubFlowEnum.run_rcx.value, state=StateEnum.Imcomplete)
+            return False
 
-                config = execution_rcx_config(
-                    Path(config),
-                    data_dir,
-                    compress=supports_gzip_spef(getattr(ecc_module, "ecc", None)),
-                )
+        try:
             if not ecc_module.init_rcx(config=config):
                 workspace.logger.error("Failed to initialize RCX extraction")
                 sub_flow.update_step(
@@ -85,6 +90,7 @@ def run_rcx(
             step=step,
             ecc_module=ecc_module,
             feature_step=False,
+            reuse_inputs=reuse_inputs,
         ):
             workspace.logger.error("Failed to save RCX data")
             return finalize_save_stage(sub_flow, saved=False)

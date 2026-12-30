@@ -7,7 +7,7 @@ from pathlib import Path
 from chipcompiler.data.artifacts.names import GEOMETRY_MANIFEST_PATH
 from chipcompiler.data.types import SkippableStepEnum, StepEnum, inserted_step_kind
 from chipcompiler.replay.analysis import collect_analysis
-from chipcompiler.replay.artifacts import reference_geometry
+from chipcompiler.replay.artifacts import display_manifest, reference_geometry, step_geometry
 from chipcompiler.replay.metrics import finite_metrics
 from chipcompiler.replay.operations import SpefReader
 from chipcompiler.replay.storage import current_artifact, read_json, sanitize_floats, within
@@ -82,19 +82,22 @@ def collect_results(
         unavailable=unavailable,
     )
     result: dict[str, object] = {"result_metrics": metrics, "unavailable": unavailable}
+    manifest = display_manifest(step)
     if workspace_dir:
-        geometry_manifest = getattr(getattr(step, "output", None), "geometry_manifest", None)
+        geometry = step_geometry(step)
         output_dir = getattr(getattr(step, "output", None), "dir", None)
-        if geometry_manifest is None and output_dir:
-            geometry_manifest = Path(output_dir) / GEOMETRY_MANIFEST_PATH
-        if geometry_manifest:
-            manifest_path = Path(geometry_manifest)
+        if geometry is None and output_dir:
+            geometry = Path(output_dir) / GEOMETRY_MANIFEST_PATH
+        if geometry:
             try:
-                source = current_artifact(
-                    manifest_path, started_unix_ns, workspace_dir=workspace_dir
-                )
+                source = current_artifact(geometry, started_unix_ns, workspace_dir=workspace_dir)
                 if source is not None:
-                    result.update(reference_geometry(source))
+                    display = (
+                        current_artifact(manifest, started_unix_ns, workspace_dir=workspace_dir)
+                        if manifest is not None and source.suffix == ".edb"
+                        else None
+                    )
+                    result.update(reference_geometry(source, display=display))
             except (OSError, ValueError) as error:
                 result["geometry_unavailable"] = str(error)
     result.update(
@@ -150,7 +153,6 @@ def collect_results(
             result["result_feature_files"] = frozen_features
     if step.name != StepEnum.PLACEMENT or not feature:
         return result
-    manifest = getattr(getattr(step, "output", None), "geometry_manifest", None)
     try:
         source = (
             current_artifact(Path(manifest), started_unix_ns, workspace_dir=workspace_dir)

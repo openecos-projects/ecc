@@ -44,6 +44,8 @@ def _run(action, step, project, workspace, plain, json_output, **kwargs):
 def inspect_cmd(
     *,
     step: StepOption,
+    net: Annotated[str | None, typer.Option("--net", help="List shapes on this net.")] = None,
+    domain: Annotated[str | None, typer.Option("--domain", help="net or pdn")] = None,
     project: ProjectOption = None,
     workspace: WorkspaceOption = None,
     plain: PlainOption = False,
@@ -56,6 +58,8 @@ def inspect_cmd(
         workspace,
         plain,
         json_output,
+        net=net,
+        domain=domain,
     )
 
 
@@ -114,12 +118,40 @@ def apply_cmd(
     )
 
 
+@edit_app.command("publish-routes")
+def publish_routes_cmd(
+    *,
+    step: StepOption,
+    expected_revision: ExpectedRevisionOption = None,
+    command_id: CommandIdOption = "",
+    no_wait: NoWaitOption = False,
+    project: ProjectOption = None,
+    workspace: WorkspaceOption = None,
+    plain: PlainOption = False,
+    json_output: JsonOption = False,
+) -> None:
+    _run(
+        "publish-routes",
+        step,
+        project,
+        workspace,
+        plain,
+        json_output,
+        expected_revision=expected_revision,
+        command_id=command_id,
+        no_wait=no_wait,
+    )
+
+
 @edit_app.command("export")
 def export_cmd(
     *,
     step: StepOption,
     output: Annotated[str, typer.Option("--output")],
-    fmt: Annotated[str, typer.Option("--format")] = "tcl",
+    fmt: Annotated[
+        str | None,
+        typer.Option("--format", help="Defaults to JSON for ECCDB and Tcl for legacy edits."),
+    ] = None,
     project: ProjectOption = None,
     workspace: WorkspaceOption = None,
     plain: PlainOption = False,
@@ -131,6 +163,9 @@ def export_cmd(
 @edit_app.command("reset")
 def reset_cmd(
     *,
+    previous: Annotated[
+        bool, typer.Option("--previous", help="Undo only the last ECCDB route save.")
+    ] = False,
     step: StepOption,
     expected_revision: ExpectedRevisionOption = None,
     command_id: CommandIdOption = "",
@@ -142,7 +177,7 @@ def reset_cmd(
     json_output: JsonOption = False,
 ) -> None:
     _run(
-        "reset",
+        "undo" if previous else "reset",
         step,
         project,
         workspace,

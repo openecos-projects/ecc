@@ -157,7 +157,12 @@ def _count_gate(spec: WorkspaceGateSpec, inputs) -> FeasibilityGate:
             predicate=f"{spec.metric_id} == 0",
             blocks_tapeout=spec.blocks_tapeout,
             metrics=[spec.metric_id],
-            availability="corrupt",
+            availability=(
+                "not_verified"
+                if spec.metric_id in inputs.unverified_metrics
+                and all(inputs.value(key) is not None for key in spec.coverage_metrics)
+                else "corrupt"
+            ),
         )
     if value != 0:
         return FeasibilityGate(

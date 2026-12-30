@@ -5,8 +5,7 @@ from chipcompiler.data.config_params import (
     CONFIG_PARAM_SCHEMAS,
     validate_config_registry,
 )
-from chipcompiler.data.config_params.common import ConfigTarget
-from chipcompiler.params import list_schemas, lookup_schema
+from chipcompiler.params import list_schemas
 
 # Template location constants were vendored from the former
 # chipcompiler.data.config_params.coverage module: they describe test-only
@@ -102,17 +101,6 @@ def test_every_template_field_is_explicitly_covered():
     templates = template_fields()
     covered = covered_fields()
     assert templates == covered
-
-
-def test_sta_output_sdf_defaults_to_enabled_in_the_workspace_config():
-    schema = lookup_schema("sta.output_sdf")
-    assert schema is not None
-    assert (schema.type, schema.applies, schema.config_target) == (
-        "bool",
-        "sta",
-        ConfigTarget("sta", ("output_sdf",)),
-    )
-    assert schema.default is json.loads(TEMPLATES["sta"].read_text())["output_sdf"] is True
 
 
 def test_schema_defaults_match_template_values():

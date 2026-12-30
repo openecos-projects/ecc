@@ -1,11 +1,15 @@
 import fcntl
 import json
 import os
+import re
 import shutil
 from collections.abc import Iterable
 from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO
+
+from chipcompiler.data.step import STEP_DIRECTORIES, unindexed_step_directory
+from chipcompiler.data.types import StepEnum
 
 _BACKUP_NAME = ".workspace-configuration-backup"
 _DISCARD_NAME = f"{_BACKUP_NAME}.discard"
@@ -121,7 +125,7 @@ class WorkspaceFileTransaction:
                 absent.append(relative.as_posix())
                 continue
             destination = staging / relative
-            if _geometry_directory(relative) and target.is_dir():
+            if _managed_directory(relative) and target.is_dir():
                 shutil.copytree(target, destination, symlinks=True)
                 continue
             if target.is_symlink() or not target.is_file():
@@ -178,30 +182,32 @@ def _restore_backup(workspace: Path, backup: Path) -> None:
     if not backup.is_dir():
         return
     absent = _read_absent_marker(backup)
-    # Geometry is published as a complete directory. Restore that generation,
-    # including empty directories, and discard files introduced by a failed edit.
-    for source in backup.glob("*/output/geometry"):
-        relative = source.relative_to(backup)
-        if _geometry_directory(relative) and source.is_dir():
+    # Restore complete generations, including files retired by route publication.
+    for parent, directories, files in os.walk(backup):
+        directory = Path(parent)
+        for name in directories.copy():
+            source = directory / name
+            relative = source.relative_to(backup)
+            if not _managed_directory(relative):
+                continue
+            directories.remove(name)
             target = _recovery_target(workspace, relative)
             if target.exists():
                 shutil.rmtree(target)
             shutil.copytree(source, target, symlinks=True)
-    for source in backup.rglob("*"):
-        relative = source.relative_to(backup)
-        if _geometry_directory(Path(*relative.parts[:3])):
-            continue
-        if not source.is_file() or source == backup / _ABSENT_MARKER:
-            continue
-        target = _recovery_target(workspace, relative)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, target)
+        for name in files:
+            source = directory / name
+            if source == backup / _ABSENT_MARKER:
+                continue
+            target = _recovery_target(workspace, source.relative_to(backup))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
     for relative in absent:
         target = _recovery_target(workspace, relative)
         if target.is_file():
             target.unlink()
         elif target.exists():
-            if not _geometry_directory(relative):
+            if not _managed_directory(relative):
                 raise OSError(f"Workspace transaction cannot remove non-file target: {target}")
             shutil.rmtree(target)
 
@@ -237,12 +243,16 @@ def _read_absent_marker(backup: Path) -> tuple[Path, ...]:
     return tuple(result)
 
 
-def _geometry_directory(path: Path) -> bool:
-    return (
-        len(path.parts) == 3
-        and path.parts[1:] == ("output", "geometry")
-        and path.parts[0] not in {"home", "config"}
-        and not path.parts[0].startswith(".")
+_ANALYSIS_DIRECTORY = re.compile(
+    r"(?:report|feature|analysis|route-stale-(?:report|feature|analysis)(?:-[1-9][0-9]*)?)"
+)
+
+
+def _managed_directory(path: Path) -> bool:
+    if not path.parts or path.parts[0] in {"home", "config"} or path.parts[0].startswith("."):
+        return False
+    return path.parts[1:] == ("output", "geometry") or (
+        len(path.parts) == 2 and _ANALYSIS_DIRECTORY.fullmatch(path.name) is not None
     )
 
 
@@ -250,12 +260,16 @@ def _step_artifact(path: Path) -> bool:
     parts = path.parts
     if not parts or parts[0].startswith("."):
         return False
-    if len(parts) == 2:
-        return parts[1] == "state.json"
-    return _geometry_directory(path) or (
-        len(parts) == 3
-        and parts[1] == "output"
-        and path.name.endswith((".def.gz", ".png", ".gds", ".merge.json", ".provenance.json"))
+    if _managed_directory(path) or (len(parts) == 2 and path.name == "state.json"):
+        return True
+    if len(parts) != 3 or parts[1] != "output":
+        return False
+    if path.name.endswith(("_filler.gds", "_filler.merge.json", "_filler.gds.provenance.json")):
+        return unindexed_step_directory(parts[0]) == STEP_DIRECTORIES[StepEnum.FILLER]
+    return (
+        path.name in {"design.edb", "route-history.json"}
+        or re.fullmatch(r"route-before-[0-9]+\.edb", path.name) is not None
+        or path.name.endswith((".def.gz", ".png"))
     )
 
 

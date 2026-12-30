@@ -1,23 +1,19 @@
 #!/usr/bin/env python
 from chipcompiler.data.types import StepEnum
 from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 
 
 class EngineDB:
-    """
-    this class is for ECC lifecycle management
-    db : use ecc-tools-idb as the database engine
-    """
+    """Manage the active EccDB database for a worker."""
 
-    from chipcompiler.tools.ecc import ECCToolsModule
-
-    def __init__(self, workspace: Workspace, ecc_module: "ECCToolsModule | None" = None):
+    def __init__(self, workspace: Workspace, ecc_module: EccDbModule | None = None):
         self.workspace = workspace
         self.ecc_module = ecc_module
         self.initialization_error: Exception | None = None
 
     def has_init(self) -> bool:
-        return self.ecc_module is not None and self.ecc_module.ecc is not None
+        return self.ecc_module is not None and self.ecc_module.eccdb_database is not None
 
     @property
     def engine(self):
@@ -80,13 +76,10 @@ class EngineDB:
         return False
 
     def update_db_from_step(self, step: WorkspaceStep):
-        """
-        update data after step finished,
-        update data by read the def or verilog, parsing nessary infomation,
-        for example,
-        if step is "placement", read instances from the step output def and update the db engine.
-        """
-        _ = step.output.def_
+        """Reload the step's published database or its DEF when no bundle was saved."""
         if self.ecc_module is None:
             raise RuntimeError("ECC database is not initialized")
-        self.ecc_module.read_def()
+        if step.output.db is not None and self.ecc_module.is_db_data_exists(step.output.db):
+            self.ecc_module.load_data(step.output.db)
+        elif step.output.def_ is not None:
+            self.ecc_module.read_def(step.output.def_)

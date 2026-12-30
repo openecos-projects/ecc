@@ -488,7 +488,7 @@ def test_second_bounded_fork_keeps_synthesis_as_lec_golden(completed_source):
     late = load_workspace(project / "late")
     assert late.design.origin_verilog is not None
     assert late.design.origin_verilog.read_bytes() == preplace.verilog.read_bytes() != synthesis
-    golden = Path(_step(late, "post_route_lec").input.db)
+    golden = Path(_step(late, "post_route_lec").input.golden_verilog)
     assert golden.parent == late.directory / "origin"
     assert golden.read_bytes() == synthesis
     lineage = _complete_and_resolve(late)
@@ -524,7 +524,7 @@ def test_bounded_fork_rebinds_step_local_lec_golden(completed_source, golden_ste
     _fork(project, "source", "late", "--from", "placement", "--to", "harden", "--bounded")
     late = load_workspace(project / "late")
     assert not (late.directory / "01_synthesis_yosys").exists()
-    reference = Path(_step(late, "post_route_lec").input.db)
+    reference = Path(_step(late, "post_route_lec").input.golden_verilog)
     assert reference.parent == late.directory / "origin"
     assert reference.read_bytes() == golden.read_bytes()
     if golden_step == "preplace":
@@ -570,7 +570,7 @@ def test_multi_golden_reload_after_db_update_and_refork(completed_source, overri
         golden = loaded.design.golden_verilog
         assert golden is not None
         assert golden.read_bytes() == _step(workspace, "synthesis").output.verilog.read_bytes()
-        reference = Path(_step(loaded, "post_route_lec").input.db)
+        reference = Path(_step(loaded, "post_route_lec").input.golden_verilog)
         assert post_route_lec_netlists(loaded)[0] == reference
         assert reference.read_bytes() == custom.read_bytes()
         if override == "preplace":
@@ -598,11 +598,11 @@ def test_distinct_lec_override_survives_pruning_and_origin_replacement(completed
     _fork(project, "late", "later", "--from", start, "--to", "harden", "--bounded")
     _check_lec_package(
         late,
-        Path(_step(late, "post_route_lec").input.db),
+        Path(_step(late, "post_route_lec").input.golden_verilog),
         outputs["synthesis"].verilog.read_bytes(),
     )
     for target in (late, load_workspace(project / "later")):
-        reference = Path(_step(target, "post_route_lec").input.db)
+        reference = Path(_step(target, "post_route_lec").input.golden_verilog)
         assert reference.parent == target.directory / "origin"
         assert reference.read_bytes() == custom.read_bytes()
         assert target.design.golden_verilog is not None
@@ -624,7 +624,7 @@ def test_bounded_fork_only_freezes_distinct_explicit_golden(completed_source, go
     if golden_step == "preplace":
         assert late.design.golden_verilog is None
         assert "golden_verilog" not in late.flow.steps()[0].get("info", {})
-    reference = Path(_step(late, "post_route_lec").input.db)
+    reference = Path(_step(late, "post_route_lec").input.golden_verilog)
     assert reference.parent == late.directory / "origin"
     assert reference.read_bytes() == golden.read_bytes()
 

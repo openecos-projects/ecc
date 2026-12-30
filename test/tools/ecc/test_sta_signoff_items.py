@@ -1,6 +1,7 @@
 """STA corner items: where each corner's SPEF comes from and which corners run."""
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -38,6 +39,14 @@ def test_sta_signoff_items_use_top_module_for_rcx_spef(tmp_path):
     items = ecc_runner.collect_sta_signoff_items(workspace, step)
 
     assert items[0]["spef_file"] == str(tmp_path / "rcx_ecc" / "output" / "gcd_Cworst_125C.spef")
+
+    compressed = Path(items[0]["spef_file"] + ".gz")
+    compressed.parent.mkdir(parents=True, exist_ok=True)
+    compressed.write_bytes(b"compressed")
+    step = sta_step_with_request(
+        tmp_path, {AnalysisData.PARASITICS: "rcx_ecc"}, spefs=(compressed.name,)
+    )
+    assert ecc_runner.collect_sta_signoff_items(workspace, step)[0]["spef_file"] == str(compressed)
 
 
 def test_sta_entry_workspace_uses_declared_spef(tmp_path):

@@ -75,6 +75,9 @@ def run_emir(
     if ecc_module is None:
         sub_flow.update_step(EccSubFlowEnum.load_data.value, StateEnum.Imcomplete)
         return False
+    from ..artifact_reuse import can_reuse_input_bundle
+
+    reuse_inputs = can_reuse_input_bundle(step, ecc_module)
     sub_flow.update_step(EccSubFlowEnum.load_data.value, StateEnum.Success)
 
     spef_path = _typical_spef_path(workspace, step)
@@ -100,6 +103,9 @@ def run_emir(
                 sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Imcomplete)
                 return False
             resources.callback(ecc_module.destroy_emir)
+            from chipcompiler.replay.capture import anchor_native_capture
+
+            anchor_native_capture()
             if not ecc_module.run_emir():
                 workspace.logger.error("EMIR analysis failed")
                 sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Imcomplete)
@@ -109,10 +115,28 @@ def run_emir(
         raise
 
     sub_flow.update_step(EccSubFlowEnum.run_emir.value, StateEnum.Success)
-    if not ops.save_data(workspace=workspace, step=step, ecc_module=ecc_module, feature_step=False):
+    if not ops.save_data(
+        workspace=workspace,
+        step=step,
+        ecc_module=ecc_module,
+        feature_step=False,
+        reuse_inputs=reuse_inputs,
+    ):
         sub_flow.update_step(EccSubFlowEnum.save_data.value, StateEnum.Imcomplete)
         return False
     native = step.data.steps[StepEnum.EMIR.value] / EMIR_REPORTER_DIRECTORY
+    facts = read_emir_report(workspace.directory, native)
+    measurements = {
+        "emir_ir_drop_ratio": facts.max_ir_drop_pct,
+        "emir_vdd_worst_drop_ratio": facts.vdd_worst_drop_pct,
+        "emir_vss_worst_bounce_ratio": facts.vss_worst_bounce_pct,
+        "emir_em_violation_count": facts.em_violations if facts.em_evaluated else None,
+    }
+    details = emir_feature_summary(
+        native,
+        technology_is_synthetic=synthetic,
+        allow_unmapped_pg_pins=allow_unmapped,
+    )
     report_dir = step.report.dir
     if report_dir is None:
         workspace._runtime_publication_degraded = True
@@ -125,20 +149,7 @@ def run_emir(
             )
         except Exception as error:
             workspace._runtime_publication_degraded = True
-            report_dir = None
             workspace.logger.warning("Failed to publish EMIR reports: %s", error)
-    facts = read_emir_report(workspace.directory, report_dir or native)
-    measurements = {
-        "emir_ir_drop_ratio": facts.max_ir_drop_pct,
-        "emir_vdd_worst_drop_ratio": facts.vdd_worst_drop_pct,
-        "emir_vss_worst_bounce_ratio": facts.vss_worst_bounce_pct,
-        "emir_em_violation_count": facts.em_violations if facts.em_evaluated else None,
-    }
-    details = emir_feature_summary(
-        report_dir or native,
-        technology_is_synthetic=synthetic,
-        allow_unmapped_pg_pins=allow_unmapped,
-    )
     from chipcompiler.tools.ecc.metrics import build_metrics_emir
 
     saved = (

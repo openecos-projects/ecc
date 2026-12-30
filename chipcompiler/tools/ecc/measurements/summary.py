@@ -28,6 +28,8 @@ from chipcompiler.tools.ecc.qor_gates import (
 )
 from chipcompiler.utility import json_read
 
+from ..execution.antenna import read_antenna_check, unverified_antenna_zero
+
 
 def _is_blocking_qor_record(record: dict) -> bool:
     metric_name = record.get("id")
@@ -145,6 +147,11 @@ def _qor_missing_metric_record(step: WorkspaceStep, metric_name: str) -> dict:
                 f"{source['path']}; metric {metric_name} was not produced."
             )
             availability = "source_field_missing"
+            if metric_name == "antenna_violation_count" and (
+                message := unverified_antenna_zero(read_antenna_check(feature_file))
+            ):
+                diagnosis = message
+                availability = "not_verified"
     return {
         "metric_id": metric_name,
         "reason": diagnosis,

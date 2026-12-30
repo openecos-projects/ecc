@@ -92,7 +92,7 @@ def _patch_worker_env(
 
 
 class _FakeFlow:
-    engine_db = SimpleNamespace(engine=object(), initialization_error=None)
+    engine_db = SimpleNamespace(engine=object(), initialization_error=None, close=lambda: None)
 
     def init_db_engine_for_step(self, _s):
         pass

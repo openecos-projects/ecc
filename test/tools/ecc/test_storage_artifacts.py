@@ -128,8 +128,8 @@ def test_gzip_spef_publication_and_rejection(tmp_path, monkeypatch):
     assert step.feature.dir
     stale_summary = step.feature.dir / "rcx_summary.json"
     stale_summary.write_text("previous run")
-    verify = Mock(wraps=rcx_artifacts.verify_gzip_file)
-    monkeypatch.setattr(rcx_artifacts, "verify_gzip_file", verify)
+    verify = Mock(wraps=rcx_artifacts.read_checked_spef_header)
+    monkeypatch.setattr(rcx_artifacts, "read_checked_spef_header", verify)
     assert copy_rcx_spef_outputs(ws, step)
     verify.assert_called_once_with(source)
     assert not stale_summary.exists()

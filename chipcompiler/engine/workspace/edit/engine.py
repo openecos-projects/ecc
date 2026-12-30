@@ -19,6 +19,7 @@ from chipcompiler.engine.snapshot.store import (
     read_engineering_snapshot,
     refresh_engineering_snapshot,
 )
+from chipcompiler.engine.workspace.edit import routes
 from chipcompiler.engine.workspace.edit.patch import (
     canonical_patch,
     check_step,
@@ -47,15 +48,28 @@ def _history(root, step):
 
 
 def history_text(directory, step, fmt):
+    return render_history(directory, step, fmt)[1]
+
+
+def render_history(directory, step, fmt: str | None) -> tuple[str, str]:
+    """Resolve the format and render the same locked workspace revision."""
     check_step(step)
     with workspace_lock(directory):
         root = Path(directory).resolve()
-        read_committed_workspace(root)
+        recover_workspace_file_transaction(root)
+        workspace = read_committed_workspace(root)
+        source = routes.route_source(workspace, step)
+        if fmt is None:
+            fmt = "json" if source else "tcl"
+        if source:
+            if fmt != "json":
+                raise ValueError("ECCDB route history is available as JSON only")
+            return fmt, json.dumps(routes.route_history(root, source, step), indent=2) + "\n"
         patch = _history(root, step)
         if fmt == "json":
-            return json.dumps(patch, indent=2) + "\n"
+            return fmt, json.dumps(patch, indent=2) + "\n"
         if fmt == "tcl":
-            return render_tcl(patch)
+            return fmt, render_tcl(patch)
         raise ValueError("format must be json or tcl")
 
 
@@ -65,6 +79,11 @@ def _load_step(workspace, name, *, resetting=False):
         raise WorkspaceLifecycleError("step_output_not_published", f"No recorded step {name}")
     directory = Path(workspace.directory) / recorded_step_directory(row)
     step = build_step(workspace, name, None, None, step_directory=directory)
+    if step.output.db and Path(step.output.db).is_file():
+        raise WorkspaceLifecycleError(
+            "layout_edit_failed",
+            "Use Chip Viewer to edit ECCDB routes. Legacy wire patches are unsupported.",
+        )
     output = step.output.def_
     if output is None or output.resolve() != output or output.parent != directory / "output":
         raise ValueError(f"Invalid {name} DEF output path: {output}")
@@ -108,12 +127,22 @@ def _worker(workspace, step, action, patch, source, stage):
     return result
 
 
-def query(directory, step, *, patch=None, action="inspect"):
+def query(directory, step, *, patch=None, action="inspect", net=None, domain=None):
     check_step(step)
     if action == "verify":
+        if domain is not None or net is not None:
+            raise ValueError("Shape filters require inspect")
         patch = validate_patch(patch, step)
     with workspace_lock(directory), TemporaryDirectory() as temp:
+        recover_workspace_file_transaction(directory)
         workspace = read_committed_workspace(directory)
+        source = routes.route_source(workspace, step)
+        if source:
+            return routes.query_routes(
+                workspace, step, source, Path(temp), action, patch, net, domain
+            )
+        if net is not None or domain is not None:
+            raise ValueError("Shape inspection requires an ECCDB snapshot")
         selected, output = _load_step(workspace, step)
         return _worker(workspace, selected, action, patch, output, Path(temp))
 
@@ -133,7 +162,7 @@ def mutate(
     check_step(step)
     if action == "apply":
         patch = validate_patch(patch, step)
-    elif action != "reset":
+    elif action not in ("reset", "undo"):
         raise ValueError("Unknown edit mutation")
     fingerprint = workspace_command_fingerprint(
         "edit." + action, patch, [step, commit_step_output], expected_revision
@@ -157,6 +186,19 @@ def mutate(
                     "expectedWorkspaceRevision": expected_revision,
                 },
             )
+        if routes.route_source(workspace, step):
+            return routes.edit_routes(
+                workspace,
+                step,
+                snapshot,
+                command_id,
+                fingerprint,
+                action=action,
+                patch=patch,
+                commit_step_output=commit_step_output,
+            )
+        if action == "undo":
+            raise ValueError("Undo requires an ECCDB route snapshot")
         reset = action == "reset"
         selected, output = _load_step(workspace, step, resetting=reset)
         backup = output.with_suffix("").with_suffix(".pre_edit.def.gz")
@@ -202,8 +244,11 @@ def mutate(
                 _stage_history(root, step, stage, result.pop("canonical_patch"))
                 replacements[history] = stage / "history.json"
                 replacements[tcl] = stage / "history.tcl"
-            for pattern in ("*.gds", "*.merge.json", "*.provenance.json"):
-                removals.extend(output.parent.glob(pattern))
+            if step == "filler":
+                gds = output.with_name(f"{workspace.design.name}_filler.gds")
+                if gds.exists() or gds.is_symlink():
+                    removals.append(gds)
+                removals.extend(routes.filler_metadata(gds))
             if selected.output.image:
                 replacements[selected.output.image] = stage / "thumbnail.png"
             record.update(result)

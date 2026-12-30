@@ -1,6 +1,5 @@
 import json
 import shutil
-import uuid
 from copy import deepcopy
 from pathlib import Path
 
@@ -133,25 +132,15 @@ def test_reconcile_cleans_a_proven_post_exchange_refresh_staging(
 
 
 def test_reconcile_reports_a_live_unlocked_runtime_process_as_busy(
-    tmp_path, minimal_ics55_pdk_factory
+    tmp_path, minimal_ics55_pdk_factory, runtime_entry
 ):
     project, spec, bindings = _project_and_spec(tmp_path, minimal_ics55_pdk_factory)
     workspace = project / "live"
     create_workspace_from_spec(workspace, spec, bindings, "create-1")
     _register(project, "live")
-    from chipcompiler.project.runtime_processes import (
-        build_runtime_entry,
-        register_runtime_process,
-    )
+    from chipcompiler.project.runtime_processes import register_runtime_process
 
-    run_id = str(uuid.uuid4())
-    entry = build_runtime_entry(
-        project,
-        workspace,
-        run_id=run_id,
-        runtime_id="external:test",
-        log_path=f"log/{run_id}.log",
-    )
+    entry = runtime_entry(project, "live")
     register_runtime_process(project, "live", entry)
 
     report = reconcile_project_state(project, blocking=True)

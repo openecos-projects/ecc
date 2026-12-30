@@ -3,7 +3,7 @@ from typing import Any
 
 import numpy as np
 from dreamplace.macroPlaceDB import MacroPlaceDB
-from dreamplace.ops.placeio_ecc.place_io import ECCPlaceIOBackend
+from dreamplace.ops.placeio_eccdb.place_io import EccdbPlaceIOBackend
 from dreamplace.Placer import PlacementEngine
 
 
@@ -104,20 +104,20 @@ def test_normal_apply_keeps_dense_writeback():
         def write_macro_placement_back(self, node_x, node_y):
             raise AssertionError("normal placement must not use selective writeback")
 
-    class FakeEccModule:
+    class FakePlaceSession:
         def __init__(self):
-            self.dense_calls = []
+            self.calls = []
 
-        def write_placement_back(self, ecc_db, node_x, node_y):
-            self.dense_calls.append((ecc_db, node_x.copy(), node_y.copy()))
+        def apply_placement(self, x, y, orient_mode):
+            self.calls.append((x.copy(), y.copy(), orient_mode))
+            return len(x)
 
-    ecc_module = FakeEccModule()
-    place_db: Any = MacroPlaceDB(ecc_module=ecc_module)
+    session = FakePlaceSession()
+    place_db: Any = MacroPlaceDB(ecc_module=None)
     place_db.pydb = FakeNativePlaceDB()
-    place_db.ecc_db = object()
-    place_db.rawdb = ECCPlaceIOBackend(
-        module=ecc_module, workspace="", dm_inst=place_db.ecc_db, pydb=place_db.pydb
-    )
+    place_db.rawdb = EccdbPlaceIOBackend.__new__(EccdbPlaceIOBackend)
+    place_db.rawdb.session = session
+    place_db.rawdb.timing_enabled = False
     place_db.num_physical_nodes = 2
     place_db.num_terminals = 0
     place_db.num_terminal_NIs = 0
@@ -134,20 +134,16 @@ def test_normal_apply_keeps_dense_writeback():
         np.array([8.0, 10.0], dtype=np.float32),
     )
 
-    assert len(ecc_module.dense_calls) == 1
-    assert ecc_module.dense_calls[0][0] is place_db.ecc_db
-    np.testing.assert_array_equal(ecc_module.dense_calls[0][1], [11.0, 12.0])
-    np.testing.assert_array_equal(ecc_module.dense_calls[0][2], [24.0, 25.0])
+    ((x, y, mode),) = session.calls
+    assert mode == "global"
+    np.testing.assert_array_equal(x, [11.0, 12.0])
+    np.testing.assert_array_equal(y, [24.0, 25.0])
 
 
 def test_macro_only_empty_candidate_set_skips_placement():
     engine: Any = PlacementEngine.__new__(PlacementEngine)
     engine.params = SimpleNamespace(macro_only=1)
-    engine.placedb = SimpleNamespace(
-        pydb=SimpleNamespace(
-            macro_writeback_candidate=np.array([False, False, False], dtype=np.bool_)
-        )
-    )
+    engine.placedb = SimpleNamespace(macro_writeback_count=lambda: 0)
     engine.setup_placedb = lambda: (_ for _ in ()).throw(
         AssertionError("empty macro placement must not initialize the placement database")
     )

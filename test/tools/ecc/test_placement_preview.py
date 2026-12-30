@@ -1,11 +1,10 @@
 """The geometry snapshot still includes PDN and routing after thumbnail export."""
 
 import struct
-from unittest.mock import Mock
 
 from PIL import Image
 
-from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.ecc.thumbnail import save_placement_preview
 from test.tools.ecc.test_geometry_reuse import _geometry
 
 
@@ -34,8 +33,6 @@ def test_native_thumbnail_shows_placement_without_metal(tmp_path):
     owners = geometry / fields["owners"]
     manifest = geometry / "geometry.manifest"
     original = manifest.read_bytes()
-    module = object.__new__(ECCToolsModule)
-    module.ecc = Mock()
     baseline = b""
     for extra in ([], [7, 6, 11]):
         kinds = [1, 4, 4, 4, *extra]
@@ -47,7 +44,7 @@ def test_native_thumbnail_shows_placement_without_metal(tmp_path):
             [struct.pack("<Q6xBB4xI16x4i", i + 1, 3, 1, i, *box) for i, box in enumerate(boxes)],
         )
         shapes.write_bytes(binary)
-        module.geometry_snapshot_save(geometry, thumbnail_path=png)
+        save_placement_preview(geometry, png)
         assert manifest.read_bytes() == original and shapes.read_bytes() == binary
         with Image.open(png) as image:
             background = image.getpixel((700, 500))

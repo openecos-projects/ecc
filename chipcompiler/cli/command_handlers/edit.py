@@ -28,12 +28,31 @@ def _operation_patch(args):
 
 
 def edit(args: EditInput, ctx: CommandContext) -> CommandResult:
-    from chipcompiler.engine.workspace.edit import history_text, mutate, query
+    from chipcompiler.engine.workspace.edit import mutate, query
+    from chipcompiler.engine.workspace.edit.engine import render_history
     from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
 
     if ctx.manifest_error:
         return CommandResult.err([error_record("workspace_invalid", reason=ctx.manifest_error)])
     try:
+        if args.action == "publish-routes":
+            from chipcompiler.engine.workspace.edit.routes import publish_routes
+
+            payload = sys.stdin.read(4097)
+            if len(payload) > 4096:
+                raise ValueError("Route publication request too large")
+            return CommandResult.ok(
+                [
+                    publish_routes(
+                        ctx.run_dir,
+                        args.step,
+                        json.loads(payload),
+                        expected_revision=args.expected_revision,
+                        command_id=args.command_id,
+                        no_wait=args.no_wait,
+                    )
+                ]
+            )
         patch = None
         if args.operation is not None:
             patch = _operation_patch(args)
@@ -41,7 +60,7 @@ def edit(args: EditInput, ctx: CommandContext) -> CommandResult:
             patch = json.loads(
                 sys.stdin.read() if args.path == "-" else Path(args.path).read_text()
             )
-        if args.action in ("apply", "reset"):
+        if args.action in ("apply", "reset", "undo"):
             result = mutate(
                 ctx.run_dir,
                 args.step,
@@ -53,14 +72,21 @@ def edit(args: EditInput, ctx: CommandContext) -> CommandResult:
                 commit_step_output=args.commit_step_output,
             )
         elif args.action in ("inspect", "verify"):
-            result = query(ctx.run_dir, args.step, action=args.action, patch=patch)
+            result = query(
+                ctx.run_dir,
+                args.step,
+                action=args.action,
+                patch=patch,
+                net=args.net,
+                domain=args.domain,
+            )
         else:
-            content = history_text(ctx.run_dir, args.step, args.fmt)
+            fmt, content = render_history(ctx.run_dir, args.step, args.fmt)
             if args.action == "export":
                 write_text_atomic(Path(args.path), content)
-                result = {"step": args.step, "output": args.path, "format": args.fmt}
+                result = {"step": args.step, "output": args.path, "format": fmt}
             else:
-                result = json.loads(content) if args.fmt == "json" else {"tcl": content}
+                result = json.loads(content) if fmt == "json" else {"tcl": content}
     except BlockingIOError:
         return CommandResult.err([error_record("workspace_busy")], exit_code=20)
     except WorkspaceLifecycleError as exc:

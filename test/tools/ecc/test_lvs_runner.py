@@ -10,6 +10,7 @@ from chipcompiler.data import (
     EccReport,
     EccStep,
     OriginDesign,
+    StateEnum,
     StepEnum,
     StepInput,
     Workspace,
@@ -17,6 +18,7 @@ from chipcompiler.data import (
 from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.metrics import build_metrics_lvs
+from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
 
 
 class FakeLvsModule:
@@ -114,6 +116,22 @@ def test_run_lvs_stops_before_native_init_when_netlist_load_fails(tmp_path, monk
     assert [call[0] for call in module.calls] == ["update_step_paths", "read_lvs_verilog"]
     assert module.calls[1] == ("read_lvs_verilog", str(design_verilog), "gcd")
     assert logger.errors == [("Failed to load LVS netlist: %s", (str(design_verilog),))]
+
+
+def test_lvs_persists_failed_save_stage(tmp_path, monkeypatch):
+    netlist = tmp_path / "gcd.v"
+    netlist.touch()
+    workspace = Workspace(directory=tmp_path)
+    step = _lvs_step(tmp_path, netlist)
+    subflow_path = tmp_path / "subflow.json"
+    step.subflow.path = subflow_path
+    monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **_: FakeLvsModule())
+    monkeypatch.setattr(ecc_runner, "save_data", lambda **_: False)
+
+    assert ecc_runner.run_lvs(workspace, step) is False
+    stages = json.loads(subflow_path.read_text())["steps"]
+    states = {s["name"]: s["state"] for s in stages}
+    assert states[EccSubFlowEnum.save_data.value] == StateEnum.Imcomplete.value
 
 
 def test_run_lvs_fails_when_no_report_was_produced(tmp_path, monkeypatch):

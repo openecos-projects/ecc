@@ -9,6 +9,8 @@ _ROOT = Path(__file__).parents[2]
 _TARGETS = frozenset(
     {
         "ECCToolsModule",
+        "EccDbModule",
+        "database_type",
         "create_db_engine",
         "init_db_engine",
         "init_db_engine_for_step",
@@ -17,6 +19,11 @@ _TARGETS = frozenset(
 )
 
 _ALLOWLIST = {
+    ("chipcompiler.tools.ecc.eccdb_module", "read_def"): "load LEF/DEF inside a worker",
+    ("chipcompiler.tools.ecc.eccdb_module", "read_verilog"): "worker netlist import",
+    ("chipcompiler.tools.ecc.eccdb_module", "load_data"): "worker Binary v3 snapshot load",
+    ("chipcompiler.tools.geometry_display", "_database_dbu"): "worker display unit lookup",
+    ("chipcompiler.tools.ecc.snapshot", "save_eccdb_snapshot"): "worker staged bundle validation",
     ("chipcompiler.engine.step.worker.runner", "run_step_worker"): "one-shot step handler",
     ("chipcompiler.engine.db", "create_db_engine"): "worker-side DB wrapper",
     ("chipcompiler.engine.flow.runner", "init_db_engine_for_step"): "worker rebuilds one step DB",
@@ -24,7 +31,20 @@ _ALLOWLIST = {
         "chipcompiler.engine.step.chain",
         "init_db_engine_for_workspace_step",
     ): "worker-side workspace DB helper",
-    ("chipcompiler.tools.ecc.runner", "create_db_engine"): "worker DB design load",
+    ("chipcompiler.tools.ecc.runner", "create_db_engine"): "worker design and snapshot load",
+    (
+        "chipcompiler.tools.ecc.execution.parallel",
+        "_export_timing_summary",
+    ): "isolated STA timing summary",
+    (
+        "chipcompiler.tools.ecc.execution.parallel",
+        "_publish_layout",
+    ): "isolated STA layout publication",
+    (
+        "chipcompiler.tools.ecc.execution.parallel",
+        "run_parallel_sta.execute",
+    ): "STA step worker snapshot",
+    ("chipcompiler.tools.ecc_sizer.runner", "_sizer_database"): "Sizer worker snapshot handoff",
     ("chipcompiler.tools.ecc.runner", "get_eda_instance"): "tool execution inside worker",
     ("chipcompiler.tools.ecc.runner", "run_sta_without_spef"): "post-synthesis STA in worker",
     (
@@ -49,7 +69,7 @@ _ALLOWLIST = {
     ): "timing IO-cell context inside a tool's run_step",
     (
         "chipcompiler.tools.ecc_dreamplace.runner",
-        "_run_placement_mode",
+        "_placement_database",
     ): "DreamPlace execution inside worker",
     (
         "chipcompiler.tools.ecc_dreamplace.runner",

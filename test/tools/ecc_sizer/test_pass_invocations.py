@@ -1,3 +1,4 @@
+import gzip
 import json
 import tomllib
 from pathlib import Path
@@ -52,7 +53,7 @@ def test_managed_hold_invocations_have_distinct_results_and_logs(tmp_path, monke
         )
         stderr.write_text(f"{inv}:stderr")
         for path in [builder.sizer_staging_def(step), builder.sizer_staging_verilog(step)]:
-            path.write_text(inv)
+            path.write_bytes(gzip.compress(inv.encode()))
         return SimpleNamespace(
             attempt_id=spec.attempt_id,
             invocation_id=inv,
@@ -101,7 +102,9 @@ def test_managed_hold_invocations_have_distinct_results_and_logs(tmp_path, monke
         assert spec.tool_result_path.read_text() == spec.invocation_id
         assert spec.invocation_id + ":stderr" in log
     for path in [builder.sizer_staging_def(step), builder.sizer_staging_verilog(step)]:
-        assert path.read_text() == ("hold_pre_dp" if retry == "better" else "hold_after_drv")
+        assert gzip.decompress(path.read_bytes()).decode() == (
+            "hold_pre_dp" if retry == "better" else "hold_after_drv"
+        )
     assert not list(work.glob("*.bak"))
 
 

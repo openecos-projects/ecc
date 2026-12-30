@@ -1,14 +1,15 @@
 """Lifecycle teardown and save_data failure handling in ECC runners and module."""
 
 import json
+from typing import cast
 
 import pytest
 
 from chipcompiler.data import PDK, EccStep, StateEnum, StepEnum, Workspace
 from chipcompiler.data.parameter import Parameters
+from chipcompiler.tools.ecc import gds_merge
 from chipcompiler.tools.ecc import runner as ecc_runner
-from chipcompiler.tools.ecc.execution import parallel as sta_parallel
-from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.ecc.eccdb_module import EccModule
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from chipcompiler.utility import json_read
 
@@ -24,39 +25,6 @@ class _SubFlow:
 
     def update_step(self, **kwargs):
         self.updates.append(kwargs)
-
-
-def test_module_run_routing_destroys_rt_on_exception_and_skips_on_init_false():
-    events: list[str] = []
-
-    class _FakeNative:
-        def __init__(self, *, init_result=True, raise_on_run=False):
-            self._init_result = init_result
-            self._raise_on_run = raise_on_run
-
-        def init_rt(self, config):
-            events.append(f"init:{config}")
-            return self._init_result
-
-        def run_rt(self):
-            events.append("run")
-            if self._raise_on_run:
-                raise RuntimeError("rt crash")
-            return True
-
-        def destroy_rt(self):
-            events.append("destroy")
-
-    module = ECCToolsModule.__new__(ECCToolsModule)
-    module.ecc = _FakeNative(raise_on_run=True)
-    with pytest.raises(RuntimeError, match="rt crash"):
-        module.run_routing("/cfg/route.json")
-    assert events == ["init:/cfg/route.json", "run", "destroy"]
-
-    events.clear()
-    module.ecc = _FakeNative(init_result=False)
-    assert module.run_routing("/cfg/route.json") is False
-    assert events == ["init:/cfg/route.json"]
 
 
 @pytest.mark.parametrize(
@@ -107,6 +75,8 @@ def test_runner_always_calls_destroy_when_native_run_raises(
         config={StepEnum.FLOORPLAN.value: fp_cfg, "macro_location": tmp_path / "macro.tcl"},
     )
     step = EccStep(name=step_name)
+    if step_name == StepEnum.DRC.value:
+        step.data.steps = {step_name: tmp_path}
     step.input.verilog = verilog
     monkeypatch.setattr(ecc_runner, "EccSubFlow", _SubFlow)
     monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **_kw: _Module())
@@ -173,6 +143,9 @@ def test_save_data_false_marks_incomplete_and_skips_analysis_across_runners(tmp_
         def run_simple_fp(self):
             return True
 
+        def capture_clock_tree_topology(self, stage):
+            pass
+
         def run_fp(self):
             return True
 
@@ -195,12 +168,9 @@ def test_save_data_false_marks_incomplete_and_skips_analysis_across_runners(tmp_
     monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **_kw: _Module())
     monkeypatch.setattr(ecc_runner, "save_data", lambda **_kw: False)
     monkeypatch.setattr(ecc_runner, "save_cts_timing_feature_facts", lambda *_a: True)
-    monkeypatch.setattr(ecc_runner, "merge_pdk_cell_layouts", lambda *_a: True)
+    monkeypatch.setattr(gds_merge, "merge_pdk_cell_layouts", lambda *_a: True)
     monkeypatch.setattr(ecc_runner, "clock_tree_stage_for_step", lambda *_a: None)
     monkeypatch.setattr(ecc_runner, "step_tcl_path", lambda *_a, **_kw: sdc)
-    monkeypatch.setattr(sta_parallel, "generate_timing_scripts", lambda *_a, **_kw: None)
-    monkeypatch.setattr(sta_parallel, "step_tcl_path", lambda *_a, **_kw: sdc)
-    monkeypatch.setattr(sta_parallel, "run_timing_corner", lambda *_a: None)
     monkeypatch.setattr(
         ecc_runner,
         "run_analysis",
@@ -222,6 +192,7 @@ def test_save_data_false_marks_incomplete_and_skips_analysis_across_runners(tmp_
     # run_prepared_sta also marks save_data incomplete and skips run_analysis on save_data=False.
     sta_subflow = _SubFlow()
     monkeypatch.setattr(ecc_runner, "EccSubFlow", lambda **_kw: sta_subflow)
+    monkeypatch.setattr(ecc_runner, "EccSubFlow", lambda **_kw: sta_subflow)
     monkeypatch.setattr(
         ecc_runner,
         "collect_sta_signoff_items",
@@ -239,8 +210,12 @@ def test_save_data_false_marks_incomplete_and_skips_analysis_across_runners(tmp_
     sta_step.feature.db = db_feat
     sta_step.report.dir = tmp_path / "sta_report"
     sta_step.feature.dir = tmp_path / "sta_feature"
-    sta_step.data.steps = {StepEnum.STA.value: tmp_path / "work"}
-    assert ecc_runner.run_sta(workspace, sta_step) is False
+    assert (
+        ecc_runner.run_prepared_sta(
+            workspace, sta_step, cast(EccModule, _Module()), lambda *_a, **_kw: None
+        )
+        is False
+    )
     assert sta_subflow.updates[-1] == {"step_name": "save data", "state": StateEnum.Imcomplete}
     assert analyzed == []
 
@@ -267,7 +242,7 @@ def test_run_filler_fails_closed_when_gds_save_returns_false(tmp_path, monkeypat
     monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **_kw: _Module())
     monkeypatch.setattr(ecc_runner, "clock_tree_stage_for_step", lambda *_a: None)
     monkeypatch.setattr(
-        ecc_runner, "merge_pdk_cell_layouts", lambda *_a: merged.append("merged") or True
+        gds_merge, "merge_pdk_cell_layouts", lambda *_a: merged.append("merged") or True
     )
     monkeypatch.setattr(ecc_runner, "save_data", lambda **_kw: merged.append("saved") or True)
 
@@ -295,11 +270,11 @@ def test_real_module_init_drc_false_aborts_before_run_and_destroy(tmp_path, monk
             calls.append("destroy_drc")
             return True
 
-    module = ECCToolsModule.__new__(ECCToolsModule)
-    module.ecc = _FakeNative()
+    module = _FakeNative()
     subflow_path = tmp_path / "drc" / "subflow.json"
     subflow_path.parent.mkdir()
     step = EccStep(name=StepEnum.DRC.value)
+    step.data.steps = {step.name: subflow_path.parent}
     step.subflow.path = subflow_path
     workspace = Workspace(directory=tmp_path)
     monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **_kw: module)
@@ -322,6 +297,9 @@ def test_post_floorplan_explicit_false_marks_stage_incomplete_in_subflow_json(
     class _Module:
         def init_fp(self, **_kw):
             return init_result
+
+        def capture_clock_tree_topology(self, stage):
+            pass
 
         def run_fp(self):
             return run_result
@@ -382,10 +360,6 @@ def test_sta_and_rcx_persist_save_data_incomplete_even_on_legacy_subflow_reopen(
     )
     monkeypatch.setattr(ecc_runner, "save_data", lambda **_kw: False)
     monkeypatch.setattr(ecc_runner, "step_tcl_path", lambda *_a, **_kw: sdc)
-    monkeypatch.setattr(sta_parallel, "generate_timing_scripts", lambda *_a, **_kw: None)
-    monkeypatch.setattr(sta_parallel, "step_tcl_path", lambda *_a, **_kw: sdc)
-    monkeypatch.setattr(sta_parallel, "run_timing_corner", lambda *_a: None)
-    monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **_kw: _Module())
     monkeypatch.setattr(ecc_runner, "copy_rcx_spef_outputs", lambda *_a: True)
     monkeypatch.setattr(ecc_runner, "resolve_rcx_dirs", lambda *_a: (None, None))
     monkeypatch.setattr(
@@ -421,8 +395,12 @@ def test_sta_and_rcx_persist_save_data_incomplete_even_on_legacy_subflow_reopen(
     sta_step.feature.db = db_feat
     sta_step.report.dir = tmp_path / "sta_report"
     sta_step.feature.dir = tmp_path / "sta_feature"
-    sta_step.data.steps = {StepEnum.STA.value: tmp_path / "work"}
-    assert ecc_runner.run_sta(workspace, sta_step) is False
+    assert (
+        ecc_runner.run_prepared_sta(
+            workspace, sta_step, cast(EccModule, _Module()), lambda *_a, **_kw: None
+        )
+        is False
+    )
     sta_states = _subflow_states(sta_subflow)
     assert sta_states[EccSubFlowEnum.run_sta.value] == StateEnum.Success.value
     assert sta_states[EccSubFlowEnum.save_data.value] == StateEnum.Imcomplete.value
@@ -443,6 +421,7 @@ def test_sta_and_rcx_persist_save_data_incomplete_even_on_legacy_subflow_reopen(
     )
     rcx_step = EccStep(name=StepEnum.RCX.value)
     rcx_step.subflow.path = rcx_subflow
+    monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **_kw: _Module())
     assert ecc_runner.run_rcx(workspace=workspace, step=rcx_step) is False
     rcx_states = _subflow_states(rcx_subflow)
     assert rcx_states[EccSubFlowEnum.run_rcx.value] == StateEnum.Success.value
@@ -482,8 +461,12 @@ def test_sta_and_rcx_persist_save_data_incomplete_even_on_legacy_subflow_reopen(
             reset_step.feature.db = db_feat
             reset_step.report.dir = tmp_path / "reset_sta_report"
             reset_step.feature.dir = tmp_path / "reset_sta_feature"
-            reset_step.data.steps = {StepEnum.STA.value: tmp_path / "reset_work"}
-            assert ecc_runner.run_sta(workspace, reset_step) is False
+            assert (
+                ecc_runner.run_prepared_sta(
+                    workspace, reset_step, cast(EccModule, _Module()), lambda *_a, **_kw: None
+                )
+                is False
+            )
         else:
             assert ecc_runner.run_rcx(workspace=workspace, step=reset_step) is False
         states = _subflow_states(reset_subflow)

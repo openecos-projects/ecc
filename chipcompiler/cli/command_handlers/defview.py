@@ -1,5 +1,6 @@
 """Generate a read-only layout-view snapshot from a DEF in a Workspace."""
 
+import os
 from pathlib import Path
 
 from chipcompiler.cli.core.errors import CommandError, command_handler
@@ -53,7 +54,7 @@ def defview(command_input, ctx: CommandContext) -> CommandResult:
         raise _defview_failure(
             f"ECC could not read the selected DEF: {exc}",
             def_path=str(def_path),
-            output=str(step.output.geometry or ""),
+            output=str(step.output.db or ""),
             log=str(log_file),
         ) from exc
 
@@ -61,18 +62,31 @@ def defview(command_input, ctx: CommandContext) -> CommandResult:
         raise _defview_failure(
             "ECC could not generate a geometry snapshot from the selected DEF",
             def_path=str(def_path),
-            output=str(step.output.geometry or ""),
+            output=str(step.output.db or ""),
             log=str(log_file),
         )
 
-    manifest = step.output.geometry_manifest
-    if manifest is None or not manifest.is_file():
+    bundle = step.output.db
+    if bundle is None or not Path(bundle).is_file():
         raise _defview_failure(
-            "geometry manifest was not generated",
+            "EccDB bundle was not generated",
             def_path=str(def_path),
-            output=str(step.output.geometry or ""),
+            output=str(bundle),
         )
 
+    launch = {}
+    if command_input.launch:
+        from .chipview import _launch_viewer, _require_display, _resolve_viewer
+
+        viewer, source = _resolve_viewer(dict(os.environ))
+        _require_display()
+        launch = {
+            "viewer": str(viewer),
+            "viewer_source": source,
+            **_launch_viewer(
+                viewer, ["--eccdb", str(bundle), "--mode", "view"], Path(workspace.directory)
+            ),
+        }
     return CommandResult.ok(
         [
             {
@@ -81,9 +95,11 @@ def defview(command_input, ctx: CommandContext) -> CommandResult:
                 "workspace": str(workspace.directory),
                 "def_path": str(def_path),
                 "directory": str(step.directory),
-                "geometry": str(step.output.geometry or ""),
-                "geometry_manifest": str(manifest),
-                "image": str(step.output.image or ""),
+                "eccdb": str(bundle),
+                **launch,
+                "image": str(step.output.image)
+                if step.output.image and step.output.image.is_file()
+                else "",
                 "log": str(log_file),
             }
         ]

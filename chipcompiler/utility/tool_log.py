@@ -154,7 +154,8 @@ class LogMark(NamedTuple):
         """Start after the mark for an untouched or appended log, at zero for a rewrite."""
         if stat.st_size == self.size and stat.st_mtime_ns == self.mtime_ns:
             return self.size
-        if stat.st_size > self.size:
+        # An append can update mtime before the new bytes become visible.
+        if stat.st_size >= self.size:
             handle.seek(self.size - len(self.tail))
             if handle.read(len(self.tail)) == self.tail:
                 return self.size

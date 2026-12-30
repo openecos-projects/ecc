@@ -123,6 +123,7 @@ class QorInputs:
     lvt_active: bool = False
     critical_path_anatomy: CriticalPathAnatomy | None = None
     stage_trajectory: StageTrajectory | None = None
+    unverified_metrics: set[str] = dataclasses.field(default_factory=set)
 
     def value(self, metric_id: str) -> float | None:
         record = self.metrics.get(metric_id)
@@ -583,6 +584,7 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
 
     step_payloads: list = []
     analyzed_steps: list = []
+    unverified_metrics: set[str] = set()
     parse_failures = 0
     invalid_selector_count = 0
     placement_payload: dict | None = None
@@ -607,13 +609,17 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
         for field in ("invalid_metric_source_ids", "invalid_detail_ids"):
             failures = integrity.get(field, [])
             invalid_selector_count += len(failures) if isinstance(failures, list) else 1
+        if step_value == StepEnum.ANTENNA_CHECK.value:
+            metric = "antenna_violation_count"
+            missing = integrity.get("unverified_metric_ids")
+            if missing == [metric] and metric not in {r.get("id") for r in payload_records}:
+                unverified_metrics.add(metric)
         step_payloads.append((step_value, payload_records))
 
     metrics, metric_integrity_failures = _select_metrics(step_payloads, warnings)
 
     def _metric_value(metric_id: str) -> float | None:
-        record = metrics.get(metric_id)
-        return record.value if record is not None else None
+        return record.value if (record := metrics.get(metric_id)) is not None else None
 
     power_total_uw, power_source, power_source_kind, power_corner = _power_summary(
         workspace, directories, flow_states
@@ -635,6 +641,7 @@ def load_workspace_qor_inputs(workspace) -> QorInputs:
         flow_states=flow_states,
         metrics=metrics,
         analyzed_steps=analyzed_steps,
+        unverified_metrics=unverified_metrics,
         parse_failures=parse_failures,
         invalid_selector_count=invalid_selector_count,
         metric_integrity_failures=metric_integrity_failures,

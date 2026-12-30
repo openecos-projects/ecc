@@ -111,3 +111,18 @@ runs:
         "$SMOKE_DIR/ecc" doc config --plain > /dev/null
         "$SMOKE_DIR/ecc" doc ug --lang cn --plain > /dev/null
         test -x "$SMOKE_DIR/_internal/torch/bin/torch_shm_manager"
+        # auditwheel can add hashes to the library names required by ECCDB.
+        internal="$SMOKE_DIR/_internal"
+        core="$internal/ecc_tools_bin/lib/libeccdb_core.so.1"
+        test -s "$core"
+        needed="$(patchelf --print-needed "$core")"
+        while IFS= read -r lib; do
+          case "$lib" in
+            libxxhash*.so.*|libzstd*.so.*)
+              if [[ ! -s "$internal/$lib" && ! -s "$internal/ecc_tools_bin.libs/$lib" ]]; then
+                echo "::error::PyInstaller bundle is missing ECCDB dependency $lib"
+                exit 1
+              fi
+              ;;
+          esac
+        done <<< "$needed"

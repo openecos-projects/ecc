@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+SUBFLOW_FILENAME = "subflow.json"
+
 # The native viewer, replay and layout edits use the same output-relative path.
 GEOMETRY_MANIFEST_FILENAME = "geometry.manifest"
 GEOMETRY_MANIFEST_PATH = Path("geometry") / GEOMETRY_MANIFEST_FILENAME

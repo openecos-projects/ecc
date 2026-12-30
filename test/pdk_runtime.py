@@ -4,6 +4,6 @@ def complete_ics55_pdk_available(pdk_root: str = "") -> bool:
 
     try:
         pdk = PDK_ICS55(pdk_root)
-    except ValueError:
+    except (ValueError, FileNotFoundError):
         return False
     return not pdk.missing_files()

@@ -12,8 +12,10 @@ from chipcompiler.data.artifacts.names import (
     STA_QOR_SUMMARY_FILENAME,
     STA_REPORT_FILENAMES,
     STA_TIMING_PATHS_FILENAME,
+    SUBFLOW_FILENAME,
 )
 from chipcompiler.data.artifacts.power import power_report_source_path
+from chipcompiler.data.step.spef import resolve_spef
 from chipcompiler.data.types import StepEnum
 from chipcompiler.engine.signoff.models import FinalGdsResult, SignoffPackageIssue
 from chipcompiler.tools.ecc.sta_artifacts import read_sta_published_corners
@@ -153,7 +155,7 @@ class PackageFiles:
         workspace_dir = self.workspace_dir
         patterns = [
             "*_ecc/feature/**/*",
-            "*_ecc/subflow.json",
+            f"*_ecc/{SUBFLOW_FILENAME}",
         ]
         for pattern in patterns:
             for path_text in sorted(glob.glob(str(workspace_dir / pattern), recursive=True)):
@@ -429,6 +431,7 @@ class PackageFiles:
         published_names = {path.name.removesuffix(".gz"): path.name for path in spef_paths}
         expected_spefs = {published_names.get(name, name) for name in expected_spefs}
         if expected_spefs:
+            expected_spefs = {resolve_spef(rcx_output_dir / name).name for name in expected_spefs}
             for spef_name in sorted(expected_spefs):
                 self.add_file(
                     role="final.spef",

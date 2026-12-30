@@ -368,7 +368,7 @@ publish_power_report publish_power_summary write_power_step_artifact write_power
 [exports."tools.ecc.sta_parallel"]
 "tools.ecc" = "runner"
 "tools.ecc.execution.parallel" = """
-StaCornerJob get_sta_process_rss_mb prepare_sta_jobs run_staged_sta run_timing_corner
+_ParallelTiming get_sta_process_rss_mb run_corner_processes run_timing_corner
 sta_workers track_sta_process_memory"""
 "analysis.qor.sta" = "sta_artifact_directory"
 "tools.ecc.runner" = "run_parallel_sta"

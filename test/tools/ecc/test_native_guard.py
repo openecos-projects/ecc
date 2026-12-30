@@ -5,14 +5,12 @@ from unittest.mock import Mock
 
 import pytest
 
-from chipcompiler.data.workspace.layout import EccStep
-from chipcompiler.data.workspace.models import Workspace
+from chipcompiler.data import EccStep, Workspace
 from chipcompiler.engine.db import EngineDB
-from chipcompiler.runtime.protocol.termination import in_step_worker
 from chipcompiler.tools import ecc, eda
 from chipcompiler.tools.ecc import corner_runner, native_guard
-from chipcompiler.tools.ecc.design_input import DesignInputSpec
 from chipcompiler.tools.ecc.native_guard import install_native_crash_guard
+from chipcompiler.tools.protocol import in_step_worker
 
 
 @pytest.fixture(autouse=True)
@@ -104,14 +102,13 @@ def test_installation_precedes_worker_and_corner_db_initialization(tmp_path, mon
 
     module = SimpleNamespace(
         ecc=SimpleNamespace(install_crash_handler=lambda *_: events.append("guard") or True),
-        init_config=lambda **_: events.append("config"),
-        init_techlef=lambda *_: events.append("techlef"),
-        init_lefs=lambda *_: events.append("lefs"),
-        read_def=lambda *_: events.append("def") or True,
+        init_config=lambda *_: events.append("config"),
+        load_data=lambda *_: events.append("load_data") or True,
         close=lambda: events.append("close"),
     )
+    monkeypatch.setattr(corner_runner, "arm_parent_death_signal", lambda: None)
+    monkeypatch.setattr(corner_runner, "redirect_stdio_to_file", lambda *_: None)
     monkeypatch.setattr(corner_runner, "ECCToolsModule", lambda: module)
-    design = DesignInputSpec("db", "tech", ("lef",), "chip.def.gz", None, "chip")
-    with corner_runner.isolated_corner_module(design, tmp_path, tmp_path):
+    with corner_runner.isolated_corner_module("", "", "", "", ""):
         events.append("run")
-    assert events[2:] == ["guard", "config", "techlef", "lefs", "def", "run", "close"]
+    assert events[2:] == ["guard", "config", "load_data", "run", "close"]

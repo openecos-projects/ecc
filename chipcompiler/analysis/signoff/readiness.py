@@ -108,7 +108,11 @@ def checker_evidence(
         return record | {"verdict": "measured"}
     if name == "antenna_check":
         violations = counts.get("antenna_violation_count")
-        if not violations and not all(counts.get(key) for key in ids[1:]):
+        if (not violations and not all(counts.get(key) for key in ids[1:])) or (
+            violations is None
+            and isinstance(meta, dict)
+            and meta.get("unverified_metric_ids") == ["antenna_violation_count"]
+        ):
             return record | {"availability": "not_verified"}
         record["violation_count"] = violations
         violated = bool(violations)

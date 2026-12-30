@@ -8,7 +8,7 @@ from chipcompiler.data.workspace.derive import (
 )
 from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.data.workspace.provenance import read_upstream_provenance
-from chipcompiler.engine.workspace.commands import _workspace_commands
+from chipcompiler.engine.workspace.commands import read_workspace_commands
 
 __all__ = [
     "DerivePlan",
@@ -22,7 +22,7 @@ __all__ = [
 def read_derive_summary(workspace: Workspace, command_id: str = "") -> DeriveSummary:
     """Read the committed result, never the possibly changed source workspace."""
     if command_id:
-        record = _workspace_commands(workspace.directory)["commands"].get(command_id, {})
+        record = read_workspace_commands(workspace.directory)["commands"].get(command_id, {})
         summary = record.get("metadata", {}).get("summary")
         if summary is not None:
             return summary

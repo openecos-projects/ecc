@@ -1,31 +1,34 @@
 import json
-from pathlib import Path
 from typing import Any
-from unittest.mock import Mock, call
+from unittest.mock import Mock
 
-from chipcompiler.analysis.qor.power import read_sta_power_summary_json
-from chipcompiler.analysis.qor.sta import configured_sta_artifact_directories
-from chipcompiler.data.artifacts.names import STA_POWER_REPORT_FILENAME, STA_POWER_SUMMARY_FILENAME
+from chipcompiler.data import (
+    EccAnalysis,
+    EccData,
+    EccFeature,
+    EccReport,
+    EccStep,
+    StepEnum,
+    Workspace,
+)
 from chipcompiler.data.step import STEP_DIRECTORIES
-from chipcompiler.data.types import StepEnum
-from chipcompiler.data.workspace.layout import EccAnalysis, EccData, EccFeature, EccReport, EccStep
-from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.tools.ecc import runner as ecc_runner
-from chipcompiler.tools.ecc.module import ECCToolsModule
-from chipcompiler.tools.ecc.power.publication import discard_power_artifacts
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule
+from chipcompiler.tools.ecc.sta_qor import (
+    STA_POWER_REPORT_FILENAME,
+    STA_POWER_SUMMARY_FILENAME,
+    configured_sta_artifact_directories,
+    read_sta_power_summary_json,
+)
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from test.tools.ecc.power_fakes import (
     POWER_REPORT_TEXT,
     FakePowerModule,
     FakeSubFlow,
+    inline_corner_runner,
     power_workspace,
-    stub_power_pool,
 )
 from test.tools.ecc.sta_requests import signoff_step
-
-
-def _pw_paths(output):
-    return ("update_step_paths", {"output_dir": output / "work", "feature_dir": output / "feature"})
 
 
 def test_power_analysis_uses_its_own_data_directory_and_native_lifecycle(tmp_path, monkeypatch):
@@ -67,7 +70,6 @@ def test_power_analysis_uses_its_own_data_directory_and_native_lifecycle(tmp_pat
             {"output_dir": step.data.dir, "feature_dir": step.feature.dir},
         ),
         ("feature_sammry", step.data.dir / "timing_context.json"),
-        _pw_paths(power_data_dir),
         (
             "init_pw",
             {
@@ -75,12 +77,10 @@ def test_power_analysis_uses_its_own_data_directory_and_native_lifecycle(tmp_pat
                 "lib_paths": [str(liberty)],
                 "sdc_path": workspace.directory / "origin/post_CTS/TYP_25_TYPICAL.tcl",
                 "spef_path": str(spef),
-                "replay_geometry_dir": "",
             },
         ),
         ("run_pw",),
         ("destroy_pw",),
-        ("update_step_paths", {"output_dir": step.data.dir, "feature_dir": step.feature.dir}),
         ("save_data",),
         ("run_analysis",),
     ]
@@ -111,32 +111,24 @@ def test_power_analysis_uses_typical_signoff_item_even_when_configured_later(
     workspace = timing_workspace
     step = signoff_step(workspace, StepEnum.POWER_ANALYSIS)
     assert step.directory is not None
-    step.input.def_ = step.directory / "design.def"
-    step.input.def_.touch()
     module: Any = FakePowerModule()
-    worker = FakePowerModule()
-    stub_power_pool(monkeypatch, worker)
     monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
     monkeypatch.setattr(ecc_runner, "save_data", lambda **_: True)
     monkeypatch.setattr(ecc_runner, "run_analysis", lambda **_: None)
+    monkeypatch.setattr(ecc_runner, "run_power_corner_processes", inline_corner_runner(module))
 
     assert ecc_runner.run_power_analysis(workspace, step, module) is True
 
-    assert not any(entry[0] == "init_pw" for entry in module.calls)
-    calls = [entry[1] for entry in worker.calls if entry[0] == "init_pw"]
+    calls = [entry[1] for entry in module.calls if entry[0] == "init_pw"]
     assert len(calls) == 13
     config = json.loads(workspace.config["sta"].read_text())
     typical = next(item for item in config["liberty"] if item["corner"] == "TYP")
-    nominal = [args for args in calls if args["output_dir"] == step.directory / "data/pw"]
-    assert nominal == [
-        {
-            "output_dir": step.directory / "data/pw",
-            "lib_paths": typical["path"],
-            "replay_geometry_dir": "",
-            "spef_path": str(workspace.directory / "rcx_ecc/output/gcd_TYPICAL_25C.spef"),
-            "sdc_path": workspace.directory / "origin/post_CTS/TYP_25_TYPICAL.tcl",
-        }
-    ]
+    assert calls[0] == {
+        "output_dir": step.directory / "data/pw",
+        "lib_paths": typical["path"],
+        "spef_path": str(workspace.directory / "rcx_ecc/output/gcd_TYPICAL_25C.spef"),
+        "sdc_path": workspace.directory / "origin/post_CTS/TYP_25_TYPICAL.tcl",
+    }
     report = step.directory / "report"
     feature = step.directory / "feature"
     assert (report / "power_analysis.rpt").read_text() == POWER_REPORT_TEXT
@@ -185,7 +177,6 @@ def test_power_analysis_requires_native_power_report(tmp_path, monkeypatch):
             {"output_dir": step.data.dir, "feature_dir": step.feature.dir},
         ),
         ("feature_sammry", step.data.dir / "timing_context.json"),
-        _pw_paths(power_data_dir),
         (
             "init_pw",
             {
@@ -193,12 +184,10 @@ def test_power_analysis_requires_native_power_report(tmp_path, monkeypatch):
                 "lib_paths": [str(liberty)],
                 "sdc_path": workspace.directory / "origin/post_CTS/TYP_25_TYPICAL.tcl",
                 "spef_path": str(spef),
-                "replay_geometry_dir": "",
             },
         ),
         ("run_pw",),
         ("destroy_pw",),
-        ("update_step_paths", {"output_dir": step.data.dir, "feature_dir": step.feature.dir}),
     ]
 
 
@@ -227,32 +216,20 @@ def test_power_analysis_requires_configured_spef(tmp_path, monkeypatch):
     ]
 
 
-def test_power_analysis_native_module_methods_forward_to_ecc(tmp_path):
+def test_power_analysis_forwards_dataset_and_window_without_leaking_options(tmp_path):
     native = Mock()
-    native.spef_init.return_value = True
-    native.init_pw.return_value = True
-    module = ECCToolsModule.__new__(ECCToolsModule)
-    module.ecc = native
-
-    assert (
-        module.init_pw(
-            tmp_path,
-            lib_paths=[Path("/pdk/lib.lib")],
-            sdc_path=Path("/ws/design.sdc"),
-            spef_path=Path("/ws/design.spef"),
-        )
-        is True
-    )
-    assert module.run_pw() is native.run_pw.return_value
-    assert module.destroy_pw() is native.destroy_pw.return_value
-    assert native.mock_calls[:4] == [
-        call.lib_init(lib_paths=[Path("/pdk/lib.lib")]),
-        call.sdc_init(Path("/ws/design.sdc")),
-        call.spef_init(Path("/ws/design.spef")),
-        call.init_pw(config_dict={"-temp_directory_path": str(tmp_path)}),
-    ]
-    native.run_pw.assert_called_once_with("average", window_ns=None)
-    native.destroy_pw.assert_called_once_with()
+    module = EccDbModule(native)
+    native.run_pw.return_value = tmp_path / "power_2.tsv"
+    assert module.init_pw(tmp_path, vcd_path=tmp_path / "activity.vcd")
+    assert module.run_pw("windowed", window_ns=10.0) == tmp_path / "power_2.tsv"
+    options = native.run_pw.call_args.kwargs["options"]
+    assert options["mode"] == "windowed" and options["window_ns"] == 10.0
+    assert options["vcd_file"] == str(tmp_path / "activity.vcd")
+    assert module.destroy_pw()
+    assert module.init_pw(tmp_path)
+    assert module.run_pw() == tmp_path / "power_2.tsv"
+    options = native.run_pw.call_args.kwargs["options"]
+    assert options["mode"] == "average" and "window_ns" not in options and "vcd_file" not in options
 
 
 def test_run_step_dispatches_power_analysis(monkeypatch, tmp_path):
@@ -282,21 +259,33 @@ def test_power_analysis_subflow_and_directory_contract(tmp_path):
     ]
 
 
-def test_power_replay_native_config_is_opt_in_and_uses_string_path(tmp_path):
+def test_power_replay_native_config_is_opt_in_and_uses_string_path(tmp_path, monkeypatch):
+    monkeypatch.setenv("ECC_THREADS", "6")
     native = Mock()
-    module = ECCToolsModule.__new__(ECCToolsModule)
-    module.ecc = native
+    module = EccDbModule(native)
     geometry = tmp_path / "geometry/power"
+    defaults = {
+        "temp_directory_path": str(tmp_path),
+        "liberty_files": [],
+        "sdc_file": "",
+        "spef_file": "",
+        "thread_number": 6,
+        "mode": "average",
+    }
+    module.init_pw(tmp_path)
+    module.run_pw()
+    native.run_pw.assert_called_once_with(options=defaults)
+
     module.init_pw(tmp_path, replay_geometry_dir=geometry)
-    native.init_pw.assert_called_once_with(
-        config_dict={
-            "-temp_directory_path": str(tmp_path),
-            "-replay_geometry_directory": str(geometry),
-        }
+    module.run_pw()
+    native.run_pw.assert_called_with(
+        options={**defaults, "replay_geometry_directory": str(geometry)}
     )
 
 
 def test_power_rerun_invalidates_geometry_without_touching_live_replay(tmp_path):
+    from chipcompiler.tools.ecc.power_artifacts import discard_power_artifacts
+
     geometry = tmp_path / "geometry"
     for name in ("power", "power.tmp", "replay"):
         (geometry / name).mkdir(parents=True)

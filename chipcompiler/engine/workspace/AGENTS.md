@@ -1,7 +1,8 @@
 # chipcompiler.engine.workspace
 
 Scope: operations on a whole workspace — create from a spec, update in place, configuration
-edits, reset, derive, backup, archive and delete. Called by the CLI and through the
+edits, reset, derive, backup, archive and delete. The edit worker stages ECCDB route and macro
+snapshots. The parent publishes them under the workspace lock and file transaction. Called by the CLI and through the
 re-exports in `chipcompiler/engine/__init__.py`. The stored model and file formats belong in
 `chipcompiler/data/workspace/`.
 

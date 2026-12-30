@@ -23,18 +23,6 @@ def run_defview(
 
     ecc_module.def_save(def_path=step.output.def_ or "")
 
-    if not ecc_module.geometry_snapshot_save(
-        output_dir=step.output.geometry or "", thumbnail_path=step.output.image
-    ):
-        workspace.logger.error("defview failed to write geometry snapshot")
-        return False
+    from ..snapshot import save_eccdb_snapshot
 
-    geometry_manifest = step.output.geometry_manifest
-    if geometry_manifest is None or not geometry_manifest.is_file():
-        workspace.logger.error(
-            "defview geometry snapshot manifest is missing: %s", geometry_manifest
-        )
-        return False
-
-    workspace.logger.info("defview geometry snapshot saved to %s", step.output.geometry)
-    return True
+    return save_eccdb_snapshot(workspace, step, ecc_module)

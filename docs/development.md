@@ -170,7 +170,10 @@ uv run pytest test/
 uv run pytest test/tools/yosys/test_utility.py -v
 uv run pytest test/ --cov=chipcompiler --cov-report=term-missing
 uv run pytest test/formal/ -v
+uv run pytest test/regression/test_database.py
 ```
+
+See [ECCDB replacement checks](database-parity.md) for paired ICS55 flow comparisons.
 
 Yosys synthesis inserts one tie cell per constant load bit, including top-level
 output ports. Existing PDK-configured tie cells in mapped-netlist inputs are first
@@ -360,7 +363,7 @@ chipcompiler/cli/command_handlers/  # business logic layer (stateful / heavy)
   ├── macro.py                    # macro set/remove/show/import (macro_location.tcl render + params.toml writes)
   ├── signoff.py                  # signoff inspect/export
   ├── report.py                   # the four report subcommands (file writing + record summary)
-  ├── chipview.py                 # geometry manifest validation and native Viewer launch
+  ├── chipview.py                 # ECCDB and geometry manifest validation, Viewer launch
   └── gds_view.py                 # GDS discovery and KLayout Viewer launch
 chipcompiler/cli/core/            # framework layer
   ├── apps.py                     # shared typer app factory (create_app(): no_args_is_help, completion)

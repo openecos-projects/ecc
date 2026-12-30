@@ -1,42 +1,39 @@
-"""Clock-tree visualization capture policy shared by ECC stage handlers."""
+"""Capture clock topology and timing for layout snapshots."""
 
-import json
-import math
 import re
 import shutil
-from itertools import islice
 from pathlib import Path
-from typing import Any, Final
+from typing import Final
 
 from chipcompiler.data.flow.controls import clock_tree_requested
-from chipcompiler.data.step import StepDirectories
+from chipcompiler.data.step.spef import spef_files
 from chipcompiler.data.types import StepEnum
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
+from chipcompiler.data.workspace.paths import workspace_config_key_path
 from chipcompiler.data.workspace.sta_liberty import select_liberty_group
-from chipcompiler.utility.compressed_io import open_text_maybe_gzip
-from chipcompiler.utility.threads import thread_budget
+from chipcompiler.utility import JsonReadError, json_read_strict, json_write
 
-from .liberty_cache import invalidate_liberty_cache
-from .spef_io import find_spef_files, init_spef, supports_gzip_spef
+from .eccdb_module import EccModule
+from .execution.constraints import step_tcl_path
+from .rcx_artifacts import read_checked_spef_header, relocated_rcx_config
 
-# Steps whose clock network ecc-tools can capture into the geometry snapshot.
 CLOCK_TREE_STEPS: Final = frozenset(
     {StepEnum.POST_FLOORPLAN.value, StepEnum.CTS.value, StepEnum.FILLER.value}
 )
-
 FILLER_RC_CORNER = "TYPICAL"
 FILLER_LIBERTY_CORNER = "TYP"
 FILLER_TEMPERATURE_C = 25.0
 
 
 class ClockTreeCaptureError(RuntimeError):
-    """Raised when the filler clock analysis cannot produce a valid graph."""
+    """The filler clock analysis could not produce a snapshot."""
 
 
-def clock_tree_stage_for_step(workspace, step_name: str) -> str | None:
-    """Return the native snapshot stage, or None when capture is disabled."""
-    if not clock_tree_requested(workspace):
-        return None
-    return step_name if step_name in CLOCK_TREE_STEPS else None
+def clock_tree_stage_for_step(workspace: Workspace, step_name: str) -> str | None:
+    if step_name in CLOCK_TREE_STEPS and clock_tree_requested(workspace):
+        return step_name
+    return None
 
 
 def has_cts_clock_graph_api(ecc_module: object) -> bool:
@@ -70,246 +67,121 @@ def capture_cts_clock_tree(workspace, ecc_module) -> dict | None:
     return None
 
 
-def _clock_tree_dir(workspace, step) -> Path:
-    if step.directory is not None:
-        return Path(step.directory) / "data" / "clock_tree"
-    filler_dir = (step.data.steps or {}).get(StepEnum.FILLER.value)
-    if filler_dir is not None:
-        return Path(filler_dir).parent / "clock_tree"
-    return StepDirectories.of(workspace).path(StepEnum.FILLER.value) / "data" / "clock_tree"
+def _config_path(workspace: Workspace, step: StepEnum) -> Path:
+    configured = (workspace.config or {}).get(step.value)
+    path = (
+        Path(configured)
+        if configured
+        else workspace_config_key_path(workspace.directory, step.value)
+    )
+    if path is None:
+        raise ClockTreeCaptureError(f"{step.value.upper()} config is not available")
+    return path
 
 
-def _sta_config_path(workspace) -> Path:
-    configured = (workspace.config or {}).get(StepEnum.STA.value)
-    if configured is not None:
-        return Path(configured)
-    from chipcompiler.data.workspace.paths import workspace_config_key_path
-
-    resolved = workspace_config_key_path(workspace.directory, StepEnum.STA.value)
-    if resolved is None:
-        raise ClockTreeCaptureError("STA config is not available")
-    return resolved
-
-
-def _select_typ_liberty(sta_config: Path) -> tuple[list[str], str, float]:
-    try:
-        payload = json.loads(sta_config.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise ClockTreeCaptureError(f"cannot read STA config {sta_config}: {exc}") from exc
-    try:
-        entry = select_liberty_group(
-            payload.get("liberty", []), FILLER_LIBERTY_CORNER, FILLER_RC_CORNER
-        )
-    except ValueError as exc:
-        raise ClockTreeCaptureError(f"STA config {sta_config}: {exc}") from exc
-    if entry is None or not math.isclose(
-        float(entry.get("temperature", math.nan)),
-        FILLER_TEMPERATURE_C,
-        rel_tol=0.0,
-        abs_tol=1.0e-6,
-    ):
-        raise ClockTreeCaptureError(
-            f"STA config {sta_config} must contain a {FILLER_LIBERTY_CORNER}/{FILLER_RC_CORNER} "
-            f"Liberty at {FILLER_TEMPERATURE_C:g}C"
-        )
-    paths = entry.get("path", [])
+def _typical_liberty(config: Path) -> list[str]:
+    payload = json_read_strict(config)
+    if not isinstance(payload, dict):
+        raise ClockTreeCaptureError(f"STA config {config} must be a JSON object")
+    entry = select_liberty_group(
+        payload.get("liberty", []), FILLER_LIBERTY_CORNER, FILLER_RC_CORNER
+    )
+    if entry is None or float(entry["temperature"]) != FILLER_TEMPERATURE_C:
+        raise ClockTreeCaptureError(f"{config} requires a TYP/TYPICAL Liberty group at 25C")
+    paths = entry["path"]
     if isinstance(paths, str):
         paths = [paths]
-    if not isinstance(paths, list) or not paths:
-        raise ClockTreeCaptureError(
-            f"STA {FILLER_LIBERTY_CORNER} Liberty at {FILLER_TEMPERATURE_C:g}C has no paths"
-        )
-    missing = [path for path in paths if not isinstance(path, str) or not Path(path).is_file()]
-    if missing:
-        raise ClockTreeCaptureError(f"STA {FILLER_LIBERTY_CORNER} Liberty is missing: {missing}")
-    return list(paths), str(entry.get("corner", FILLER_LIBERTY_CORNER)), float(entry["temperature"])
+    if not paths or any(not Path(path).is_file() for path in paths):
+        raise ClockTreeCaptureError(f"Missing TYP/TYPICAL Liberty files in {config}: {paths}")
+    return paths
 
 
-def _temperature_matches(filename: str, temperature_c: float) -> bool:
-    token = f"{temperature_c:g}"
-    pattern = rf"(?<![0-9.]){re.escape(token)}(?:\.0+)?(?:C)?(?![0-9.])"
-    return re.search(pattern, filename.upper()) is not None
-
-
-def _select_typical_spef(output_dir: Path, temperature_c: float) -> Path:
-    spef_dir = output_dir / "spef_writer"
-    candidates = find_spef_files(spef_dir)
-    matches = [
-        path
-        for path in candidates
-        if FILLER_RC_CORNER in path.name.upper() and _temperature_matches(path.name, temperature_c)
-    ]
+def _typical_spef(rcx_dir: Path) -> Path:
+    writer = rcx_dir / "spef_writer"
+    temperature = re.escape(f"{FILLER_TEMPERATURE_C:g}")
+    suffix = re.compile(rf"_{FILLER_RC_CORNER}_{temperature}(?:[.p]0+)?C[.]spef$", re.IGNORECASE)
+    matches = sorted(
+        path for path in spef_files(writer) if suffix.search(path.name.removesuffix(".gz"))
+    )
     if len(matches) != 1:
         raise ClockTreeCaptureError(
-            f"RCX output {spef_dir} must contain exactly one {FILLER_RC_CORNER} "
-            f"{temperature_c:g}C SPEF; found {[path.name for path in matches]}"
+            f"{writer} requires exactly one TYPICAL SPEF at 25C, found {matches}"
         )
     spef = matches[0]
-    if not spef.is_file() or spef.stat().st_size <= 0:
-        raise ClockTreeCaptureError(f"selected SPEF is empty: {spef}")
-    with open_text_maybe_gzip(spef, errors="replace") as stream:
-        header = "".join(islice(stream, 200))
+    header = read_checked_spef_header(spef)
     if "*SPEF" not in header or "*T_UNIT" not in header:
-        raise ClockTreeCaptureError(f"selected SPEF has no SPEF header or time unit: {spef}")
+        raise ClockTreeCaptureError(f"Invalid SPEF header or missing time unit in {spef}")
     return spef
 
 
-def _prepare_rcx_config(workspace, clock_tree_dir: Path, *, native=None) -> tuple[Path, Path]:
-    from .rcx_artifacts import relocated_rcx_config
-
-    payload = relocated_rcx_config(Path(workspace.config[StepEnum.RCX.value]))
-    payload.pop("compress_spef", None)
-    if supports_gzip_spef(native):
-        payload["compress_spef"] = True
-    typical = [
-        corner
-        for corner in payload.get("corners", [])
-        if corner.get("name") == FILLER_RC_CORNER
-        and any(float(t) == FILLER_TEMPERATURE_C for t in corner.get("temperature", [25]))
+def _extract_parasitics(workspace: Workspace, clock_dir: Path, ecc_module: EccModule) -> Path:
+    rcx_dir = clock_dir / "rcx"
+    source = _config_path(workspace, StepEnum.RCX)
+    payload = relocated_rcx_config(source)
+    corners = [
+        {**corner, "temperature": [FILLER_TEMPERATURE_C]}
+        for corner in payload["corners"]
+        if corner["name"].upper() == FILLER_RC_CORNER
+        and FILLER_TEMPERATURE_C in corner["temperature"]
     ]
-    if len(typical) != 1:
-        raise ClockTreeCaptureError("RCX must provide TYPICAL at 25C")
-    corner = typical[0]
-    corner["temperature"] = [FILLER_TEMPERATURE_C]
-    if isinstance(corner.get("spef_file"), list):
-        corner["spef_file"] = [
-            {key: value for key, value in entry.items() if str(key) in {"25", "25.0"}}
-            for entry in corner["spef_file"]
-            if isinstance(entry, dict) and any(str(key) in {"25", "25.0"} for key in entry)
-        ]
-    payload["corners"] = typical
-    rcx_dir = clock_tree_dir / "rcx"
-    shutil.rmtree(rcx_dir, ignore_errors=True)
-    rcx_dir.mkdir(parents=True, exist_ok=True)
-    config_path = clock_tree_dir / "rcx_config.json"
-    configured_threads = payload.get("thread_num")
-    default_threads = (
-        configured_threads
-        if isinstance(configured_threads, int)
-        and not isinstance(configured_threads, bool)
-        and configured_threads > 0
-        else 64
-    )
-    payload["thread_num"] = thread_budget(default=default_threads)
+    if len(corners) != 1:
+        raise ClockTreeCaptureError(f"{source} requires exactly one TYPICAL RC corner at 25C")
+    payload["corners"] = corners
+    if rcx_dir.exists():
+        shutil.rmtree(rcx_dir)
+    rcx_dir.mkdir(parents=True)
+    config = clock_dir / "rcx_config.json"
     payload["output"] = str(rcx_dir.resolve())
-    config_path.write_text(
-        json.dumps(payload, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    return config_path, rcx_dir
-
-
-def _run_rcx(ecc_module, config_path: Path) -> None:
-    initialized = False
+    payload["compress_spef"] = True
+    if not json_write(config, payload):
+        raise ClockTreeCaptureError(f"Cannot write clock-tree RCX config {config}")
+    if not ecc_module.init_rcx(config=config):
+        raise ClockTreeCaptureError("Filler clock-tree RCX initialization failed")
     try:
-        if ecc_module.init_rcx(config=config_path) is False:
-            raise ClockTreeCaptureError("filler clock-tree RCX initialization failed")
-        initialized = True
-        if ecc_module.run_rcx() is False:
-            raise ClockTreeCaptureError("filler clock-tree RCX extraction failed")
+        if not ecc_module.run_rcx():
+            raise ClockTreeCaptureError("Filler clock-tree RCX extraction failed")
     finally:
-        if initialized:
-            ecc_module.destroy_rcx()
+        ecc_module.destroy_rcx()
+    return _typical_spef(rcx_dir)
 
 
-def _run_ista_clock_graph(
-    ecc_module,
-    *,
-    sta_config: Path,
-    liberty_paths: list[str],
-    sdc_path: Path,
-    spef_path: Path,
-    work_dir: Path,
-) -> dict[str, Any]:
-    ecc = ecc_module.get_ecc()
-    if getattr(ecc, "sta_clock_graph", None) is None:
-        raise ClockTreeCaptureError("installed ecc-tools does not expose sta_clock_graph")
-    shutil.rmtree(work_dir, ignore_errors=True)
-    work_dir.mkdir(parents=True, exist_ok=True)
-    invalidate_liberty_cache(ecc)
-    if ecc.lib_init(lib_paths=liberty_paths) is not True:
-        raise ClockTreeCaptureError("filler clock-tree Liberty initialization failed")
-    if ecc.sdc_init(str(sdc_path)) is not True:
-        raise ClockTreeCaptureError("filler clock-tree SDC initialization failed")
-    if not init_spef(ecc, str(spef_path), directory=work_dir):
-        raise ClockTreeCaptureError("filler clock-tree SPEF initialization failed")
-    config_dict = {
-        "-temp_directory_path": str(work_dir.resolve()),
-        "-output_sdf": "0",
-        "-output_timing_reports": "0",
-        "-output_timing_features": "0",
-        "-timing_corner": FILLER_LIBERTY_CORNER,
-        "-thread_number": str(thread_budget(default=64)),
-    }
-    if ecc.init_sta(config=str(sta_config), config_dict=config_dict) is not True:
-        raise ClockTreeCaptureError("filler clock-tree STA initialization failed")
-    try:
-        if ecc.run_sta() is not True:
-            raise ClockTreeCaptureError("filler clock-tree STA execution failed")
-        graph = ecc.sta_clock_graph()
-    finally:
-        ecc.destroy_sta()
-    if not isinstance(graph, dict):
-        raise ClockTreeCaptureError("filler clock-tree STA returned no graph")
-    return graph
-
-
-def capture_filler_clock_tree(workspace, step, ecc_module) -> dict[str, Any] | None:
-    """Extract TYPICAL parasitics and export iSTA timing for the filler stage."""
-    from chipcompiler.data.flow.controls import keep_step_data
-
+def capture_filler_clock_tree(workspace: Workspace, step: EccStep, ecc_module: EccModule) -> bool:
+    """Attach an iSTA clock graph using isolated TYPICAL parasitics."""
     if clock_tree_stage_for_step(workspace, step.name) != "filler":
-        return None
-
-    clock_tree_dir = _clock_tree_dir(workspace, step)
-    success = False
+        return False
+    if step.directory is None:
+        raise ClockTreeCaptureError("Filler step directory is not configured")
     try:
-        graph = _capture_graph(workspace, ecc_module, clock_tree_dir)
-        success = True
-        return graph
-    finally:
-        if success and not keep_step_data(workspace):
-            shutil.rmtree(clock_tree_dir, ignore_errors=True)
+        config = _config_path(workspace, StepEnum.STA)
+        liberty = _typical_liberty(config)
+        sdc = step_tcl_path(workspace, step) or workspace.pdk.sdc
+        if not sdc or not Path(sdc).is_file():
+            raise ClockTreeCaptureError(f"Filler clock-tree SDC does not exist: {sdc}")
+        clock_dir = Path(step.directory) / "data" / "clock_tree"
+        from chipcompiler.replay.events import suspend_capture
 
-
-def _capture_graph(workspace, ecc_module, clock_tree_dir: Path) -> dict:
-    from chipcompiler.replay.events import suspend_capture
-
-    clock_tree_dir.mkdir(parents=True, exist_ok=True)
-    sta_config = _sta_config_path(workspace)
-    liberty_paths, liberty_corner, temperature_c = _select_typ_liberty(sta_config)
-    sdc_path = Path(workspace.pdk.sdc) if workspace.pdk.sdc else None
-    if sdc_path is None or not sdc_path.is_file():
-        raise ClockTreeCaptureError(f"filler clock-tree SDC does not exist: {sdc_path}")
-
-    rcx_config, rcx_dir = _prepare_rcx_config(
-        workspace, clock_tree_dir, native=ecc_module.get_ecc()
-    )
-    with suspend_capture():
-        _run_rcx(ecc_module, rcx_config)
-        spef_path = _select_typical_spef(rcx_dir, temperature_c)
-        graph = _run_ista_clock_graph(
-            ecc_module,
-            sta_config=sta_config,
-            liberty_paths=liberty_paths,
-            sdc_path=sdc_path,
-            spef_path=spef_path,
-            work_dir=clock_tree_dir / "sta",
-        )
-
-    diagnostics = list(graph.get("diagnostics", []))
-    diagnostics.append(
-        f"filler clock timing source: RC={FILLER_RC_CORNER}, Liberty={liberty_corner}, "
-        f"temperature={temperature_c:g}C, SPEF={spef_path.name}"
-    )
-    graph.update(
-        {
-            "stage": "filler",
-            "analysis_source": "ista_typical",
-            "rc_corner": FILLER_RC_CORNER,
-            "liberty_corner": liberty_corner,
-            "temperature_c": temperature_c,
-            "diagnostics": diagnostics,
-        }
-    )
-    return graph
+        with suspend_capture():
+            spef = _extract_parasitics(workspace, clock_dir, ecc_module)
+            work_dir = clock_dir / "sta"
+            if work_dir.exists():
+                shutil.rmtree(work_dir)
+            work_dir.mkdir()
+            ecc_module.capture_sta_clock_tree(
+                config,
+                work_dir,
+                liberty,
+                sdc,
+                spef,
+                stage="filler",
+                rc_corner=FILLER_RC_CORNER,
+                liberty_corner=FILLER_LIBERTY_CORNER,
+                temperature_c=FILLER_TEMPERATURE_C,
+                diagnostics=[
+                    f"Filler clock timing uses {spef.name} with {FILLER_LIBERTY_CORNER} Liberty"
+                ],
+            )
+    except ClockTreeCaptureError:
+        raise
+    except (JsonReadError, OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
+        raise ClockTreeCaptureError(f"Filler clock-tree capture failed: {exc}") from exc
+    return True

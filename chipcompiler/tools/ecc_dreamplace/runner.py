@@ -3,23 +3,24 @@
 from dataclasses import replace
 from pathlib import Path
 
-from chipcompiler.data.handshake.codec import load_request
 from chipcompiler.data.types import SkippableStepEnum, StateEnum, StepEnum
 from chipcompiler.data.workspace.layout import EccStep, StepInput
 from chipcompiler.data.workspace.macro_location import (
     macro_placements,
     manual_macro_location_ready,
     manual_placement_required,
+    refresh_generated_macro_location,
 )
 from chipcompiler.data.workspace.models import Workspace
-from chipcompiler.tools.ecc import EccSubFlow, EccSubFlowEnum, ECCToolsModule
+from chipcompiler.tools.ecc import EccSubFlow, EccSubFlowEnum
 from chipcompiler.tools.ecc import runner as ecc_runner
-from chipcompiler.tools.ecc.lifecycle import finalize_save_stage
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule, EccModule
 from chipcompiler.utility import json_read
 
 from .builder import effective_config_path, write_step_config
 from .checklist import DreamplaceChecklist
 from .module import DreamplaceModule, DreamplaceRunMode
+from .native import database_api
 from .utility import is_eda_exist
 
 
@@ -33,19 +34,28 @@ def run_analysis(workspace: Workspace, step: EccStep, subflow: EccSubFlow):
 def _placement_backend(workspace: Workspace, step: EccStep) -> str:
     config_path = effective_config_path(workspace, step)
     if config_path is None:
-        return "ieda"
-    return str(json_read(config_path).get("place_io_engine", "ieda") or "ieda").lower()
+        return "ecc"
+    return str(json_read(config_path).get("place_io_engine", "ecc") or "ecc").lower()
 
 
-def _is_final_placement(step: EccStep) -> bool:
-    """Whether placement is the final step of the flow, as its req.json says."""
-    return step.directory is not None and load_request(Path(step.directory)).final_step
+def _placement_database(workspace, step, ecc_module):
+    database = getattr(ecc_module, "eccdb_database", ecc_module)
+    if database_api(ecc_module) is not None:
+        ecc_module = EccDbModule(database)
+        ecc_module.init_config(workspace.config.get("db") or "", step.data.dir, step.feature.dir)
+    return ecc_runner.get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
+
+
+def _save_placement(workspace, step, module):
+    return ecc_runner.save_data(
+        workspace=workspace, step=step, ecc_module=module, feature_step=False
+    )
 
 
 def run_step(
     workspace: Workspace,
     step: EccStep,
-    ecc_module: ECCToolsModule | None = None,
+    ecc_module: EccModule | None = None,
 ) -> bool:
     import logging
 
@@ -71,7 +81,7 @@ def run_step(
 
 
 def run_macro_placement(
-    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
+    workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None
 ) -> bool:
     """Run macro-only placement between the two floorplan phases."""
     import logging
@@ -80,7 +90,7 @@ def run_macro_placement(
     reslut = False
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
 
-    ecc_module = ecc_runner.get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
+    ecc_module = _placement_database(workspace, step, ecc_module)
 
     if ecc_module is not None:
         sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
@@ -98,6 +108,11 @@ def run_macro_placement(
             )
             return False
         if manual_placements:
+            database = getattr(ecc_module, "eccdb_database", None)
+            if database is not None:
+                from chipcompiler.tools.ecc.macro_placement import apply_manual_placements
+
+                apply_manual_placements(database, manual_placements)
             logger.info(
                 "macro.placements set (%d entries); skipping DreamPlace, using %s",
                 len(manual_placements),
@@ -123,7 +138,8 @@ def run_macro_placement(
                 )
                 return False
 
-            reslut = ecc_module.tcl_save(workspace.config.get("macro_location", ""))
+            macro_path = workspace.config.get("macro_location", "")
+            reslut = ecc_module.tcl_save(macro_path)
             if not reslut:
                 sub_flow.update_step(
                     step_name=EccSubFlowEnum.macro_place.value, state=StateEnum.Imcomplete
@@ -133,17 +149,20 @@ def run_macro_placement(
             sub_flow.update_step(
                 step_name=EccSubFlowEnum.macro_place.value, state=StateEnum.Success
             )
-        reslut = ecc_runner.save_data(
-            workspace=workspace, step=step, ecc_module=ecc_module, feature_step=False
+        reslut = _save_placement(workspace, step, ecc_module)
+        if reslut and manual_placements:
+            refresh_generated_macro_location(workspace)
+        sub_flow.update_step(
+            step_name=EccSubFlowEnum.save_data.value,
+            state=StateEnum.Success if reslut else StateEnum.Imcomplete,
         )
-        return finalize_save_stage(sub_flow, saved=reslut)
+        if not reslut:
+            return False
 
     return reslut
 
 
-def run_placement(
-    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
-) -> bool:
+def run_placement(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
     return _run_placement_mode(
         workspace=workspace,
         step=step,
@@ -153,7 +172,7 @@ def run_placement(
 
 
 def run_diff_sizing(
-    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
+    workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None
 ) -> bool:
     """Run DreamPlace standalone size-only S50 between placement and CTS."""
     return _run_placement_mode(
@@ -164,9 +183,7 @@ def run_diff_sizing(
     )
 
 
-def run_diff_opt(
-    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
-) -> bool:
+def run_diff_opt(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
     """Run placement-parasitic sizing/buffering/joint optimization."""
     return _run_placement_mode(workspace, step, ecc_module, DreamplaceRunMode.DIFF_OPT)
 
@@ -174,7 +191,7 @@ def run_diff_opt(
 def _run_placement_mode(
     workspace: Workspace,
     step: EccStep,
-    ecc_module: ECCToolsModule | None,
+    ecc_module: EccModule | None,
     mode: DreamplaceRunMode,
 ) -> bool:
     reslut = False
@@ -198,9 +215,7 @@ def _run_placement_mode(
 
         prepare_timing_context(workspace, step)
     else:
-        ecc_module = ecc_runner.get_eda_instance(
-            workspace=workspace, step=step, ecc_module=ecc_module
-        )
+        ecc_module = _placement_database(workspace, step, ecc_module)
         if ecc_module is None:
             return False
 
@@ -228,15 +243,9 @@ def _run_placement_mode(
         )
         return False
 
-    if mode is DreamplaceRunMode.PLACEMENT and (
-        openroad_backend
-        or (
-            backend == "ecc"
-            and not workspace.parameters.data.get("run_analysis", True)
-            and _is_final_placement(step)
-        )
-    ):
-        # DreamplaceModule already saved DEF and Verilog for placement-only output.
+    if openroad_backend:
+        # DreamplaceModule already saved DEF and Verilog. A terminal placement
+        # must finish before native feature evaluation starts routing analysis.
         from chipcompiler.replay.capture import capture_placement_result
         from chipcompiler.tools.replay import native_capture
 
@@ -252,55 +261,38 @@ def _run_placement_mode(
         )
         return True
 
-    if backend == "ecc":
-        if ecc_module is None:
-            return False
-        # The placement provider owns its mutated DB. Re-read its committed
-        # outputs before feature/save_data so the input DB cannot overwrite them.
-        ecc_module.close()
-        load_step = replace(
-            step,
-            input=StepInput(def_=step.output.def_, verilog=step.output.verilog, db=None),
-        )
-        ecc_module = ecc_runner.create_db_engine(workspace, load_step)
-        if ecc_module is None:
-            sub_flow.update_step(
-                step_name=run_stage,
-                state=StateEnum.Imcomplete,
-            )
-            return False
-
-    if ecc_module is None:
-        return False
+    assert ecc_module is not None
+    analysis = workspace.parameters.data.get("run_analysis", True)
+    if analysis and step.feature.map is None:
+        raise ValueError("Placement map output is not configured")
 
     sub_flow.update_step(
         step_name=run_stage,
         state=StateEnum.Success,
     )
 
-    # Persist committed DEF/Verilog/DB artifacts before feature_placement_map:
-    # native placement-map evaluation runs EarlyRouter (runERT), which clears
-    # existing + ROUTED regular-net wire lists on the in-memory IdbDesign.
-    reslut = ecc_runner.save_data(
-        workspace=workspace, step=step, ecc_module=ecc_module, feature_step=False
-    )
+    reslut = _save_placement(workspace, step, ecc_module)
 
-    if reslut:
-        ecc_module.feature_placement_map(json_path=step.feature.map or "")
-
-    return finalize_save_stage(
-        sub_flow,
-        saved=reslut,
-        on_saved=(
-            (lambda: run_analysis(workspace=workspace, step=step, subflow=sub_flow))
-            if mode is DreamplaceRunMode.PLACEMENT
-            else None
-        ),
+    sub_flow.update_step(
+        step_name=EccSubFlowEnum.save_data.value,
+        state=StateEnum.Success if reslut else StateEnum.Imcomplete,
     )
+    if not reslut:
+        return False
+
+    # Evaluation can use scratch routing. Commit the live placement first.
+    if not analysis:
+        return True
+    assert step.feature.map is not None
+    ecc_module.feature_eval_map(step.feature.map)
+    if mode is DreamplaceRunMode.PLACEMENT:
+        run_analysis(workspace=workspace, step=step, subflow=sub_flow)
+
+    return reslut
 
 
 def run_legalization(
-    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
+    workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None
 ) -> bool:
     """
     run placement legalization
@@ -309,7 +301,7 @@ def run_legalization(
 
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
 
-    ecc_module = ecc_runner.get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
+    ecc_module = _placement_database(workspace, step, ecc_module)
 
     if ecc_module is not None:
         sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
@@ -335,14 +327,16 @@ def run_legalization(
             step_name=EccSubFlowEnum.run_legalization.value, state=StateEnum.Success
         )
 
-        reslut = ecc_runner.save_data(
-            workspace=workspace, step=step, ecc_module=ecc_module, feature_step=False
+        reslut = _save_placement(workspace, step, ecc_module)
+
+        sub_flow.update_step(
+            step_name=EccSubFlowEnum.save_data.value,
+            state=StateEnum.Success if reslut else StateEnum.Imcomplete,
         )
-        return finalize_save_stage(
-            sub_flow,
-            saved=reslut,
-            on_saved=lambda: run_analysis(workspace=workspace, step=step, subflow=sub_flow),
-        )
+        if not reslut:
+            return False
+
+        run_analysis(workspace=workspace, step=step, subflow=sub_flow)
 
     return reslut
 
@@ -352,7 +346,7 @@ def _prepare_inner_db_engine(
     owner_step: EccStep,
     input_def: Path | None,
     input_verilog: Path | None,
-) -> ECCToolsModule | None:
+) -> EccModule | None:
     import logging
 
     logger = logging.getLogger(__name__)
@@ -435,7 +429,8 @@ def legalize_layout(
     input_verilog: Path | None,
     *,
     timing_driven_dp: bool = False,
-) -> ECCToolsModule | None:
+    database=None,
+) -> EccModule | None:
     """Legalize a layout for an owning step without owning that step's subflow."""
     import logging
 
@@ -469,7 +464,14 @@ def legalize_layout(
         finally:
             tdp_def.unlink(missing_ok=True)
 
-    ecc_module = _prepare_inner_db_engine(workspace, owner_step, input_def, input_verilog)
+    if database is not None:
+        load_step = replace(
+            owner_step, input=StepInput(def_=input_def, verilog=input_verilog, db=None)
+        )
+        write_step_config(workspace, owner_step)
+        ecc_module = _placement_database(workspace, load_step, database)
+    else:
+        ecc_module = _prepare_inner_db_engine(workspace, owner_step, input_def, input_verilog)
     if ecc_module is None:
         return None
 

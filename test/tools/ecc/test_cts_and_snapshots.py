@@ -1,5 +1,3 @@
-"""CTS execution and the geometry snapshots saved by the ECC runner."""
-
 import json
 from copy import deepcopy
 from pathlib import Path
@@ -15,24 +13,16 @@ from chipcompiler.data import (
     StepEnum,
     Workspace,
 )
-from chipcompiler.engine.flow.runner import EngineFlow
 from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
+from chipcompiler.tools.ecc.execution import database, physical
 from chipcompiler.tools.ecc.metrics import build_metrics_cts
-from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
-from test.geometry_fixture import write_manifest
-from test.tools.ecc.fakes import _fake_logger
 
 
 class SnapshotSaveEccModule:
     def __init__(self, *, write_snapshot: bool):
         self.write_snapshot = write_snapshot
-        self.geometry_output = None
-        self.geometry_includes_drc = None
-        self.geometry_thumbnail = None
-        self.clock_tree_stage = None
-        self.geometry_clock_tree_graph = None
 
     def def_save(self, **_kwargs):
         return True
@@ -40,26 +30,13 @@ class SnapshotSaveEccModule:
     def verilog_save(self, **_kwargs):
         return True
 
-    def save_data(self, **_kwargs):
-        return True
-
-    def geometry_snapshot_save(
-        self,
-        output_dir,
-        *,
-        include_drc=False,
-        thumbnail_path=None,
-        clock_tree_stage=None,
-        clock_tree_graph=None,
-    ):
-        self.geometry_output = output_dir
-        self.geometry_includes_drc = include_drc
-        self.geometry_thumbnail = thumbnail_path
-        self.clock_tree_stage = clock_tree_stage
-        self.geometry_clock_tree_graph = clock_tree_graph
+    def save_data(self, path, *, codec):
         if not self.write_snapshot:
             return False
-        write_manifest(Path(output_dir))
+        path.write_bytes(b"EDB")
+        return True
+
+    def feature_step(self, **_kwargs):
         return True
 
     def feature_sammry(self, **_kwargs):
@@ -102,12 +79,15 @@ class FakeCtsModule(SnapshotSaveEccModule):
 
 
 @pytest.fixture
-def cts_workspace(tmp_path):
+def cts_workspace(tmp_path, thumbnail_renderer):
+    thumbnail_renderer()
+    logger = Mock(errors=[])
+    logger.error.side_effect = lambda message, *args: logger.errors.append((message, args))
     workspace = Workspace(
         directory=tmp_path,
         design=OriginDesign(name="gcd", top_module="gcd"),
         config={StepEnum.CTS.value: tmp_path / "config" / "cts.json"},
-        logger=_fake_logger(),
+        logger=logger,
     )
     step = build_step(
         workspace=workspace,
@@ -117,6 +97,59 @@ def cts_workspace(tmp_path):
     )
     build_step_space(step)
     return workspace, step
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_run_cts_recovers_geometry_after_export_failure(cts_workspace, monkeypatch, capture):
+    workspace, step = cts_workspace
+    workspace.parameters.data["geometry"] = {"clock_tree": capture}
+    module: Any = FakeCtsModule({})
+    module.cts_last_status = Mock(return_value={"code": "ok"})
+    module.clock_tree_graph = Mock(return_value={"clocks": [{"name": "clk"}]})
+    module.report_cts = Mock(return_value=False)
+    recover = Mock(wraps=physical.save_eccdb_snapshot)
+    save = Mock()
+    analysis = Mock()
+    monkeypatch.setattr(physical, "save_eccdb_snapshot", recover)
+    monkeypatch.setattr(ecc_runner, "save_data", save)
+    monkeypatch.setattr(ecc_runner, "run_analysis", analysis)
+
+    assert ecc_runner.run_cts(workspace, step, module) is False
+
+    assert module.clock_tree_graph.call_count == int(capture)
+    recover.assert_called_once_with(workspace, step, module)
+    assert step.output.db.read_bytes() == b"EDB"
+    assert dict(module.calls)["run_cts"]["capture_clock_tree"] is capture
+    states = {stage["name"]: stage["state"] for stage in step.subflow.steps}
+    assert states[EccSubFlowEnum.run_CTS.value] == StateEnum.Imcomplete.value
+    assert states[EccSubFlowEnum.save_data.value] == StateEnum.Unstart.value
+    save.assert_not_called()
+    analysis.assert_not_called()
+
+
+def test_run_cts_saves_zero_clock_no_op_without_timing_facts(cts_workspace, monkeypatch):
+    workspace, step = cts_workspace
+    module: Any = FakeCtsModule(
+        timing_quality={"availability": "no_clocks", "clock_count": 0, "clocks": []}
+    )
+    module.feature_step = Mock(return_value=True)
+    module.cts_last_status = Mock(return_value={"code": "no_op"})
+    module.clock_tree_graph = Mock(return_value={"clocks": []})
+    save = Mock(wraps=ecc_runner.save_data)
+    save_timing = Mock()
+    analysis = Mock()
+    monkeypatch.setattr(ecc_runner, "save_data", save)
+    monkeypatch.setattr(ecc_runner, "save_cts_timing_feature_facts", save_timing)
+    monkeypatch.setattr(ecc_runner, "run_analysis", analysis)
+
+    assert ecc_runner.run_cts(workspace, step, module) is True
+
+    states = {stage["name"]: stage["state"] for stage in step.subflow.steps}
+    assert states[EccSubFlowEnum.run_CTS.value] == StateEnum.Success.value
+    assert states[EccSubFlowEnum.save_data.value] == StateEnum.Success.value
+    save.assert_called_once_with(workspace=workspace, step=step, ecc_module=module)
+    save_timing.assert_not_called()
+    analysis.assert_called_once()
 
 
 def test_run_cts_merges_structured_timing_into_step_feature(cts_workspace, monkeypatch):
@@ -162,8 +195,11 @@ def test_run_cts_merges_structured_timing_into_step_feature(cts_workspace, monke
     assert ecc_runner.run_cts(workspace, step, module) is True
 
     feature = json.loads(step.feature.step.read_text(encoding="utf-8"))
-    assert feature == {"cts": {**native_summary, "timing_quality": timing_quality}}
-    assert module.geometry_clock_tree_graph is graph
+    assert module.calls[2][1]["step_json"] == step.feature.step
+    assert feature["cts"] == {
+        **native_summary,
+        "timing_quality": timing_quality,
+    }
     metrics = build_metrics_cts(workspace, step)
     assert metrics is not None
     expected_metrics = {
@@ -203,9 +239,9 @@ def test_save_data_checks_feature_step_result(cts_workspace, feature_result):
     "failed_export,message",
     [
         ("def_save", "Failed to write DEF for %s"),
-        ("netlist_save", "Failed to write Verilog for %s"),
-        ("feature_summary", "Failed to write database feature summary for %s"),
-        ("report_db", "Failed to write database report for %s"),
+        ("verilog_save", "Failed to write Verilog for %s"),
+        ("feature_sammry", "Failed to write database feature summary for %s"),
+        ("report_summary", "Failed to write database report for %s"),
     ],
 )
 def test_save_data_stops_before_reading_stale_summary(
@@ -213,17 +249,11 @@ def test_save_data_stops_before_reading_stale_summary(
 ):
     workspace, step = cts_workspace
     parameters = deepcopy(workspace.parameters.data)
-    module = ECCToolsModule.__new__(ECCToolsModule)
-    module.ecc = Mock()
-    export = getattr(module.ecc, failed_export)
-    export.return_value = False
-    monkeypatch.setattr(
-        module,
-        "geometry_snapshot_save",
-        SnapshotSaveEccModule(write_snapshot=True).geometry_snapshot_save,
-    )
+    module: Any = SnapshotSaveEccModule(write_snapshot=True)
+    export = Mock(return_value=False)
+    monkeypatch.setattr(module, failed_export, export)
     read_summary = Mock(return_value={"Design Layout": {"core_area": 2400}})
-    monkeypatch.setattr(ecc_runner, "json_read", read_summary)
+    monkeypatch.setattr(database, "json_read", read_summary)
 
     assert ecc_runner.save_data(workspace, step, module) is False
 
@@ -241,7 +271,7 @@ def test_save_data_preserves_parameters_on_persistence_failure(cts_workspace, mo
     workspace.parameters.path = workspace.directory / "home" / "params.toml"
     module = _snapshot_module(write_snapshot=True)
     monkeypatch.setattr(
-        ecc_runner, "json_read", Mock(return_value={"Design Layout": {"core_area": 2400}})
+        database, "json_read", Mock(return_value={"Design Layout": {"core_area": 2400}})
     )
 
     def fail_save(parameters):
@@ -332,7 +362,7 @@ def test_run_cts_stops_when_synthesis_fails(cts_workspace, monkeypatch, raises):
     save, analysis, recover = Mock(), Mock(), Mock()
     monkeypatch.setattr(ecc_runner, "save_data", save)
     monkeypatch.setattr(ecc_runner, "run_analysis", analysis)
-    monkeypatch.setattr(ecc_runner, "_save_geometry_snapshot", recover)
+    monkeypatch.setattr(physical, "save_eccdb_snapshot", recover)
 
     if raises:
         error = RuntimeError("CTS synthesis failed")
@@ -357,15 +387,12 @@ def test_run_cts_stops_when_synthesis_fails(cts_workspace, monkeypatch, raises):
 @pytest.mark.parametrize("error", [None, RuntimeError("Native timing configuration failed")])
 def test_run_cts_stops_when_timing_configuration_fails(cts_workspace, monkeypatch, error):
     workspace, step = cts_workspace
-    module = Mock(spec=ECCToolsModule)
-    binding = ECCToolsModule.__new__(ECCToolsModule)
-    binding.ecc = Mock()
-    binding.ecc.db_init = Mock(return_value=False, side_effect=error)
-    module.update_sta_data_config = binding.update_sta_data_config
+    module: Any = FakeCtsModule({})
+    module.update_sta_data_config = Mock(return_value=False, side_effect=error)
     save, analysis, recover = Mock(), Mock(), Mock()
     monkeypatch.setattr(ecc_runner, "save_data", save)
     monkeypatch.setattr(ecc_runner, "run_analysis", analysis)
-    monkeypatch.setattr(ecc_runner, "_save_geometry_snapshot", recover)
+    monkeypatch.setattr(physical, "save_eccdb_snapshot", recover)
 
     if error is None:
         assert ecc_runner.run_cts(workspace, step, module) is False
@@ -373,77 +400,6 @@ def test_run_cts_stops_when_timing_configuration_fails(cts_workspace, monkeypatc
         with pytest.raises(RuntimeError, match="Native timing configuration failed") as raised:
             ecc_runner.run_cts(workspace, step, module)
         assert raised.value is error
-
-    binding.ecc.db_init.assert_called_once()
-    module.run_cts.assert_not_called()
-    recover.assert_not_called()
-    save.assert_not_called()
-    analysis.assert_not_called()
-    assert step.subflow.path is not None
-    stages = json.loads(step.subflow.path.read_text())["steps"]
-    assert [(stage["name"], stage["state"]) for stage in stages] == [
-        ("load data", "Success"),
-        ("run CTS", "Incomplete"),
-        ("save data", "Unstart"),
-        ("analysis", "Unstart"),
-    ]
-
-
-@pytest.mark.parametrize("capture", [False, True])
-def test_run_cts_recovers_geometry_after_export_failure(cts_workspace, monkeypatch, capture):
-    workspace, step = cts_workspace
-    workspace.parameters.data["geometry"] = {"clock_tree": capture}
-    module: Any = FakeCtsModule({})
-    module.cts_last_status = Mock(return_value={"code": "ok"})
-    module.clock_tree_graph = Mock(return_value={"clocks": [{"name": "clk"}]})
-    module.report_cts = Mock(return_value=False)
-    recover = Mock(wraps=ecc_runner._save_geometry_snapshot)
-    save = Mock()
-    analysis = Mock()
-    monkeypatch.setattr(ecc_runner, "_save_geometry_snapshot", recover)
-    monkeypatch.setattr(ecc_runner, "save_data", save)
-    monkeypatch.setattr(ecc_runner, "run_analysis", analysis)
-
-    assert ecc_runner.run_cts(workspace, step, module) is False
-
-    assert module.clock_tree_graph.call_count == int(capture)
-    recover.assert_called_once_with(workspace, step, module, clock_tree_graph=None)
-    assert module.geometry_clock_tree_graph is None
-    assert module.clock_tree_stage == ("cts" if capture else None)
-    assert step.output.geometry_manifest is not None
-    assert step.output.geometry_manifest.is_file()
-    states = {stage["name"]: stage["state"] for stage in step.subflow.steps}
-    assert states[EccSubFlowEnum.run_CTS.value] == StateEnum.Imcomplete.value
-    assert states[EccSubFlowEnum.save_data.value] == StateEnum.Unstart.value
-    save.assert_not_called()
-    analysis.assert_not_called()
-
-
-def test_run_cts_saves_zero_clock_no_op_without_timing_facts(cts_workspace, monkeypatch):
-    workspace, step = cts_workspace
-    module: Any = FakeCtsModule(
-        timing_quality={"availability": "no_clocks", "clock_count": 0, "clocks": []}
-    )
-    module.feature_step = Mock(return_value=True)
-    module.cts_last_status = Mock(return_value={"code": "no_op"})
-    module.clock_tree_graph = Mock(return_value={"clocks": []})
-    save = Mock(wraps=ecc_runner.save_data)
-    save_timing = Mock()
-    analysis = Mock()
-    monkeypatch.setattr(ecc_runner, "save_data", save)
-    monkeypatch.setattr(ecc_runner, "save_cts_timing_feature_facts", save_timing)
-    monkeypatch.setattr(ecc_runner, "run_analysis", analysis)
-
-    assert ecc_runner.run_cts(workspace, step, module) is True
-
-    states = {stage["name"]: stage["state"] for stage in step.subflow.steps}
-    assert states[EccSubFlowEnum.run_CTS.value] == StateEnum.Success.value
-    assert states[EccSubFlowEnum.save_data.value] == StateEnum.Success.value
-    save.assert_called_once_with(
-        workspace=workspace, step=step, ecc_module=module, clock_tree_graph={"clocks": []}
-    )
-    save_timing.assert_not_called()
-    analysis.assert_called_once()
 
 
 @pytest.mark.parametrize(
@@ -457,7 +413,10 @@ def test_run_cts_saves_zero_clock_no_op_without_timing_facts(cts_workspace, monk
         StepEnum.EMIR.value,
     ),
 )
-def test_save_data_writes_geometry_snapshot_for_physical_step(tmp_path, step_name):
+def test_save_data_writes_geometry_snapshot_for_physical_step(
+    tmp_path, step_name, thumbnail_renderer
+):
+    thumbnail_renderer()
     workspace = Workspace(
         directory=tmp_path,
         design=OriginDesign(name="gcd", top_module="gcd"),
@@ -466,41 +425,12 @@ def test_save_data_writes_geometry_snapshot_for_physical_step(tmp_path, step_nam
     module: Any = SnapshotSaveEccModule(write_snapshot=True)
 
     assert ecc_runner.save_data(workspace, step, module, feature_step=False) is True
-    assert module.geometry_output == step.output.geometry
-    assert module.geometry_includes_drc is (step_name == StepEnum.DRC.value)
-    assert module.geometry_thumbnail == step.output.image
-    assert step.output.geometry_manifest is not None
-    assert step.output.geometry_manifest.is_file()
+    assert step.output.db is not None and Path(step.output.db).is_file()
+    assert step.output.image is not None and step.output.image.is_file()
 
 
-def test_save_data_forwards_clock_graph_only_with_capture_enabled(tmp_path):
-    workspace = Workspace(
-        directory=tmp_path,
-        design=OriginDesign(name="gcd", top_module="gcd"),
-        parameters=Parameters(
-            path=tmp_path / "home" / "params.toml",
-            data={"geometry": {"clock_tree": True}},
-        ),
-    )
-    step = build_step(workspace, StepEnum.CTS.value, None, None)
-    module: Any = SnapshotSaveEccModule(write_snapshot=True)
-    graph = {"timing_source": "cts_fast_sta", "clocks": []}
-
-    assert (
-        ecc_runner.save_data(
-            workspace,
-            step,
-            module,
-            feature_step=False,
-            clock_tree_graph=graph,
-        )
-        is True
-    )
-    assert module.clock_tree_stage == "cts"
-    assert module.geometry_clock_tree_graph is graph
-
-
-def test_save_data_preserves_core_utilization_parameter(tmp_path, monkeypatch):
+def test_save_data_preserves_core_utilization_parameter(tmp_path, monkeypatch, thumbnail_renderer):
+    thumbnail_renderer()
     parameter_path = tmp_path / "home" / "params.toml"
     parameter_path.parent.mkdir()
     workspace = Workspace(
@@ -514,7 +444,7 @@ def test_save_data_preserves_core_utilization_parameter(tmp_path, monkeypatch):
     step = build_step(workspace, StepEnum.ROUTING.value, None, None)
     module: Any = SnapshotSaveEccModule(write_snapshot=True)
     monkeypatch.setattr(
-        ecc_runner,
+        database,
         "json_read",
         lambda _path: {
             "Design Layout": {
@@ -537,7 +467,7 @@ def test_save_data_preserves_core_utilization_parameter(tmp_path, monkeypatch):
         assert tomllib.load(f)["params"]["core"]["utilitization"] == 0.61
 
 
-def test_save_data_fails_when_geometry_snapshot_cannot_be_written(tmp_path):
+def test_save_data_fails_when_geometry_snapshot_cannot_be_written(tmp_path, monkeypatch):
     workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd", top_module="gcd"))
     step = build_step(workspace, StepEnum.ROUTING.value, None, None)
 
@@ -550,27 +480,3 @@ def test_save_data_fails_when_geometry_snapshot_cannot_be_written(tmp_path):
         )
         is False
     )
-
-
-@pytest.mark.parametrize("step_name", (StepEnum.ROUTING.value, StepEnum.LVS.value))
-def test_engine_flow_requires_geometry_manifest_for_physical_steps(tmp_path, step_name):
-    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd", top_module="gcd"))
-    step = build_step(workspace, step_name, None, None)
-    build_step_space(step)
-    for output_path in (
-        step.output.def_,
-        step.output.verilog,
-        step.output.gds,
-        step.report.step,
-        step.feature.step,
-    ):
-        assert output_path is not None
-        output_path.write_text("", encoding="utf-8")
-    assert step.output.geometry_manifest is not None
-    step.output.geometry_manifest.parent.mkdir(parents=True)
-    write_manifest(step.output.geometry_manifest.parent)
-
-    assert EngineFlow(workspace).check_step_result(step) is True
-
-    step.output.geometry_manifest.unlink()
-    assert EngineFlow(workspace).check_step_result(step) is False

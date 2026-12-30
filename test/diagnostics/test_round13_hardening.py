@@ -132,7 +132,7 @@ def test_r12_01_nested_fatal_exit_survives_dedup_projection_and_d5(
     commit_called = False
 
     class _SpyFlow:
-        engine_db = SimpleNamespace(engine=object(), initialization_error=None)
+        engine_db = SimpleNamespace(engine=object(), initialization_error=None, close=lambda: None)
 
         def init_db_engine_for_step(self, _s):
             pass

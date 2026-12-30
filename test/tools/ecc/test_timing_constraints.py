@@ -2,6 +2,7 @@
 
 import json
 import tomllib
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -18,21 +19,19 @@ from chipcompiler.data.handshake import (
     write_request,
     write_response,
 )
-from chipcompiler.data.types import AnalysisData, DesignState
+from chipcompiler.data.types import DesignState
 from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts, timing_scenarios
 from chipcompiler.tools.ecc import runner
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
-from chipcompiler.tools.ecc.module import ECCToolsModule
-from chipcompiler.tools.ecc.sta_qor import configured_sta_artifact_directories
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 from chipcompiler.tools.ecc.timing_constraints import prepare_timing_context, step_tcl_path
-from test.flow_fixture import publish_response
 from test.tools.ecc.sta_requests import signoff_step
 
 
 @pytest.fixture
 def native_module():
-    module = Mock(spec=ECCToolsModule)
+    module = Mock(spec=EccDbModule)
 
     def export(json_path):
         json_path.write_text(json.dumps({"Instances": {"iopads": {"num": 0}}}))
@@ -45,7 +44,7 @@ def native_module():
 @pytest.mark.parametrize("io_cells", [0, 2])
 def test_stage_selection_reuses_resolved_constraints(timing_workspace, io_cells):
     workspace = timing_workspace
-    module = Mock(spec=ECCToolsModule)
+    module = Mock(spec=EccDbModule)
 
     def export(json_path):
         json_path.write_text(json.dumps({"Instances": {"iopads": {"num": io_cells}}}))
@@ -79,7 +78,7 @@ def test_stage_selection_reuses_resolved_constraints(timing_workspace, io_cells)
 @pytest.mark.parametrize("io_cells", [0, 2])
 def test_native_preparation_resolves_current_io_branch(timing_workspace, io_cells):
     workspace = timing_workspace
-    module = Mock(spec=ECCToolsModule)
+    module = Mock(spec=EccDbModule)
 
     def export(json_path):
         json_path.write_text(json.dumps({"Instances": {"iopads": {"num": io_cells}}}))
@@ -107,7 +106,7 @@ def test_native_probe_is_closed_and_failed_export_never_reuses_old_count(
     native_module.close.assert_called_once()
     native_module.feature_sammry.side_effect = None
     native_module.feature_sammry.return_value = False
-    with pytest.raises(RuntimeError, match="Cannot export current iDB IO-cell count"):
+    with pytest.raises(RuntimeError, match="Cannot export current EccDB IO-cell count"):
         prepare_timing_context(timing_workspace, step)
     assert native_module.close.call_count == 2
 
@@ -196,29 +195,7 @@ def test_custom_sta_selection_preserves_typical_consumers_and_custom_scenarios(t
     config_before = config_path.read_bytes()
     generate_timing_scripts(workspace)
 
-    step = build_step(workspace, StepEnum.STA.value, input_def=None, input_verilog=None)
-    assert step.directory is not None
-    # STA reads its parasitics from the RCX step its req.json names.
-    write_request(
-        StepRequest(
-            workspace_directory=workspace.directory,
-            step=StepEnum.STA.value,
-            tool="ecc",
-            step_directory=step.directory.name,
-            attempt_id="attempt-sta",
-            inputs=StepInputs(),
-            design_source=None,
-            upstream={
-                AnalysisData.PARASITICS: publish_response(
-                    workspace.directory,
-                    "rcx_ecc",
-                    spefs=("gcd_Cworst_85C.spef", "gcd_RCbest_85C.spef"),
-                )
-            },
-            final_step=False,
-            layout_image=False,
-        )
-    )
+    step = signoff_step(workspace, StepEnum.STA)
     items = runner.collect_sta_signoff_items(workspace, step)
     assert [(item["corner"], item["temperature"], item["rcx_corner"]) for item in items] == [
         ("MAX", 85, "Cworst"),
@@ -247,16 +224,15 @@ def test_custom_sta_selection_preserves_typical_consumers_and_custom_scenarios(t
 @pytest.mark.parametrize("record", [False, True])
 @pytest.mark.parametrize("snapshot", ["saved", "failed", "missing", "exception"])
 def test_harden_uses_typical_signoff_item_for_lib_spef_and_sdc(
-    timing_workspace, native_module, monkeypatch, record, snapshot
+    timing_workspace, native_module, monkeypatch, record, snapshot, thumbnail_renderer
 ):
     workspace = timing_workspace
     config_path = workspace.config[StepEnum.STA.value]
     config = json.loads(config_path.read_text())
-    # Exercise the injected native module, not a freshly spawned worker.
-    config_path.write_text(json.dumps({**config, "max_parallel_corners": 1}))
+    config["signoff"] = [{"MAX": ["Cworst"]}, {"TYP": ["TYPICAL"]}]
+    config_path.write_text(json.dumps(config))
     workspace.pdk.mapping_file = workspace.directory / "layer.map"
     step = signoff_step(workspace, StepEnum.HARDEN)
-    assert step.directory is not None
     # Rerun a workspace from the version that recorded save data as mandatory.
     runner.EccSubFlow(workspace, step)
     subflow_path = step.subflow.path
@@ -275,6 +251,7 @@ def test_harden_uses_typical_signoff_item_for_lib_spef_and_sdc(
             path.write_text("library(gcd) {}")
 
     native_module.write_timing_model.side_effect = write_model
+    render = thumbnail_renderer()
 
     capture = workspace.directory / "capture"
     if record:
@@ -284,30 +261,32 @@ def test_harden_uses_typical_signoff_item_for_lib_spef_and_sdc(
         monkeypatch.setenv("ECC_REPLAY_START_NS", "0")
     else:
         monkeypatch.delenv("ECC_REPLAY_CAPTURE_DIR", raising=False)
-    native_module.ecc = Mock()
-    native_module.ecc.replay_geometry.return_value = "{}"
-    manifest = step.output.geometry_manifest
-    assert manifest is not None
-    manifest.parent.mkdir(parents=True, exist_ok=True)
-    manifest.write_text("previous attempt")
+    native_module.replay_geometry.return_value = "{}"
+    native_module.ecc.replay_geometry = native_module.replay_geometry
+    assert step.output.db is not None
+    database = Path(step.output.db)
+    database.parent.mkdir(parents=True, exist_ok=True)
+    database.write_text("previous attempt")
 
-    def write_geometry(**kwargs):
+    def write_database(path, **_kwargs):
         if snapshot == "exception":
             raise RuntimeError("test snapshot error")
         if snapshot == "saved":
-            manifest.write_text("new snapshot")
+            path.write_bytes(b"EDB")
         return snapshot != "failed"
 
     warning = Mock()
     monkeypatch.setattr(workspace.logger, "warning", warning)
-    native_module.geometry_snapshot_save.side_effect = write_geometry
+    native_module.save_data.side_effect = write_database
     assert runner.run_harden(workspace, step)
     analyze.assert_called_once()
-    native_module.geometry_snapshot_save.assert_called_once_with(
-        output_dir=step.output.geometry, thumbnail_path=step.output.image
+    native_module.save_data.assert_called_once()
+    assert database.is_file() == (snapshot == "saved")
+    assert render.call_count == int(snapshot == "saved")
+    warning.assert_any_call(
+        "No PDK GDS libraries configured (pdk.gds); %s keeps abstract cells", step.output.gds
     )
-    assert manifest.is_file() == (snapshot == "saved")
-    assert warning.called == (snapshot != "saved")
+    assert warning.call_count == 1 + (snapshot != "saved")
     native_module.write_abstract_lef.assert_called_once()
     native_module.gds_save.assert_called_once()
     final_sample = capture / "native-final.json"
@@ -316,7 +295,7 @@ def test_harden_uses_typical_signoff_item_for_lib_spef_and_sdc(
         frame = json.loads(final_sample.read_text())
         assert frame["subflow"] == "run harden"
         if snapshot == "saved":
-            native_module.ecc.replay_geometry.assert_not_called()
+            native_module.replay_geometry.assert_not_called()
             assert frame["scope"] == "shared_geometry"
         else:
             baseline = json.loads((capture / "native-input.json").read_text(encoding="utf-8"))
@@ -329,20 +308,8 @@ def test_harden_uses_typical_signoff_item_for_lib_spef_and_sdc(
         ("run harden", "Success"),
     ]
 
-    root = step.directory / "output/timing_models"
-    directories = configured_sta_artifact_directories(workspace, root)
-    assert len(directories) == 13
-    assert set(root.rglob("*.lib")) == {
-        path / filename for _, path in directories for filename in ("gcd.lib", "gcd_min.lib")
-    }
-    typical_model = root / "TYP_25/TYPICAL/gcd.lib"
-    assert (step.directory / "output/gcd_harden.lib").samefile(typical_model)
     typical = next(item for item in config["liberty"] if item["corner"] == "TYP")
-    timing_model = next(
-        call.kwargs
-        for call in native_module.write_timing_model.call_args_list
-        if call.kwargs["output_lib_path"] == typical_model
-    )
+    timing_model = native_module.write_timing_model.call_args.kwargs
     assert timing_model["lib_paths"] == typical["path"]
     assert timing_model["spef_path"] == str(
         workspace.directory / "rcx_ecc" / "output" / "gcd_TYPICAL_25C.spef"

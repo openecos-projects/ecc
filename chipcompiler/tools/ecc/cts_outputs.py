@@ -76,12 +76,12 @@ def collect_cts_outputs(
             return None
 
         explicit_no_op = (cts_status or {}).get("code") == "no_op"
-        capture_graph = clock_tree_stage_for_step(workspace, step.name) is not None
+        capture_graph = (
+            has_cts_clock_graph_api(ecc_module)
+            and clock_tree_stage_for_step(workspace, step.name) is not None
+        )
         clock_tree_graph = None
-        native = getattr(ecc_module, "ecc", None)
         timing_exporter = getattr(ecc_module, "feature_cts_timing", None)
-        if native is not None and not hasattr(native, "cts_timing_feature"):
-            timing_exporter = None
 
         @cache
         def read_timing() -> object:

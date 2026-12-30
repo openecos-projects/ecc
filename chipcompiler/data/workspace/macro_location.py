@@ -134,8 +134,8 @@ def validate_placements(placements: Sequence[Any]) -> list[str]:
 
 
 def _format_coord(value: int | float) -> str:
-    text = f"{float(value):.6f}".rstrip("0").rstrip(".")
-    return "0" if text == "-0" else text
+    # Preserve enough digits to recover the exact DBU after a Tcl round trip.
+    return str(int(value)) if float(value).is_integer() else repr(float(value))
 
 
 def render_macro_location_tcl(placements: list[dict]) -> str:

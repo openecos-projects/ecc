@@ -20,6 +20,7 @@ from chipcompiler.data.step import (
 )
 from chipcompiler.data.step.failure_types import FailureKind, StepFailure
 from chipcompiler.data.step.notice_types import StepNotice
+from chipcompiler.data.step.spef import resolve_spef
 from chipcompiler.data.types import (
     LEC_STEP_TOOLS,
     FlowStepCategory,
@@ -39,6 +40,7 @@ from chipcompiler.engine.signoff.models import (
     SignoffPackageOptions,
     SignoffPackageResult,
 )
+from chipcompiler.engine.step.input_bindings import database_arguments
 from chipcompiler.storage.ledger.writer import ledger_lock
 from chipcompiler.tools.chain import apply_info_spef_override, chain_inputs
 from chipcompiler.tools.geometry import SNAPSHOT_STEPS, is_geometry_artifact_ready
@@ -296,12 +298,11 @@ class FlowWorkspace:
                 if os.path.exists(output.verilog or ""):
                     success = True
             case StepEnum.HARDEN.value:
-                if (
-                    ecc_output
-                    and os.path.exists(ecc_output.lef or "")
-                    and os.path.exists(ecc_output.lib or "")
-                ):
-                    success = True
+                # Harden can publish its deliverables without the optional layout snapshot.
+                return ecc_output is not None and all(
+                    path and Path(path).is_file() and Path(path).stat().st_size
+                    for path in (ecc_output.lef, ecc_output.lib, ecc_output.gds)
+                )
             case StepEnum.LVS.value:
                 if (
                     ecc_output
@@ -314,7 +315,8 @@ class FlowWorkspace:
             case StepEnum.RCX.value:
                 spef_list = ecc_output.spef if ecc_output else []
                 success = bool(spef_list) and all(
-                    os.path.isfile(spef) and os.path.getsize(spef) > 0 for spef in spef_list
+                    path.is_file() and path.stat().st_size > 0
+                    for path in map(resolve_spef, spef_list)
                 )
             case (
                 SkippableStepEnum.TIMING_OPT.value
@@ -353,6 +355,10 @@ class FlowWorkspace:
             case _:
                 if os.path.exists(output.def_ or "") and os.path.exists(output.verilog or ""):
                     success = True
+        if success and ecc_output and ecc_output.db:
+            bundle = Path(ecc_output.db)
+            if bundle.suffix == ".edb":
+                return bundle.is_file() or self._uses_openroad_placement_db(workspace_step)
         if success and workspace_step.name in _GEOMETRY_SNAPSHOT_STEPS:
             geometry_manifest = ecc_output.geometry_manifest if ecc_output else None
             # Both the worker response and the parent's completion transaction use this gate.
@@ -400,7 +406,11 @@ class FlowWorkspace:
                 eda=step["tool"],
                 input_def=inputs.def_,
                 input_verilog=inputs.verilog,
-                input_db=inputs.db,
+                **database_arguments(
+                    step["tool"],
+                    selected=inputs.golden_verilog if step["tool"] in LEC_STEP_TOOLS else inputs.db,
+                    physical_db=inputs.db,
+                ),
                 input_gds=inputs.gds,
                 step_directory=Path(self.workspace.directory) / recorded_step_directory(step),
                 initialize_config=initialize_config,

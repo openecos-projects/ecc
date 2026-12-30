@@ -1,5 +1,6 @@
 """Worker-only ECC native binding initialization and capability checks."""
 
+from collections.abc import Container
 from importlib import import_module
 
 from chipcompiler.data.flow.catalog import build_default_flow_catalog
@@ -8,20 +9,19 @@ from chipcompiler.runtime.spi.tool import ProbeReport
 
 from .native_guard import install_native_crash_guard
 
-# These are native entry points, not ECCToolsModule wrapper names. Check only
-# the requested capability so one missing optional component cannot block others.
+# The binding builds Database.run_* from the same supported_tools registry.
 _REQUIRED = {
-    "floorplan.init@1": ("init_fp", "run_simple_fp", "run_fp", "destroy_fp"),
-    "placement.macro@1": ("init_fp", "run_macro_placement", "destroy_fp"),
-    "clock.tree@1": ("run_cts",),
-    "routing.detailed@1": ("init_rt", "run_rt", "destroy_rt"),
-    "physical.filler@1": ("init_mj", "insert_filler", "destroy_mj"),
-    "extraction.parasitics@1": ("init_rcx", "run_rcx"),
-    "timing.signoff@1": ("init_sta", "run_sta", "destroy_sta"),
-    "verification.drc@1": ("init_drc", "run_drc", "destroy_drc"),
-    "verification.lvs@1": ("init_lvs", "run_lvs", "destroy_lvs"),
-    "power.analysis@1": ("init_pw", "run_pw", "destroy_pw"),
-    "power.emir@1": ("init_emir", "run_emir", "destroy_emir"),
+    "floorplan.init@1": "fp",
+    "placement.macro@1": "fp",
+    "clock.tree@1": "cts",
+    "routing.detailed@1": "rt",
+    "physical.filler@1": "mj",
+    "extraction.parasitics@1": "rcx",
+    "timing.signoff@1": "sta",
+    "verification.drc@1": "drc",
+    "verification.lvs@1": "lvs",
+    "power.analysis@1": "pw",
+    "power.emir@1": "emir",
 }
 _STEP_CAPABILITIES = {
     **{
@@ -37,25 +37,24 @@ _STEP_CAPABILITIES = {
 
 
 def probe_capability(binding: object, capability: str) -> ProbeReport:
-    """Inspect a loaded binding without calling native code or loading a provider."""
-    symbols = _REQUIRED.get(capability)
-    if symbols is None:
-        return ProbeReport(
-            available=False, tool_id="ecc", reason=f"Unknown ECC capability {capability}"
-        )
-    required = ("install_crash_handler_fd", *symbols)
-    missing = [name for name in required if not callable(getattr(binding, name, None))]
-    if missing:
-        return ProbeReport(
-            available=False,
-            tool_id="ecc",
-            reason=f"ECC binding lacks {capability} symbols: {', '.join(missing)}",
-        )
-    return ProbeReport(available=True, tool_id="ecc")
+    """Check the loaded extension's registry without starting a solver."""
+    tool = _REQUIRED.get(capability)
+    supported = getattr(getattr(binding, "eccdb", None), "supported_tools", None)
+    if tool is None:
+        reason = f"Unknown ECC capability {capability}"
+    elif not callable(getattr(binding, "install_crash_handler_fd", None)):
+        reason = "ECC binding lacks install_crash_handler_fd"
+    elif not callable(supported):
+        reason = "ECC binding lacks eccdb.supported_tools"
+    elif not isinstance(tools := supported(), Container) or tool not in tools:
+        reason = f"ECC binding lacks {capability} tool: {tool}"
+    else:
+        return ProbeReport(available=True, tool_id="ecc")
+    return ProbeReport(available=False, tool_id="ecc", reason=reason)
 
 
 def prepare_worker_binding(step: str) -> None:
-    """Protect the binding before iDB setup, including when ECC supplies another tool's DB."""
+    """Protect the binding before EccDB setup, including when ECC supplies another tool's DB."""
     if not is_in_step_worker():
         raise RuntimeError("ECC native initialization requires a step worker")
     binding = import_module("ecc_tools_bin.ecc_py")

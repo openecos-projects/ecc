@@ -35,6 +35,7 @@ from chipcompiler.tools.ecc.execution.antenna import (
     antenna_coverage,
     antenna_diagnostics,
     read_antenna_check,
+    read_antenna_repair,
 )
 from chipcompiler.tools.ecc.gds_merge import (
     gds_completeness_item,
@@ -193,21 +194,37 @@ def _antenna_repair_item(workspace: Workspace, step: WorkspaceStep) -> dict:
     data_dir = step.data.workdir_for(step.name)
     root = step.directory or (data_dir.parents[1] if data_dir else None)
     repair_json = resolve_antenna_repair_step(root) if root else None
-    repaired = repair_json is not None and repair_json.is_file()
+    if data_dir and repair_json and not repair_json.is_file():
+        repair_json = data_dir / "antenna_repairer" / "antenna_repair.step.json"
+    result = read_antenna_repair(repair_json)
+    if result is None:
+        summary = "Antenna repair has no valid result. Review the final antenna check."
+    elif not result["coverage_complete"]:
+        summary = (
+            "Antenna repair coverage is incomplete or unknown. Review the final antenna check."
+        )
+    elif (
+        not result["violations_before"]
+        and not result["diodes_inserted"]
+        and not result["violations_after"]
+    ):
+        summary = "No antenna violations before filler insertion. No diodes needed."
+    else:
+        summary = (
+            f"Antenna violations before and after repair: {result['violations_before']} and "
+            f"{result['violations_after']}. Diodes inserted: {result['diodes_inserted']}."
+        )
     return checklist_item(
         item_id="quality.antenna.repair",
         step=step.name,
         category="quality",
         owner="checklist",
         policy="warn",
-        state="pass" if repaired else "warning",
+        state="pass"
+        if result and result["coverage_complete"] and not result["violations_after"]
+        else "warning",
         title="Antenna repair",
-        summary=(
-            "Antenna diodes and stubs were inserted before the signoff checkers ran."
-            if repaired
-            else "Antenna repair did not record a result; the antenna check reports "
-            "the remaining violations."
-        ),
+        summary=summary,
         source={"kind": "output", "path": path_text(workspace, repair_json)},
     )
 
@@ -313,17 +330,17 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
             ("json", "LVS JSON", getattr(step.feature, "step", None)),
         )
     elif step.name == StepEnum.RCX.value:
-        spefs = getattr(step.output, "spef", []) or []
-        files = [Path(path) for path in spefs] if isinstance(spefs, list) else []
-        if step.output.dir:
-            from chipcompiler.data.artifacts.spef import spef_logical_stem
-            from chipcompiler.storage.artifacts.spef import published_spefs
+        from ..rcx_artifacts import checked_rcx_outputs, published_rcx_summary_path
 
-            found = published_spefs(Path(step.output.dir))
-            files = list({spef_logical_stem(p): p for p in (*files, *found)}.values())
-        state = (
-            "pass" if files and all(file_state(path)[0] == "pass" for path in files) else "failed"
-        )
+        declared = [Path(path) for path in (getattr(step.output, "spef", None) or []) if path]
+        try:
+            files = checked_rcx_outputs(
+                step.output.dir, declared, summary=published_rcx_summary_path(workspace, step)
+            )
+            state = "pass" if files else "failed"
+        except (ValueError, OSError):
+            files = declared
+            state = "failed"
         return [
             checklist_item(
                 item_id="artifact.rcx.spef_outputs",
@@ -336,7 +353,7 @@ def _step_artifact_items(workspace: Workspace, step: WorkspaceStep) -> list[dict
                 summary=(
                     f"{len(files)} current SPEF output files are present."
                     if state == "pass"
-                    else "Current RCX SPEF output files are missing or empty."
+                    else "Current RCX SPEF outputs are missing, inconsistent or unreadable."
                 ),
                 source={"kind": "output", "path": path_text(workspace, step.output.dir)},
                 evidence=[{"kind": "output", "path": path_text(workspace, path)} for path in files],

@@ -5,7 +5,6 @@ import pytest
 
 from chipcompiler.data import EccStep, StateEnum, StepEnum, Workspace
 from chipcompiler.tools.ecc.cts_outputs import CtsOutputs, collect_cts_outputs
-from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
 
 
@@ -20,14 +19,20 @@ class CtsExportCase:
             feature_cts_eval=Mock(return_value=True),
             cts_timing_feature=Mock(return_value={}),
         )
-        self.module = ECCToolsModule.__new__(ECCToolsModule)
-        self.module.ecc = self.native
+        self.module = Mock(
+            ecc=self.native,
+            report_cts=self.native.cts_report,
+            feature_cts_map=self.native.feature_cts_eval,
+        )
         self.subflow = Mock()
         self.recover = Mock(return_value=True)
 
     def collect(self, *, status=None, run_ok=True, report_status=None):
         if status is not None or report_status is not None:
             self.native.cts_last_status = Mock(side_effect=[status, report_status])
+        self.module.cts_last_status = getattr(self.native, "cts_last_status", None)
+        self.module.feature_cts_timing = getattr(self.native, "cts_timing_feature", None)
+        self.module.clock_tree_graph = getattr(self.native, "cts_clock_graph", None)
         return collect_cts_outputs(
             self.workspace,
             self.step,

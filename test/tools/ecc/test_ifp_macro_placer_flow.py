@@ -13,6 +13,7 @@ from chipcompiler.data.workspace import init_workspace_config, refresh_workspace
 from chipcompiler.rtl2gds.builder import build_flow_range
 from chipcompiler.tools import ecc, eda
 from chipcompiler.tools.ecc import runner
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 from chipcompiler.utility import json_read
 
 PROTECTION = {"adaptive_halo_spacing", "dynamic_halo", "sole_layer_blockage"}
@@ -20,7 +21,8 @@ PROTECTION = {"adaptive_halo_spacing", "dynamic_halo", "sole_layer_blockage"}
 
 @pytest.fixture
 def native(monkeypatch):
-    module = Mock(spec=ecc.ECCToolsModule)
+    module = Mock(spec=EccDbModule)
+    module.eccdb_database = Mock()
     monkeypatch.delenv("ECOS_CRASH_PIPE_FD", raising=False)
     module.get_ecc.return_value.install_crash_handler.return_value = True
     module.run_macro_placement.return_value = True
@@ -83,7 +85,7 @@ def test_default_ifp_floorplan_flow(tmp_path, monkeypatch, native):
         assert placer["file_path"] == location
 
 
-def test_manual_macro_placement_preserves_static_floorplan(tmp_path, native):
+def test_manual_macro_placement_preserves_static_floorplan(tmp_path, native, monkeypatch):
     workspace = _workspace(tmp_path)
     shared = workspace.config["floorplan"]
     tcl = workspace.config["macro_location"]
@@ -112,9 +114,41 @@ def test_manual_macro_placement_preserves_static_floorplan(tmp_path, native):
         "placements": [{"instance": "ram", "x": 5, "y": 6, "orientation": "R0"}]
     }
     refresh_workspace_config(workspace)
+    apply = Mock()
+    monkeypatch.setattr("chipcompiler.tools.ecc.macro_placement.apply_manual_placements", apply)
     assert eda._run_step(workspace, macro, native).status == "ok"
+    module_guard = native.get_ecc.return_value.install_crash_handler
+    module_guard.assert_called_once()
+    assert module_guard.call_args.args == ("", True)
+    apply.assert_called_once_with(
+        native.eccdb_database, workspace.parameters.data["macro"]["placements"]
+    )
     native.run_macro_placement.assert_called_once_with()
     assert_static_post()
-    guard = native.get_ecc.return_value.install_crash_handler
-    guard.assert_called_once()
-    assert guard.call_args.args == ("", True)
+
+
+@pytest.mark.parametrize("reason", ["manual_tcl_only", "save_failed"])
+def test_failed_macro_placement_preserves_previous_handoff(tmp_path, native, monkeypatch, reason):
+    from chipcompiler.data.workspace.macro_location import (
+        ifp_macro_placement_provenance_path,
+        record_ifp_macro_placement_provenance,
+    )
+
+    workspace = _workspace(tmp_path)
+    step = eda.create_step(workspace, "macro_placement", "ecc", None, None)
+    assert isinstance(step, EccStep)
+    tcl = workspace.config["macro_location"]
+    tcl.write_text("placeInstance ram 9 8 R90\n")
+    record_ifp_macro_placement_provenance(workspace)
+    sidecar = ifp_macro_placement_provenance_path(workspace)
+    assert sidecar is not None
+    before = tcl.read_bytes(), sidecar.read_bytes()
+    if reason == "manual_tcl_only":
+        workspace.parameters.data["macro"] = {"manual_placement": True}
+    else:
+        monkeypatch.setattr(runner, "save_data", Mock(return_value=False))
+
+    assert not runner.run_macro_placement(workspace, step, native)
+    if reason == "manual_tcl_only":
+        native.run_macro_placement.assert_not_called()
+    assert (tcl.read_bytes(), sidecar.read_bytes()) == before

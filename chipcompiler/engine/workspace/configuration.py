@@ -1,4 +1,5 @@
 from copy import deepcopy
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -102,6 +103,11 @@ def apply_workspace_parameters(
     target = Path(target_directory).expanduser().resolve()
     if not target.is_dir():
         raise WorkspaceLifecycleError("workspace_missing", f"Workspace not found: {target}")
+    from .macro_snapshot import macro_snapshot_paths
+
+    publish_macros = commit_step_output and (
+        "macro.placements" in sets or "macro.placements" in unsets
+    )
     return _run_file_transaction(
         target,
         lambda: _apply_workspace_parameters(
@@ -114,6 +120,7 @@ def apply_workspace_parameters(
             command_id=command_id,
             revision_pinned=revision_pinned,
         ),
+        extra_paths=macro_snapshot_paths(target) if publish_macros else (),
     )
 
 
@@ -228,6 +235,13 @@ def _apply_workspace_parameters(
                 {"step": first_step, "state": selected.get("state") if selected else None},
             )
 
+    from .macro_snapshot import publish_macro_snapshot
+
+    previous_names = None
+    if commit_step_output and "macro.placements" in (set_keys | unset_keys):
+        from chipcompiler.data.workspace.macro_location import macro_placements
+
+        previous_names = {entry["instance"] for entry in macro_placements(workspace)}
     mode_changing = any(
         schemas[parameter].param == "floorplan.io_placer.mode" for parameter in normalized_sets
     )
@@ -244,9 +258,11 @@ def _apply_workspace_parameters(
         if restored is not None:
             changes.append((schemas[parameter], restored[0]))
 
-    if not changes:
-        if commit_step_output and "macro.placements" in (set_keys | unset_keys):
-            _verify_published_macro_location(workspace)
+    repair = False
+    if not changes and previous_names is not None:
+        _verify_published_macro_location(workspace)
+        repair = publish_macro_snapshot(workspace, previous_names)
+    if not changes and not repair:
         write_workspace_command(
             target,
             command_id,
@@ -273,8 +289,10 @@ def _apply_workspace_parameters(
     refresh_workspace_config(workspace)
     sync_flow_options_projection(workspace, persist=True)
     _prune_macro_location_after_write(workspace, set_keys)
-    if commit_step_output and "macro.placements" in (set_keys | unset_keys):
+    if previous_names is not None:
         _verify_published_macro_location(workspace)
+        if not repair:
+            publish_macro_snapshot(workspace, previous_names)
     if first_step is None:
         updated = refresh_engineering_snapshot(
             workspace,
@@ -644,8 +662,10 @@ def _public_parameter_record(workspace: Any, schema, step: str) -> dict[str, Any
     return record
 
 
-def _run_file_transaction(target: Path, apply):
-    transaction = WorkspaceFileTransaction.begin(target, _workspace_file_paths(target))
+def _run_file_transaction(target: Path, apply, *, extra_paths=()):
+    transaction = WorkspaceFileTransaction.begin(
+        target, chain(_workspace_file_paths(target), extra_paths)
+    )
     try:
         result = apply()
         transaction.commit()

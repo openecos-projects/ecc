@@ -39,6 +39,8 @@ from chipcompiler.tools.ecc.qor_gates import (
 )
 from chipcompiler.utility import json_read
 
+from ..execution.antenna import read_antenna_check, unverified_antenna_zero
+
 
 def _drc_rule_display_name(rule: str) -> str:
     characters = []
@@ -329,7 +331,7 @@ def build_qor_metrics_payload(
             details.append(detail)
         else:
             invalid_detail_ids.append(detail["id"])
-    payload = {
+    payload: dict = {
         "schema_version": 3,
         "analysis_revision": QOR_ANALYSIS_REVISION,
         "tool": step.tool,
@@ -346,6 +348,10 @@ def build_qor_metrics_payload(
             "invalid_detail_ids": sorted(set(invalid_detail_ids)),
         },
     }
+    if step.name == StepEnum.ANTENNA_CHECK.value and unverified_antenna_zero(
+        read_antenna_check(step.feature.step)
+    ):
+        payload["integrity"]["unverified_metric_ids"] = ["antenna_violation_count"]
     add_run_facts(step, payload)
     return payload
 

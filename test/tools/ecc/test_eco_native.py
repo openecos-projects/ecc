@@ -1,7 +1,7 @@
 """Python-to-native interface tests for declarative buffer insertion.
 
 The LEF/DEF/Liberty fixture is synthetic (not foundry data): a run verifies
-execution and data handling of the public ECO surface against the real idb
+execution and data handling of the public ECO surface against the real EccDB
 primitives in the pinned ecc-tools wheel. Connectivity and inventory
 snapshots come from the native netlist writer, so a rejected or rolled-back
 edit must leave the written netlist byte-identical.
@@ -150,11 +150,10 @@ def ecc(tmp_path):
         encoding="utf-8",
     )
     module = ECCToolsModule()
-    module.reset_data()
     module.init_techlef(str(tech_lef))
     module.init_lefs([str(cells_lef)])
     assert module.read_def(str(top_def))
-    assert module.ecc.lib_init([str(liberty)])
+    module.liberty_files = [str(liberty)]
     try:
         yield module, tmp_path
     finally:

@@ -30,17 +30,22 @@ def test_check_step_result_synthesis_uses_common_verilog(tmp_path):
     assert EngineFlow(Workspace(directory=tmp_path)).check_step_result(step) is True
 
 
-def test_check_step_result_harden_reads_ecc_only_lef_lib(tmp_path):
+def test_check_step_result_harden_requires_lef_lib_gds(tmp_path):
     lef = tmp_path / "gcd.lef"
     lib = tmp_path / "gcd.lib"
-    lef.write_text("")
-    lib.write_text("")
-    step = EccStep(name=StepEnum.HARDEN.value, output=EccOutput(lef=lef, lib=lib))
+    gds = tmp_path / "gcd.gds"
+    gds.write_bytes(b"GDS")
+    lef.write_text("LEF")
+    lib.write_text("LIB")
+    step = EccStep(name=StepEnum.HARDEN.value, output=EccOutput(lef=lef, lib=lib, gds=gds))
     assert EngineFlow(Workspace(directory=tmp_path)).check_step_result(step) is True
+    gds.unlink()
+    assert not EngineFlow(Workspace(directory=tmp_path)).check_step_result(step)
+    gds.write_bytes(b"GDS")
     # missing lib -> not success
     step_missing = EccStep(
         name=StepEnum.HARDEN.value,
-        output=EccOutput(lef=lef, lib=tmp_path / "missing.lib"),
+        output=EccOutput(lef=lef, lib=tmp_path / "missing.lib", gds=gds),
     )
     assert EngineFlow(Workspace(directory=tmp_path)).check_step_result(step_missing) is False
 

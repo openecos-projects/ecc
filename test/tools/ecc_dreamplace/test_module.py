@@ -428,7 +428,7 @@ def test_build_params_accepts_ecc_geometry_only_placement(tmp_path):
 
     params = module._build_params(FakeParams, mode=DreamplaceRunMode.PLACEMENT)
 
-    assert params.place_io_engine == "ecc"
+    assert params.place_io_engine == "eccdb"
     assert not hasattr(params, "design_inputs")
 
 
@@ -461,7 +461,7 @@ def test_build_params_resolves_ecc_timing_inputs(tmp_path):
 
     params = module._build_params(FakeParams, mode=DreamplaceRunMode.PLACEMENT)
 
-    assert params.place_io_engine == "ecc"
+    assert params.place_io_engine == "eccdb"
     assert params.with_sta == 1
     assert params.design_inputs["def"] == tmp_path / "input.def"
     assert params.design_inputs["verilog"] == tmp_path / "input.v"
@@ -592,4 +592,5 @@ def test_routability_only_placement_keeps_timing_inactive(tmp_path, minimal_ics5
     assert not hasattr(params, "design_inputs")
     assert {key: getattr(params, key) for key in disabled} == dict.fromkeys(disabled, 0)
     assert params.routability_opt_flag == params.l_shape_routability_flag == 1
+    assert params.place_io_engine == "eccdb"
     assert params.fast_egr_l_shape_flag == params.fast_egr_area_adjust_flag == 1

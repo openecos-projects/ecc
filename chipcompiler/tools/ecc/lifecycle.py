@@ -1,6 +1,7 @@
 """Shared native tool init/run/destroy and save-stage helpers."""
 
 from collections.abc import Callable
+from contextlib import contextmanager
 
 from chipcompiler.data.types import StateEnum
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
@@ -44,3 +45,13 @@ def finalize_save_stage(
     if on_saved is not None:
         on_saved()
     return True
+
+
+@contextmanager
+def record_native_failure(subflow: EccSubFlow, *stages: EccSubFlowEnum):
+    try:
+        yield
+    except Exception:
+        for stage in stages:
+            subflow.update_step(step_name=stage.value, state=StateEnum.Imcomplete)
+        raise

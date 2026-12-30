@@ -150,10 +150,19 @@ def test_pretty_renderers_do_not_expose_removed_commands():
         assert (command, OutputMode.TEXT) not in renderers.RENDERERS
 
 
-def test_production_code_does_not_import_inspection_step_config():
-    package_root = Path(__file__).parents[2] / "chipcompiler"
+def _production_sources():
+    root = Path(__file__).parents[2] / "chipcompiler"
+    for child in root.iterdir():
+        if child.name == "thirdparty":
+            continue
+        if child.is_dir():
+            yield from child.rglob("*.py")
+        elif child.suffix == ".py":
+            yield child
 
-    for source_path in package_root.rglob("*.py"):
+
+def test_production_code_does_not_import_inspection_step_config():
+    for source_path in _production_sources():
         source = source_path.read_text()
         assert "chipcompiler.cli.inspection.step_config" not in source, source_path
 
@@ -176,13 +185,12 @@ def test_cli_does_not_import_workspace_config_metadata_maps():
 
 
 def test_production_code_does_not_import_removed_inspection_modules():
-    package_root = Path(__file__).parents[2] / "chipcompiler"
     forbidden_imports = (
         "chipcompiler.cli.inspection.artifacts",
         "chipcompiler.cli.inspection.diagnose",
     )
 
-    for source_path in package_root.rglob("*.py"):
+    for source_path in _production_sources():
         source = source_path.read_text()
         for name in forbidden_imports:
             assert name not in source, source_path

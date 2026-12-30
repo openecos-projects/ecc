@@ -12,7 +12,11 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, TypeGuard
 
-from chipcompiler.data.artifacts.names import GEOMETRY_MANIFEST_PATH, STA_REPORT_FILENAMES
+from chipcompiler.data.artifacts.names import (
+    GEOMETRY_MANIFEST_PATH,
+    STA_REPORT_FILENAMES,
+    SUBFLOW_FILENAME,
+)
 from chipcompiler.data.artifacts.power import power_report_source_path, step_power_summary_path
 from chipcompiler.data.step import recorded_step_directory
 from chipcompiler.data.types import LEC_STEP_TOOLS
@@ -113,10 +117,15 @@ def collect_workspace_projections(workspace: Any, workspace_id: str) -> dict[str
                     root=root,
                 )
             )
+        output_dir = step_dir / "output"
         if design:
+            image = output_dir / f"{design}_{step_id}.png"
+            thumbnail = output_dir / "thumbnail.png"
+            if not image.is_file() and thumbnail.is_file():
+                image = thumbnail
             artifacts.append(
                 _artifact_ref(
-                    step_dir / "output" / f"{design}_{step_id}.png",
+                    image,
                     workspace_id=workspace_id,
                     step_id=step_id,
                     kind="layout_image",
@@ -134,7 +143,8 @@ def collect_workspace_projections(workspace: Any, workspace_id: str) -> dict[str
                             root=root,
                         )
                     )
-        geometry = step_dir / "output" / GEOMETRY_MANIFEST_PATH
+        bundle = output_dir / "design.edb"
+        geometry = bundle if bundle.is_file() else output_dir / GEOMETRY_MANIFEST_PATH
         materializable = (
             succeeded and not geometry.is_file() and is_geometry_artifact_ready(geometry)
         )
@@ -150,7 +160,7 @@ def collect_workspace_projections(workspace: Any, workspace_id: str) -> dict[str
         artifacts.append(layout)
         artifacts.append(
             _artifact_ref(
-                step_dir / "subflow.json",
+                step_dir / SUBFLOW_FILENAME,
                 workspace_id=workspace_id,
                 step_id=step_id,
                 kind="subflow",

@@ -23,30 +23,40 @@ def test_irt_contract_matches_native_pin_and_consumers():
 
 def test_generator_requires_the_json_parser_and_native_config_reader():
     parser = """
-bool initRTConfigMapByJSON()
-{
-    value = ecc::getJsonData(json, {"RT", "-used"});
-    config_map["-used"] = value;
-    value = ecc::getJsonData(json, {"RT", "-parsed_only"});
-    config_map["-parsed_only"] = value;
+bool isFrontendKey() { return plain == "work_dir";
 }
-bool initERTConfigMapByJSON()
+Json mergedToolOptions() { return toolSection(config_root, tool);
+}
+ConfigMap configMapFromJson()
 {
-    value = ecc::getJsonData(json, {"RT", "-different_tool"});
-    config_map["-different_tool"] = value;
+    if (isFrontendKey(it.key())) { continue; }
+    if (isIntegerOption(key)) result[key] = jsonInt32(value, key);
+    else result[key] = value.get<std::string>();
+}
+void runRt()
+{
+    interface.initRT(config);
+}
+void runTool()
+{
+    const Json options = mergedToolOptions(config, tool, options_json);
+    auto native_options = options;
+    const ConfigMap tool_config = configMapFromJson(native_options);
+    if (tool == "rt") { runRt(context, options, tool_config); }
 }
 """
     native = """
 void RTInterface::wrapConfig()
 {
     a = RTUTIL.getConfigValue<int32_t>(config_map, "-used", 0);
-    b = RTUTIL.getConfigValue<int32_t>(config_map, "-different_tool", 0);
-    c = RTUTIL.getConfigValue<int32_t>(config_map, "-native_only", 0);
+    b = RTUTIL.getConfigValue<std::string>(config_map, "-work_dir", "");
 }
 """
     assert generator.options(parser, native) == ["-used"]
     with pytest.raises(ValueError):
-        generator.options(parser.replace('config_map["-used"]', 'config_map["-renamed"]'), native)
+        generator.options(
+            parser.replace("interface.initRT(config)", "interface.initRT({})"), native
+        )
 
 
 @pytest.mark.parametrize(

@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -7,6 +8,7 @@ from chipcompiler.cli import main as cli_main
 from chipcompiler.cli.command_handlers import chipview
 from chipcompiler.cli.core.inputs import ChipviewInput, OutputOptions, ProjectOptions
 from chipcompiler.cli.core.types import CommandContext, OutputMode
+from test.data.bundle import bundle_directory
 from test.flow_fixture import current_flow_document
 from test.geometry_fixture import V2_COUNTS, V2_FILES, write_manifest
 
@@ -66,6 +68,45 @@ def test_materialize_only_cli_json_without_viewer(tmp_path, manifest_stubs, caps
         "disk_bytes": result["disk_bytes"],
         "timings_ms": result["timings_ms"],
     }
+
+
+def test_materialize_only_prefers_bundle_over_legacy_geometry(tmp_path):
+    from dataclasses import replace
+
+    workspace = _workspace(tmp_path)
+    bundle = workspace / "routing_ecc/output/design.edb"
+    bundle.write_bytes(bundle_directory())
+    (bundle.parent / "geometry/headless.json").write_text("obsolete")
+    result = chipview.chipview(replace(_input(), materialize_only=True), _context(workspace))
+
+    assert result.exit_code == 0
+    (record,) = result.records
+    assert record == {
+        "eccdb": str(bundle),
+        "cache_hit": True,
+        "disk_bytes": bundle.stat().st_size,
+        "timings_ms": record["timings_ms"],
+    }
+
+
+def test_materialize_only_reports_missing_published_bundle(tmp_path):
+    from dataclasses import replace
+
+    from chipcompiler.data.handshake import DesignFiles, load_response, write_response
+    from test.flow_fixture import publish_response
+
+    workspace = _workspace(tmp_path)
+    directory = workspace / "routing_ecc"
+    bundle = directory / "output/design.edb"
+    publish_response(workspace, directory.name)
+    response = load_response(directory)
+    assert response is not None
+    write_response(directory, replace(response, design=DesignFiles(db=bundle)))
+
+    result = chipview.chipview(replace(_input(), materialize_only=True), _context(workspace))
+
+    assert result.exit_code != 0
+    assert result.records[0]["reason"] == f"Missing ECCDB snapshot: {bundle}"
 
 
 def test_materialize_only_cold_cli_uses_declared_workspace_def(
@@ -229,11 +270,66 @@ def test_chipview_rejects_unsafe_or_ambiguous_v2_paths(tmp_path, invalid_path):
     assert "instances" in result.records[0]["reason"]
 
 
+def test_chipview_rejects_symlinked_bundle(tmp_path):
+    workspace = _workspace(tmp_path)
+    target = tmp_path / "external.edb"
+    target.write_bytes(bundle_directory(0x000F))
+    bundle = workspace / "routing_ecc/output/design.edb"
+    bundle.symlink_to(target)
+
+    result = chipview.chipview(_input(), _context(workspace))
+
+    assert result.exit_code != 0
+    record = result.records[0]
+    assert (record["error"], record["manifest"], record["reason"]) == (
+        "chipview_geometry_invalid",
+        str(bundle),
+        "Unsafe ECCDB snapshot",
+    )
+
+
+def test_chipview_rejects_truncated_bundle(tmp_path):
+    workspace = _workspace(tmp_path)
+    bundle = workspace / "routing_ecc/output/design.edb"
+    bundle.write_bytes(bundle_directory(0x000F)[:-1])
+
+    result = chipview.chipview(_input(), _context(workspace))
+
+    assert result.exit_code != 0
+    record = result.records[0]
+    assert (record["error"], record["manifest"]) == ("chipview_geometry_invalid", str(bundle))
+    assert "TOC" in record["reason"]
+
+
 # A directory or the step name selects the step.
-@pytest.mark.parametrize("version", [1, 2])
-@pytest.mark.parametrize("selector", ["routing_ecc", "routing"])
-def test_chipview_launches_viewer_with_geometry_manifest(tmp_path, monkeypatch, selector, version):
-    workspace = _workspace(tmp_path, version=version)
+@pytest.mark.parametrize(
+    ("step", "selector", "binary", "version"),
+    [
+        ("routing", "routing_ecc", False, 1),
+        ("routing", "routing_ecc", False, 2),
+        ("routing", "routing", False, 1),
+        ("routing", "routing", False, 2),
+        ("routing", "routing_ecc", True, 2),
+        ("routing", "routing", True, 2),
+        ("drc", "drc", True, 2),
+    ],
+)
+def test_chipview_launches_viewer_with_saved_geometry(
+    tmp_path, monkeypatch, step, selector, binary, version
+):
+    workspace = _workspace(tmp_path, step=step, version=version)
+    output = workspace / f"{step}_ecc" / "output"
+    drc_data = output.parent / "feature" / "drc.step.json"
+    if step == "drc":
+        drc_data.parent.mkdir()
+        drc_data.write_text('{"drc": {"number": 0, "distribution": {}}}')
+    if binary:
+        artifact = output / "design.edb"
+        artifact.write_bytes(bundle_directory())
+        flag = "--eccdb"
+    else:
+        artifact = output / "geometry" / "geometry.manifest"
+        flag = "--manifest"
     viewer = tmp_path / "chip-viewer-native"
     viewer.write_text("#!/bin/sh\n", encoding="utf-8")
     viewer.chmod(0o755)
@@ -260,53 +356,37 @@ def test_chipview_launches_viewer_with_geometry_manifest(tmp_path, monkeypatch, 
     record = result.records[0]
     assert record["status"] == "started"
     assert record["viewer_source"] == "ECOS_CHIP_VIEWER_BIN"
-    manifest = workspace / "routing_ecc/output/geometry/geometry.manifest"
-    assert calls[0][0][:3] == [str(viewer), "--manifest", str(manifest)]
-    assert calls[0][0][-2:] == ["--mode", "view"]
+    assert calls[0][0][:3] == [str(viewer), flag, str(artifact)]
+    assert calls[0][0][3:5] == ["--mode", "view"]
+    if step == "drc":
+        assert calls[0][0][5:7] == ["--drc-data", str(drc_data)]
 
 
 @pytest.mark.parametrize(
-    "step,sidecars",
-    [
-        (
-            "drc",
-            {"--drc-data": "output/geometry/check.bin", "--drc-statis": "analysis/drc_statis.csv"},
-        ),
-        (
-            "antenna_check",
-            {
-                "--antenna-data": "feature/antenna_check.step.json",
-                "--antenna-statis": "analysis/antenna_statis.csv",
-            },
-        ),
-        ("lvs", {"--lvs-data": "feature/lvs.step.json"}),
-        ("sta", {"--sta-feature-dir": "feature"}),
-    ],
+    ("domain", "chunk", "embedded"), [(4, 0x000E, True), (4, 0x000F, False), (3, 0x000E, False)]
 )
-def test_chipview_launches_with_step_sidecars(tmp_path, monkeypatch, step, sidecars):
-    workspace = _workspace(tmp_path, step=step)
-    root = workspace / f"{step}_ecc"
-    for flag, relative in sidecars.items():
-        path = root / relative
-        if flag == "--sta-feature-dir":
-            path.mkdir()
-        else:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.touch()
-    if step == "drc":
-        with (root / "output/geometry/geometry.manifest").open("a") as stream:
-            stream.write("drc=check.bin\n")
-    monkeypatch.setattr(chipview, "_resolve_viewer", lambda env: (Path("viewer"), "test"))
+def test_chipview_drc_uses_summary_only_without_embedded_drc(
+    tmp_path, monkeypatch, domain, chunk, embedded
+):
+    workspace = _workspace(tmp_path, step="drc")
+    step = workspace / "drc_ecc"
+    bundle = step / "output/design.edb"
+    bundle.write_bytes(bundle_directory(chunk, domain=domain))
+    report = step / "feature/drc.step.json"
+    stats = step / "analysis/drc_statis.csv"
+    for path in (report, stats):
+        path.parent.mkdir()
+        path.touch()
+    monkeypatch.setattr(chipview, "_resolve_viewer", lambda env: (tmp_path / "viewer", "test"))
     monkeypatch.setattr(chipview, "_require_display", lambda: None)
-    calls = []
-
-    def launch(viewer, args, directory):
-        calls.append(args)
-        return {}
-
+    launch = Mock(return_value={})
     monkeypatch.setattr(chipview, "_launch_viewer", launch)
-    assert chipview.chipview(_input(step), _context(workspace)).exit_code == 0
-    (args,) = calls
-    assert {flag: args[args.index(flag) + 1] for flag in sidecars} == {
-        flag: str(root / relative) for flag, relative in sidecars.items()
-    }
+
+    result = chipview.chipview(_input("drc"), _context(workspace))
+
+    assert result.exit_code == 0
+    expected = ["--eccdb", str(bundle), "--mode", "view"]
+    if not embedded:
+        expected.extend(["--drc-data", str(report)])
+    expected.extend(["--drc-statis", str(stats), "--map-root", str(report.parent)])
+    launch.assert_called_once_with(tmp_path / "viewer", expected, workspace)

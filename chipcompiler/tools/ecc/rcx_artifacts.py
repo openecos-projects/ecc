@@ -12,18 +12,20 @@ from pathlib import Path
 
 from chipcompiler.data.step import STEP_DIRECTORIES
 from chipcompiler.data.step.cleanup import unlink_owned_file, validated_step_subdir
+from chipcompiler.data.step.spef import read_spef_text, resolve_spef
 from chipcompiler.data.types import StepEnum, ToolName
 from chipcompiler.data.workspace.layout import EccStep
 from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
-from chipcompiler.utility.compressed_io import link_or_copy_atomic, verify_gzip_file
+from chipcompiler.utility.compressed_io import link_or_copy_atomic
 from chipcompiler.utility.path import path_is_within
 
 from .spef_io import (
     RCX_SUMMARY_FILENAME,
     find_spef_files,
     load_rcx_summary,
+    ordered_spefs,
+    published_spefs,
     spef_candidates,
-    spef_logical_stem,
     verify_spef_against_summary,
 )
 
@@ -85,6 +87,64 @@ def wipe_stale_spef_artifacts(data_dir: Path) -> None:
         stale_path.unlink(missing_ok=True)
 
 
+def read_checked_spef_header(path: Path) -> str:
+    """Verify compressed extraction output through its trailer using bounded memory."""
+    # Compressed results must also decode with the RCX metrics reader.
+    # Plain clock-tree headers historically tolerate non-UTF-8 comments.
+    compressed = path.name.endswith(".gz")
+    try:
+        with read_spef_text(path, errors="strict" if compressed else "replace") as stream:
+            header = stream.read(8192)
+            if compressed:
+                # A readable prefix does not validate the gzip CRC or original length.
+                while stream.read(1024 * 1024):
+                    pass
+    except (OSError, EOFError, UnicodeError, zlib.error) as exc:
+        raise ValueError(f"Unreadable SPEF artifact {path}: {exc}") from exc
+    if not header:
+        raise ValueError(f"Empty SPEF artifact {path}")
+    return header
+
+
+def checked_rcx_outputs(
+    directory: Path | None, declared: list[Path], *, summary: Path | None = None
+) -> list[Path]:
+    """Check published files against the step declaration or its successful response."""
+    if directory:
+        from chipcompiler.data.handshake.codec import load_response
+        from chipcompiler.data.handshake.messages import ResponseStatus
+        from chipcompiler.data.types import AnalysisData
+
+        response = load_response(directory.parent)
+        files = published_spefs(directory)
+        if response:
+            accepted = response.outputs.get(AnalysisData.PARASITICS, ())
+            if response.status != ResponseStatus.SUCCESS or set(files) != set(accepted):
+                raise ValueError("RCX output differs from the successful worker response")
+            declared = declared or list(accepted)
+        if not declared:
+            raise ValueError("No published RCX corner list")
+    else:
+        files = [resolve_spef(path) for path in declared]
+    files = ordered_spefs(files, declared)
+    entries = None
+    if summary and (summary.exists() or summary.is_symlink()):
+        entries = load_rcx_summary(summary)
+        if entries.keys() != {path.name for path in files}:
+            raise ValueError("RCX summary does not match the published SPEF set")
+    for plan, path in zip(declared, files, strict=True):
+        # Config paths under data/ declare logical corners. Worker output
+        # paths are exact. Only old plain declarations can upgrade to gzip.
+        exact = plan.parent == directory if directory else plan.suffix == ".gz"
+        if exact and plan != path:
+            raise ValueError("RCX publication format differs from the recorded output")
+        if entries is None:
+            read_checked_spef_header(path)
+        else:
+            verify_spef_against_summary(path, entries)
+    return files
+
+
 def copy_rcx_spef_outputs(workspace: Workspace, step: EccStep) -> bool:
     data_dir, output_dir = resolve_rcx_dirs(workspace, step)
     published_summary = published_rcx_summary_path(workspace, step)
@@ -106,12 +166,7 @@ def copy_rcx_spef_outputs(workspace: Workspace, step: EccStep) -> bool:
         )
         if not sources:
             raise ValueError("RCX extraction produced no SPEF artifacts to publish")
-        expected = {spef_logical_stem(p) for p in declared_paths}
-        if declared_paths and (
-            len(expected) != len(declared_paths)
-            or expected != {spef_logical_stem(p) for p in sources}
-        ):
-            raise ValueError("RCX extraction artifact is missing or unexpected")
+        sources = ordered_spefs(sources, declared_paths)
         if has_summary:
             entries = load_rcx_summary(staged_summary)
             if entries.keys() != {source.name for source in sources}:
@@ -120,10 +175,7 @@ def copy_rcx_spef_outputs(workspace: Workspace, step: EccStep) -> bool:
                 verify_spef_against_summary(source, entries)
         else:
             for source in sources:
-                if source.suffix == ".gz":
-                    verify_gzip_file(source)
-                elif not source.stat().st_size:
-                    raise ValueError(f"Empty RCX SPEF: {source}")
+                read_checked_spef_header(source)
     except (ValueError, OSError, EOFError, zlib.error) as error:
         workspace.logger.error("Invalid RCX SPEF set: %s", error)
         return False
@@ -173,6 +225,7 @@ def copy_rcx_spef_outputs(workspace: Workspace, step: EccStep) -> bool:
         except OSError as exc:
             workspace.logger.warning("Failed to remove RCX artifact %s: %s", path, exc)
 
+    step.output.dir = output_dir
     if isinstance(step.output.spef, list):
         step.output.spef[:] = list(outputs)
     return True
@@ -201,8 +254,11 @@ def relocated_rcx_config(config: Path) -> dict:
     from chipcompiler.utility import json_read_strict
 
     payload = json_read_strict(config)
+    # iRCX uses std::filesystem::absolute(config).parent_path(), including
+    # when the workspace config itself is a symlink to a shared template.
+    base = config.absolute().parent
     for entry in (payload, *payload.get("corners", [])):
         for key in ("process_file", "captab_file", "mapping_file", "output"):
             if entry.get(key):
-                entry[key] = str(config.resolve().parent / entry[key])
+                entry[key] = str(base / entry[key])
     return payload

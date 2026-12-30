@@ -36,11 +36,7 @@ _ARTIFACT_OWNERS = {
     "qor_hotspots.json": {"tools/ecc/builder.py", "tools/yosys/builder.py"},
     "sta_timing_issues.json": {"tools/ecc/builder.py"},
     "geometry.manifest": {"data/artifacts/names.py"},
-    "subflow.json": {
-        "tools/ecc/builder.py",
-        "tools/yosys/builder.py",
-        "tools/kepler_formal/builder.py",
-    },
+    "subflow.json": {"data/artifacts/names.py"},
     "checklist.json": {
         "data/checklist.py",
         "tools/ecc/builder.py",

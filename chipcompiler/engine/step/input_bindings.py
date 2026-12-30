@@ -4,12 +4,14 @@ from collections.abc import Mapping
 from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
+from typing import NotRequired, TypedDict
 
 from chipcompiler.data.handshake.messages import StepRequest
 from chipcompiler.data.step import (
     recorded_step_directory,
     unindexed_step_directory,
 )
+from chipcompiler.data.types import LEC_STEP_TOOLS
 from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.storage.artifacts.handshake import (
@@ -19,6 +21,24 @@ from chipcompiler.storage.artifacts.handshake import (
 from chipcompiler.storage.artifacts.source import DIRECTORY_STEPS as _DIRECTORY_STEPS
 from chipcompiler.storage.artifacts.source import pin_accepted_source
 from chipcompiler.storage.generation.store import PinnedStepSnapshot
+
+
+class _DatabaseArguments(TypedDict):
+    input_db: Path | str | None
+    golden_verilog: NotRequired[Path | str | None]
+
+
+def database_arguments(
+    tool: str, selected: Path | str | None, physical_db: Path | str | None
+) -> _DatabaseArguments:
+    """Pass the LEC reference explicitly, even when no routed database exists."""
+    if tool not in LEC_STEP_TOOLS:
+        return {"input_db": selected}
+    db = physical_db if physical_db and Path(physical_db).suffix == ".edb" else None
+    return {
+        "input_db": db,
+        "golden_verilog": selected if selected != db else None,
+    }
 
 
 def _authoritative_request_upstream(
@@ -134,6 +154,9 @@ def _output_path(path: Path, directory: Path) -> str:
 
 
 def _bind_db(snapshot: PinnedStepSnapshot, directory: Path, relative: str) -> Path | None:
+    if relative.endswith(".edb"):
+        return snapshot.resolve(relative)
+
     # iDB snapshots are directories. The manifest covers their individual files.
     from chipcompiler.storage.generation.verify import (
         verify_artifact_entry_file,

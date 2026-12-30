@@ -16,7 +16,7 @@ class FakeSubFlow:
 
 @pytest.mark.parametrize(
     ("backend", "analysis_enabled", "placement_only"),
-    [("ecc", True, False), ("ecc", False, True), ("ecc", None, False), ("openroad", True, True)],
+    [("ecc", True, False), ("ecc", False, False), ("ecc", None, False), ("openroad", True, True)],
 )
 def test_terminal_placement_honors_analysis_setting(
     monkeypatch, tmp_path, backend, analysis_enabled, placement_only
@@ -44,12 +44,13 @@ def test_terminal_placement_honors_analysis_setting(
         def close(self):
             pass
 
-        def feature_placement_map(self, **_kwargs):
+        def feature_eval_map(self, path):
+            assert path == step.feature.map
             calls.append("feature_placement_map")
 
     module = FakeEccModule()
     monkeypatch.setattr(dreamplace_runner, "_placement_backend", lambda *_args: backend)
-    monkeypatch.setattr(dreamplace_runner, "_is_final_placement", lambda _step: True)
+    step.feature.map = tmp_path / "placement.json"
     monkeypatch.setattr(dreamplace_runner, "EccSubFlow", lambda **_kwargs: subflow)
     monkeypatch.setattr(dreamplace_runner, "DreamplaceModule", FakeDreamplaceModule)
     monkeypatch.setattr(dreamplace_runner.ecc_runner, "get_eda_instance", lambda **_kwargs: module)
@@ -67,9 +68,13 @@ def test_terminal_placement_honors_analysis_setting(
     assert dreamplace_runner.run_placement(workspace, step)
     placement = next(update for update in subflow.updates if update["step_name"] == "run placement")
     assert placement.get("info", {}).get("placement_only", False) is placement_only
-    assert calls == (
-        ["capture"] if placement_only else ["save_data", "feature_placement_map", "analysis"]
-    )
+    if placement_only:
+        assert calls == ["capture"]
+    elif analysis_enabled is False:
+        # Even without analysis, ECCDB is the input for subsequent steps.
+        assert calls == ["save_data"]
+    else:
+        assert calls == ["save_data", "feature_placement_map", "analysis"]
 
 
 def test_macro_placement_step_runs_and_saves_outputs(monkeypatch, tmp_path):
@@ -386,14 +391,14 @@ def test_diff_sizing_saves_committed_db_before_feature_placement_map(monkeypatch
         def close(self):
             calls.append(("close", self.tag))
 
-        def feature_placement_map(self, json_path):
+        def feature_eval_map(self, json_path):
             # Native EarlyRouter clears regular-net wire lists during map eval.
             self.routed_wires = 0
             calls.append(("feature_placement_map", self.tag, str(json_path)))
 
     initial_module = FakeEccModule("initial", routed_wires=42)
-    reloaded_module = FakeEccModule("reloaded", routed_wires=42)
     step = EccStep(name=StepEnum.DIFF_SIZING.value)
+    step.feature.map = tmp_path / "sizing.json"
 
     monkeypatch.setattr(dreamplace_runner, "EccSubFlow", lambda **_kwargs: subflow)
     monkeypatch.setattr(
@@ -404,7 +409,7 @@ def test_diff_sizing_saves_committed_db_before_feature_placement_map(monkeypatch
     monkeypatch.setattr(
         dreamplace_runner.ecc_runner,
         "create_db_engine",
-        lambda _ws, _step: calls.append("reload_committed_db") or reloaded_module,
+        lambda *_: pytest.fail("ECCDB placement must retain the live database"),
     )
     monkeypatch.setattr(
         dreamplace_runner.ecc_runner,
@@ -420,10 +425,8 @@ def test_diff_sizing_saves_committed_db_before_feature_placement_map(monkeypatch
     assert calls == [
         "init",
         "run_diff_sizing",
-        ("close", "initial"),
-        "reload_committed_db",
-        ("save_data", "reloaded", 42),
-        ("feature_placement_map", "reloaded", ""),
+        ("save_data", "initial", 42),
+        ("feature_placement_map", "initial", str(step.feature.map)),
     ]
     assert [update["step_name"] for update in subflow.updates] == [
         "load data",

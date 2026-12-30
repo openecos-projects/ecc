@@ -12,27 +12,64 @@ from chipcompiler.data.artifacts.geometry import HEADER as HEADER
 from chipcompiler.data.artifacts.geometry import MAX_METADATA as MAX_METADATA
 from chipcompiler.data.artifacts.geometry import belongs_to_step, metadata
 from chipcompiler.tools.geometry import manifest_version, parse_manifest, read_headless
+from chipcompiler.utility.binary_v3_toc import is_binary_v3_edb
 from chipcompiler.utility.compressed_io import link_or_copy_atomic
 from chipcompiler.utility.file import write_text_atomic
+from chipcompiler.utility.json import json_read
 from chipcompiler.utility.path import resolve_within
 from chipcompiler.utility.workspace_lock import workspace_lock
 
 logger = logging.getLogger(__name__)
 
 
-def _manifest(step) -> Path | None:
-    path = getattr(getattr(step, "output", None), "geometry_manifest", None)
-    return Path(path) if path else None
+def step_geometry(step) -> Path | None:
+    output = getattr(step, "output", None)
+    if manifest := getattr(output, "geometry_manifest", None):
+        return Path(manifest)
+    database = getattr(output, "db", None)
+    if database and Path(database).suffix == ".edb":
+        return Path(database)
+    return None
+
+
+def display_manifest(step) -> Path | None:
+    geometry = step_geometry(step)
+    if geometry is not None and geometry.suffix == ".edb":
+        return geometry.with_name("display.manifest")
+    return geometry
+
+
+def _database_dbu(step, database: Path, started_ns: int) -> int:
+    if not is_binary_v3_edb(database):
+        raise ValueError(f"Invalid EccDB design bundle: {database}")
+    feature = getattr(getattr(step, "feature", None), "db", None)
+    summary = (
+        json_read(feature)
+        if feature and Path(feature).is_file() and Path(feature).stat().st_mtime_ns >= started_ns
+        else {}
+    )
+    layout = summary.get("Design Layout")
+    dbu = layout.get("design_dbu") if isinstance(layout, dict) else None
+    if type(dbu) is not int or dbu <= 0:
+        from chipcompiler.tools.ecc.eccdb_module import database_type
+
+        dbu = (
+            database_type().open_binary(database, load_mask="global_only").info()["dbu_per_micron"]
+        )
+    if type(dbu) is not int or dbu <= 0:
+        raise ValueError(f"Invalid design_dbu in {database}")
+    return dbu
 
 
 def invalidate(step) -> None:
     """Detach old analyses before an attempt; leave immutable files for existing readers."""
-    path = _manifest(step)
-    if path is None:
-        return
-    if not path.is_file():
+    path = display_manifest(step)
+    if path is None or not path.is_file():
         return
     with workspace_lock(path.parent / "display"):
+        if path != step_geometry(step):
+            path.unlink(missing_ok=True)
+            return
         try:
             content = path.read_text(encoding="utf-8")
         except FileNotFoundError:
@@ -49,7 +86,7 @@ def invalidate(step) -> None:
 def begin(step) -> int:
     """Invalidate old bindings and anchor freshness to the output filesystem clock."""
     invalidate(step)
-    if _manifest(step) is None:
+    if display_manifest(step) is None:
         return 0
     directory = Path(step.directory) / "data"
     directory.mkdir(parents=True, exist_ok=True)
@@ -63,13 +100,15 @@ def begin(step) -> int:
 
 def publish(step, started_ns: int, *, require_fresh_manifest: bool = False) -> bool:
     """Bind fresh native assets after the tool succeeds and before Replay finalizes."""
-    manifest = _manifest(step)
-    if manifest is None:
+    geometry = step_geometry(step)
+    manifest = display_manifest(step)
+    if geometry is None or manifest is None:
         return False
-    marker = None if manifest.is_file() else read_headless(manifest, step=step.name)
-    binding = manifest.with_name("headless.json") if marker else manifest
+    bundle = geometry != manifest
+    marker = None if bundle or manifest.is_file() else read_headless(manifest, step=step.name)
+    binding = manifest.with_name("headless.json") if marker else geometry
     if not binding.is_file() or (
-        require_fresh_manifest and binding.stat().st_mtime_ns < started_ns
+        (bundle or require_fresh_manifest) and binding.stat().st_mtime_ns < started_ns
     ):
         return False
     root = Path(step.directory).resolve()
@@ -81,9 +120,10 @@ def publish(step, started_ns: int, *, require_fresh_manifest: bool = False) -> b
             candidates.extend(directory.rglob("*.gdisplay"))
     sources = []
     keys = {}
-    before = b"" if marker else manifest.read_bytes()
-    fields = None if marker else parse_manifest(before.decode())
-    if fields is not None:
+    before = manifest.read_bytes() if manifest.is_file() else None
+    base = before.decode() if before is not None else ""
+    fields = None if marker else parse_manifest(base)
+    if fields is not None and not bundle:
         manifest_version(fields)
     for path in sorted(candidates):
         try:
@@ -103,9 +143,12 @@ def publish(step, started_ns: int, *, require_fresh_manifest: bool = False) -> b
             if filecmp.cmp(keys[key], source, shallow=False):
                 continue
             raise ValueError(f"Duplicate geometry display dataset: {key}")
+        if bundle and not sources:
+            fields = {"dbu_per_micron": str(_database_dbu(step, geometry, started_ns))}
+            base = f"dbu_per_micron={fields['dbu_per_micron']}\n"
         check_units(info, fields)
         keys[key] = source
-        sources.append(source)
+        sources.append((source, info))
     if not sources:
         return False
     if marker:
@@ -114,7 +157,7 @@ def publish(step, started_ns: int, *, require_fresh_manifest: bool = False) -> b
         temporary.mkdir()
         try:
             # Scratch reporters may truncate these names in place on the next attempt.
-            for index, source in enumerate(sources):
+            for index, (source, _) in enumerate(sources):
                 shutil.copyfile(source, temporary / f"{index:04}.gdisplay")
             temporary.rename(destination)
         except BaseException:
@@ -125,7 +168,7 @@ def publish(step, started_ns: int, *, require_fresh_manifest: bool = False) -> b
     if (manifest.parent / "display").is_symlink():
         raise ValueError("Geometry display directory is a symlink")
     with workspace_lock(manifest.parent / "display"):
-        _publish_files(manifest, sources, before)
+        _publish_files(manifest, sources, before, base)
     return True
 
 
@@ -142,25 +185,27 @@ def check_units(info: dict, fields: dict[str, str] | None) -> None:
         raise ValueError(f"Geometry display unit mismatch: {key}")
 
 
-def _publish_files(manifest: Path, sources: list[Path], before: bytes) -> None:
+def _publish_files(
+    manifest: Path, sources: list[tuple[Path, dict]], before: bytes | None, base: str
+) -> None:
     relative = Path("display") / uuid.uuid4().hex
     destination = manifest.parent / relative
     destination.mkdir(parents=True)
     temporary = manifest.with_name(f".{manifest.name}.{uuid.uuid4().hex}.tmp")
     try:
         entries = []
-        for index, source in enumerate(sources):
+        for index, (source, info) in enumerate(sources):
             filename = f"{index:04}.gdisplay"
             link_or_copy_atomic(source, destination / filename)
-            metadata(destination / filename, validate_index=True)
+            if metadata(destination / filename, validate_index=True) != info:
+                raise ValueError(f"Geometry display metadata changed while staging: {source}")
             entries.append(f"display.{index:04}={(relative / filename).as_posix()}\n")
         text = "".join(
-            line
-            for line in before.decode().splitlines(keepends=True)
-            if not line.startswith("display.")
+            line for line in base.splitlines(keepends=True) if not line.startswith("display.")
         )
         temporary.write_text(text.rstrip("\n") + "\n" + "".join(entries))
-        if manifest.read_bytes() != before:
+        current = manifest.read_bytes() if manifest.is_file() else None
+        if current != before:
             raise ValueError("Geometry changed while publishing display data")
         temporary.replace(manifest)
     except BaseException:

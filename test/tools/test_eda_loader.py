@@ -104,7 +104,10 @@ def test_create_step_defers_unselected_optional_tool_when_module_is_unavailable(
     assert step.tool == "dreamplace"
     assert step.directory == tmp_path / "placement_dreamplace"
     assert step.input.def_ == tmp_path / "input.def"
-    assert (step.output.geometry is not None) is snapshot_enabled
+    assert step.output.dir is not None
+    assert step.output.db == step.output.dir / "design.edb"
+    assert (step.output.image is not None) is snapshot_enabled
+    assert step.output.geometry is None
 
 
 def test_create_step_does_not_defer_selected_optional_tool_when_module_is_unavailable(
@@ -153,7 +156,10 @@ def test_create_step_defers_unselected_sizer_with_sizer_path_convention(
     assert step.output.verilog == (
         tmp_path / "timing_optimization_sizer" / "output" / "gcd_timing_optimization.v.gz"
     )
-    assert (step.output.geometry is not None) is snapshot_enabled
+    assert step.output.dir is not None
+    assert step.output.db == step.output.dir / "design.edb"
+    assert (step.output.image is not None) is snapshot_enabled
+    assert step.output.geometry is None
 
 
 def test_load_tool_rejects_unknown_names_without_importing_them(monkeypatch):

@@ -12,6 +12,7 @@ from chipcompiler.data.workspace.macro_location import (
     manual_macro_location_ready,
     manual_placement_required,
     record_ifp_macro_placement_provenance,
+    refresh_generated_macro_location,
 )
 from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.tools.ecc.io_cell_placement import io_cell_placement_file
@@ -22,6 +23,8 @@ from chipcompiler.utility import json_read, json_write
 from chipcompiler.utility.compressed_io import move_file_atomic
 from chipcompiler.utility.path import path_text
 
+from ..clock_tree import clock_tree_stage_for_step
+from ..lifecycle import record_native_failure
 from .operations import StepOperations
 
 
@@ -73,54 +76,55 @@ def run_pre_floorplan(
     ops: StepOperations,
 ) -> bool:
     """Run the simple floorplan without loading macro locations."""
-    result = False
     sub_flow = ops.subflow(workspace=workspace, workspace_step=step)
 
     ecc_module = ops.get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
 
-    if ecc_module is not None:
-        sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
+    if ecc_module is None:
+        return False
 
-        clock_name = workspace.parameters.data.get("clock", "")
-        if clock_name:
-            ecc_module.set_net(net_name=clock_name, net_type="CLOCK")
-            sub_flow.update_step(
-                step_name=EccSubFlowEnum.set_clock_net.value, state=StateEnum.Success
-            )
+    sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
-        floorplan_config = os.fspath(workspace.config.get(StepEnum.FLOORPLAN.value, ""))
-        floorplan_path = Path(floorplan_config)
-        simple_floorplan_config = os.fspath(
-            floorplan_path.with_stem(f"{floorplan_path.stem}_simple")
-        )
-        simple_floorplan = json_read(floorplan_config)
-        io_cell_placement_file(simple_floorplan, floorplan_path.parent)
-        apply_macro_placer_runtime_fields(workspace, simple_floorplan)
-        simple_floorplan["macro_placer"]["file_path"] = ""
-        json_write(simple_floorplan_config, simple_floorplan)
+    clock_name = workspace.parameters.data.get("clock", "")
+    if clock_name:
+        ecc_module.set_net(net_name=clock_name, net_type="CLOCK")
+        sub_flow.update_step(step_name=EccSubFlowEnum.set_clock_net.value, state=StateEnum.Success)
 
-        from chipcompiler.replay.capture import anchor_native_capture
+    floorplan_config = os.fspath(workspace.config.get(StepEnum.FLOORPLAN.value, ""))
+    floorplan_path = Path(floorplan_config)
+    simple_floorplan_config = os.fspath(floorplan_path.with_stem(f"{floorplan_path.stem}_simple"))
+    simple_floorplan = json_read(floorplan_config)
+    io_cell_placement_file(simple_floorplan, floorplan_path.parent)
+    apply_macro_placer_runtime_fields(workspace, simple_floorplan)
+    simple_floorplan["macro_placer"]["file_path"] = ""
+    json_write(simple_floorplan_config, simple_floorplan)
 
-        anchor_native_capture()
-        if not run_native_lifecycle(
-            lambda: ecc_module.init_fp(config=simple_floorplan_config),
-            ecc_module.run_simple_fp,
-            ecc_module.destroy_fp,
-        ):
-            sub_flow.update_step(
-                step_name=EccSubFlowEnum.init_floorplan.value, state=StateEnum.Imcomplete
-            )
-            return False
-        sub_flow.update_step(step_name=EccSubFlowEnum.init_floorplan.value, state=StateEnum.Success)
+    from chipcompiler.replay.capture import anchor_native_capture
 
-        result = ops.save_data(
-            workspace=workspace,
-            step=step,
-            ecc_module=ecc_module,
-            feature_step=False,
-        )
-        return finalize_save_stage(sub_flow, saved=result)
+    anchor_native_capture()
+    with record_native_failure(sub_flow, EccSubFlowEnum.init_floorplan):
+        ecc_module.init_fp(config=simple_floorplan_config)
+        try:
+            ok = ecc_module.run_simple_fp()
+        finally:
+            ecc_module.destroy_fp()
+    if ok is False:
+        sub_flow.update_step(EccSubFlowEnum.init_floorplan.value, StateEnum.Imcomplete)
+        return False
+    sub_flow.update_step(step_name=EccSubFlowEnum.init_floorplan.value, state=StateEnum.Success)
 
+    result = ops.save_data(
+        workspace=workspace,
+        step=step,
+        ecc_module=ecc_module,
+        feature_step=False,
+    )
+    sub_flow.update_step(
+        step_name=EccSubFlowEnum.save_data.value,
+        state=StateEnum.Success if result else StateEnum.Imcomplete,
+    )
+    if not result:
+        return False
     return result
 
 
@@ -207,7 +211,6 @@ def run_macro_placement(
     ops: StepOperations,
 ) -> bool:
     """Run macro-only placement between the two floorplan phases."""
-    clear_ifp_macro_placement_provenance(workspace)
     sub_flow = ops.subflow(workspace=workspace, workspace_step=step)
     ecc_module = ops.get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
     if ecc_module is None:
@@ -226,28 +229,43 @@ def run_macro_placement(
         return False
 
     location = workspace.config.get("macro_location", "")
+    engine = None if manual else macro_engine(workspace)
     if manual:
+        from chipcompiler.tools.ecc.macro_placement import apply_manual_placements
+
+        with record_native_failure(sub_flow, EccSubFlowEnum.macro_place):
+            apply_manual_placements(ecc_module.eccdb_database, manual)
         workspace.logger.info(
             "macro.placements set (%d entries), skipping automatic macro placement, using %s",
             len(manual),
             location,
         )
     else:
-        engine = macro_engine(workspace)
         if engine == "dreamplace":
             placed = _run_dreamplace_macro_placement(workspace, step, ecc_module)
         else:
             placed = _run_ifp_macro_placement(workspace, step, ecc_module)
-        if not placed or not ecc_module.tcl_save(location):
+        if not placed:
             sub_flow.update_step(
                 step_name=EccSubFlowEnum.macro_place.value, state=StateEnum.Imcomplete
             )
             return False
-        if engine == "ifp":
-            record_ifp_macro_placement_provenance(workspace)
 
     sub_flow.update_step(step_name=EccSubFlowEnum.macro_place.value, state=StateEnum.Success)
-    saved = ops.save_data(workspace=workspace, step=step, ecc_module=ecc_module, feature_step=False)
+    with record_native_failure(sub_flow, EccSubFlowEnum.save_data):
+        saved = ops.save_data(
+            workspace=workspace, step=step, ecc_module=ecc_module, feature_step=False
+        )
+        # Publish the post-floorplan handoff only after saving this placement.
+        if saved:
+            if manual:
+                refresh_generated_macro_location(workspace)
+            elif not ecc_module.tcl_save(location):
+                saved = False
+            elif engine == "ifp":
+                record_ifp_macro_placement_provenance(workspace)
+            else:
+                clear_ifp_macro_placement_provenance(workspace)
     return finalize_save_stage(sub_flow, saved=saved)
 
 
@@ -259,67 +277,73 @@ def run_post_floorplan(
     ops: StepOperations,
 ) -> bool:
     """Run complete floorplanning with the macro-location file."""
-    result = False
     sub_flow = ops.subflow(workspace=workspace, workspace_step=step)
 
     ecc_module = ops.get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
 
-    if ecc_module is not None:
-        sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
+    if ecc_module is None:
+        return False
 
-        fp = step.data.steps.get(step.name)
-        pdn = fp / "pdn_generator/power.ploc" if fp else None
-        published_ploc = fp.parents[1] / "output/power.ploc" if fp else None
-        if pdn and published_ploc:
-            for stale in (published_ploc, pdn):
-                stale.unlink(missing_ok=True)
-        floorplan_config = os.fspath(workspace.config.get(StepEnum.FLOORPLAN.value, ""))
-        floorplan = json_read(floorplan_config)
-        io_cell_placement_file(floorplan, Path(floorplan_config).parent)
-        use_ifp_protection = has_valid_ifp_macro_placement_provenance(workspace)
-        apply_macro_placer_runtime_fields(
-            workspace, floorplan, enable_ifp_protection=use_ifp_protection
-        )
-        floorplan["macro_placer"]["file_path"] = os.fspath(
-            workspace.config.get("macro_location", "")
-        )
-        post_floorplan_config = floorplan_config
-        if use_ifp_protection:
-            floorplan_path = Path(floorplan_config)
-            post_floorplan_config = os.fspath(
-                floorplan_path.with_stem(f"{floorplan_path.stem}_post")
-            )
-        json_write(post_floorplan_config, floorplan)
+    sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
-        from chipcompiler.replay.capture import anchor_native_capture
+    fp = step.data.steps.get(step.name)
+    pdn = fp / "pdn_generator/power.ploc" if fp else None
+    published_ploc = fp.parents[1] / "output/power.ploc" if fp else None
+    if pdn and published_ploc:
+        for stale in (published_ploc, pdn):
+            stale.unlink(missing_ok=True)
+    floorplan_config = os.fspath(workspace.config.get(StepEnum.FLOORPLAN.value, ""))
+    floorplan = json_read(floorplan_config)
+    io_cell_placement_file(floorplan, Path(floorplan_config).parent)
+    use_ifp_protection = has_valid_ifp_macro_placement_provenance(workspace)
+    apply_macro_placer_runtime_fields(
+        workspace, floorplan, enable_ifp_protection=use_ifp_protection
+    )
+    floorplan["macro_placer"]["file_path"] = os.fspath(workspace.config.get("macro_location", ""))
+    post_floorplan_config = floorplan_config
+    if use_ifp_protection:
+        floorplan_path = Path(floorplan_config)
+        post_floorplan_config = os.fspath(floorplan_path.with_stem(f"{floorplan_path.stem}_post"))
+    json_write(post_floorplan_config, floorplan)
 
-        anchor_native_capture()
-        if not run_native_lifecycle(
+    from chipcompiler.replay.capture import anchor_native_capture
+
+    stages = (
+        EccSubFlowEnum.create_tracks,
+        EccSubFlowEnum.place_io_pins,
+        EccSubFlowEnum.tap_cell,
+        EccSubFlowEnum.PDN,
+    )
+    anchor_native_capture()
+    with record_native_failure(sub_flow, *stages):
+        ok = run_native_lifecycle(
             lambda: ecc_module.init_fp(config=post_floorplan_config),
             ecc_module.run_fp,
             ecc_module.destroy_fp,
-        ):
-            sub_flow.update_step(
-                step_name=EccSubFlowEnum.create_tracks.value, state=StateEnum.Imcomplete
-            )
-            return False
-        sub_flow.update_step(step_name=EccSubFlowEnum.create_tracks.value, state=StateEnum.Success)
-        sub_flow.update_step(step_name=EccSubFlowEnum.place_io_pins.value, state=StateEnum.Success)
-        sub_flow.update_step(step_name=EccSubFlowEnum.tap_cell.value, state=StateEnum.Success)
-        if pdn and published_ploc and pdn.is_file():
-            move_file_atomic(pdn, published_ploc)
-        sub_flow.update_step(step_name=EccSubFlowEnum.PDN.value, state=StateEnum.Success)
-
-        result = ops.save_data(
-            workspace=workspace,
-            step=step,
-            ecc_module=ecc_module,
-            feature_step=False,
         )
-        return finalize_save_stage(
-            sub_flow,
-            saved=result,
-            on_saved=lambda: ops.run_analysis(workspace=workspace, step=step, subflow=sub_flow),
-        )
+    state = StateEnum.Imcomplete if ok is False else StateEnum.Success
+    for stage in stages:
+        sub_flow.update_step(step_name=stage.value, state=state)
+    if ok is False:
+        return False
 
+    if pdn and published_ploc and pdn.is_file():
+        move_file_atomic(pdn, published_ploc)
+    if clock_tree_stage_for_step(workspace, step.name) == "post_floorplan":
+        ecc_module.capture_clock_tree_topology("post_floorplan")
+
+    result = ops.save_data(
+        workspace=workspace,
+        step=step,
+        ecc_module=ecc_module,
+        feature_step=False,
+    )
+    sub_flow.update_step(
+        step_name=EccSubFlowEnum.save_data.value,
+        state=StateEnum.Success if result else StateEnum.Imcomplete,
+    )
+    if not result:
+        return False
+
+    ops.run_analysis(workspace=workspace, step=step, subflow=sub_flow)
     return result
