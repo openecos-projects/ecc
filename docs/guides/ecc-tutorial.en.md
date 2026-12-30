@@ -141,7 +141,7 @@ to verify and extract the seven Liberty and GDS archives.
 mkdir -p "$HOME/.local" &&
 pdk_dir=$(mktemp -d "$HOME/.local/ics55.XXXXXXXX") &&
 git clone --no-checkout https://github.com/openecos-projects/icsprout55-pdk.git "$pdk_dir" &&
-git -C "$pdk_dir" checkout --detach 525ac37736bc43223259d853e20314f5bf60fe33 &&
+git -C "$pdk_dir" checkout --detach e4d0cd1b0e5a6687aa71e79e8b6762c3fc3931c5 &&
 test "$(cat "$pdk_dir/VERSION")" = ics55-v2 &&
 make -C "$pdk_dir" unzip &&
 export ECC_PDK_ROOT="$pdk_dir" &&

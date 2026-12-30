@@ -156,7 +156,7 @@ Per-project one-offs still belong in `config_overrides`.
 mapping paths are resolved against the PDK root; absolute paths are preserved.
 
 The ICS55 v2 profile reads all RCX inputs directly from the PDK (commit
-`525ac37736bc43223259d853e20314f5bf60fe33` or later):
+`e4d0cd1b0e5a6687aa71e79e8b6762c3fc3931c5` or later):
 `techfile/itf/ICsprout55_lefdef.map`, `techfile/itf/ICsprout55_<corner>.itf`,
 and `techfile/signoff/ICsprout55_<corner>.captab`.
 The separate `techfile/icsprout55.layermap` maps numeric layers for GDS stream-out.
@@ -177,19 +177,21 @@ For example, the v2 Cbest entry is:
 }
 ```
 
-iRCX requires P-format signoff tables under `techfile/signoff/` and uses its
-independent nearest-neighbor grid for capacitance. The corresponding `.itf`
-supplies process geometry and resistance, bound to LEF/DEF design layer names
-through `mapping_file`. All configured RC/temperature pairs are extracted in one
-native lifecycle, each with its own SPEF. ECC does not set `IRCX_MULTI_*`
-environment variables or split the run in Python.
-Custom PDK profiles must also provide compatible P-grid tables.
+iRCX requires binary `IRCX_CAPTAB` signoff capacitance libraries (raw or
+gzip-compressed) under `techfile/signoff/`, generated from each corner's `.itf`
+process file via `captab_gen -mode signoff`. Legacy text signoff tables are
+unsupported. The corresponding `.itf` supplies process geometry and resistance,
+bound to LEF/DEF design layer names through `mapping_file`. All configured
+RC/temperature pairs are extracted in one native lifecycle, each with its own
+SPEF. ECC does not set `IRCX_MULTI_*` environment variables or split the run in
+Python. Custom PDK profiles must also provide binary signoff tables matching
+their corner `.itf` files.
 
-Signoff P-table layer names must match the LEF/DEF design layer names; ECC does
-not rename them or rewrite the PDK. Each native P corner writes
-`cap_extractor/<index>/multi_stats.txt`. Missing grid contexts fail extraction
-instead of silently omitting capacitance. Native etch-geometry errors remain
-errors; switching tables does not bypass them.
+On load, iRCX validates the binary header, CRC32 checksum, complete tensor
+inventory, and canonical process-stack fingerprint (dielectric stack, routing
+layer geometry, capacitive etch, and geometry scale) against the paired `.itf`;
+mismatched or legacy tables fail extraction explicitly. Native etch-geometry
+errors remain errors; switching tables does not bypass them.
 
 ## Cell-name overrides
 
