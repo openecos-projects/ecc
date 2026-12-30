@@ -16,7 +16,7 @@ def api(path):
     return json.loads(result.stdout)
 
 
-def wait_for_wheel(repo, commit, artifact, timeout=2700, empty_timeout=DEFAULT_EMPTY_TIMEOUT):
+def wait_for_wheel(repo, commit, artifact, timeout=5400, empty_timeout=DEFAULT_EMPTY_TIMEOUT):
     start = time.monotonic()
     while True:
         runs = api(f"repos/{repo}/actions/workflows/ci.yml/runs?head_sha={commit}&per_page=100")[
