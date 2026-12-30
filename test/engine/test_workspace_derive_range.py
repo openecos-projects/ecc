@@ -129,7 +129,11 @@ completed_source = test_managed_workspace_fork_cli.completed_source
 def committed_source(completed_source):
     """Seal the managed CLI fixture's physical outputs and actual step dependencies."""
     project, source, steps = completed_source
-    workspace = load_workspace(source)
+    return project, source, commit_steps(load_workspace(source), steps)
+
+
+def commit_steps(workspace, steps):
+    source = workspace.directory
     records = workspace.flow.steps()
     by_dir = {row["directory"]: row["name"] for row in records}
     for record, step in zip(records, steps, strict=True):
@@ -156,10 +160,12 @@ def committed_source(completed_source):
             if link and link.attempt_id
         }
         head = store.commit_generation(attempt, upstream_generation_ids=upstream).head
-        record.update(active_generation_id=attempt, manifest_sha256=head.manifest_sha256)
+        record.update(
+            state="Success", active_generation_id=attempt, manifest_sha256=head.manifest_sha256
+        )
     assert save_ledger(workspace.flow)
     assert all(row["state"] == "Success" and row["active_generation_id"] for row in records)
-    return project, source, records
+    return records
 
 
 @pytest.mark.parametrize("cli", [False, True], ids=["api", "cli"])

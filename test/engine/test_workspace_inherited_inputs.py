@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
@@ -20,7 +21,7 @@ from chipcompiler.data.handshake.messages import (
 )
 from chipcompiler.data.signoff.lineage import response_paths
 from chipcompiler.data.types import AnalysisData, StateEnum
-from chipcompiler.data.workspace.provenance import read_upstream_provenance
+from chipcompiler.data.workspace.provenance import bounded_origin, read_upstream_provenance
 from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.engine import rerun
 from chipcompiler.engine.step.input_bindings import bind_design_inputs
@@ -414,3 +415,51 @@ def test_resume_sta_preserves_committed_checker_and_producers(committed_source, 
     result = rerun.run_resume(flow, through="sta")
     assert result.ok and result.executed == ("sta",)
     assert read_upstream_provenance(target) == proof
+
+
+def test_resume_routing_from_completed_bounded_parent(committed_source, monkeypatch):
+    project, source, _ = committed_source
+    parent, child = project / "bounded", project / "continued"
+    bounded = derive_workspace(source, parent, reset_from_step="cts", through_step="routing")
+    steps = build_flow_for_workspace(bounded).workspace_steps
+    for step in steps:
+        for path in (step.output.verilog, step.output.def_):
+            if path:
+                shutil.copyfile(source / path.relative_to(parent), path)
+    records = ranges.commit_steps(bounded, steps)
+    cts = records[0]
+    workspace = derive_workspace(parent, child, reset_from_step="routing")
+    proof = read_upstream_provenance(child)
+    assert proof and bounded_origin(proof) == read_upstream_provenance(parent)
+    assert proof["inherited_steps"]["cts"]["source_workspace_id"] == parent.name
+    parent.rename(project / "offline-bounded")
+    source.rename(project / "offline-source")
+    flow = build_flow_for_workspace(workspace)
+    assert rerun.selected_step_names(flow) == ["routing"]
+
+    def verify_routing_inputs(step, **kwargs):
+        request = build_step_request(
+            child, workspace.flow.steps(), step, attempt_id="retry", layout_image=False
+        )
+        link = request.design_source
+        assert link == UpstreamResponse(
+            cts["directory"],
+            cts["active_generation_id"],
+            cts["manifest_sha256"],
+            require_committed=True,
+        )
+        with ExitStack() as pins:
+            bound = bind_design_inputs(request, pins).inputs.design
+            assert bound.verilog and bound.def_
+            assert all(
+                path.is_relative_to(_sealed(child, link)) for path in (bound.verilog, bound.def_)
+            )
+        return StateEnum.Success
+
+    monkeypatch.setattr(flow, "run_step", verify_routing_inputs)
+    result = rerun.run_resume(flow, through="routing")
+    assert result.ok and result.executed == ("routing",)
+    assert workspace.flow.steps()[0] == {
+        **cts,
+        "info": {"golden_verilog": str(workspace.design.golden_verilog)},
+    }

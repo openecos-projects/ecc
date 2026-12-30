@@ -15,6 +15,7 @@ from chipcompiler.data.flow.ledger import reset_step_record, save_ledger
 from chipcompiler.data.handshake.readiness import missing_design_data
 from chipcompiler.data.handshake.request import build_step_request
 from chipcompiler.data.step import StepDirectories, unindexed_step_directory
+from chipcompiler.data.workspace.provenance import bounded_origin
 from chipcompiler.engine import EngineFlow
 from chipcompiler.engine.flow.waiver import mark_step_skipped
 from chipcompiler.engine.signoff.lineage import (
@@ -127,7 +128,7 @@ def _check_filler_handoff(workspace, steps):
         str(layout),
         str(golden),
     )
-    provenance = read_upstream_provenance(target)
+    provenance = bounded_origin(read_upstream_provenance(target) or {})
     assert provenance is not None
     assert provenance["entry_inputs"] == {
         role: {
@@ -480,9 +481,8 @@ def test_second_bounded_fork_keeps_synthesis_as_lec_golden(completed_source):
     assert save_ledger(early.flow)
     continued = _fork(project, "early", "early_cont", "--from", "placement")
     assert continued["mode"] == "continuation"
-    assert read_upstream_provenance(project / "early_cont") == read_upstream_provenance(
-        early.directory
-    )
+    proof = read_upstream_provenance(project / "early_cont")
+    assert proof and bounded_origin(proof) == read_upstream_provenance(early.directory)
     early_cont = load_workspace(project / "early_cont")
     _check_lec_package(early_cont, early_cont.directory / "origin/gcd_synthesis.v.gz", synthesis)
     assert resolve_signoff_lineage(early_cont).package_scope == "bounded_with_lineage"

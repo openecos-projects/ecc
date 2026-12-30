@@ -417,23 +417,18 @@ def _derive_provenance(
         inherited_step_names=(
             plan.preserved_steps if plan.mode == "continuation" else names[: names.index(entry)]
         ),
-        prior_provenance=bounded_prior if has_handoff else prior,
+        prior_provenance=prior,
         attempt_workspace_dir=source,
     )
     if bounded_prior and has_handoff:
+        if plan.mode == "continuation":
+            # The frozen design and this ledger's inherited prefix have distinct producers.
+            provenance["bounded_origin"] = bounded_prior
+            return provenance
         inherited_steps = {
             **bounded_prior.get("inherited_steps", {}),
             **provenance["inherited_steps"],
         }
-        if plan.mode == "continuation":
-            # A prefix without accepted attempts or output hashes adds no verifiable
-            # evidence. Otherwise seal the entire prefix under the bounded handoff.
-            if not any(
-                "attempt_id" in step or "outputs" in step
-                for step in provenance["inherited_steps"].values()
-            ):
-                return bounded_prior
-            return {**bounded_prior, "inherited_steps": inherited_steps}
         if _predecessor_design_step(records, entry) is None:
             # Dropping only analysis/checker steps does not add a design producer.
             return {
@@ -506,7 +501,7 @@ def _prepare_derived_flow(
     else:
         start_index = len(plan.preserved_steps)
         reset_steps = engine_flow.workspace_steps[start_index:]
-        if provenance is not None and provenance["mode"] == "continuation":
+        if provenance is not None:
             entry = reset_steps[0].input
             golden = workspace.design.golden_verilog
             if golden is None and StepEnum.SYNTHESIS.value in plan.preserved_steps:
@@ -527,10 +522,11 @@ def _prepare_derived_flow(
         )
         prepare_steps_for_rerun(workspace, engine_flow, reset_steps)
         _prune_derived_checklist(workspace, reset_steps)
-    if provenance is not None and provenance["mode"] == "bounded":
+    if provenance is not None and bounded_origin(provenance):
         # Step creation leaves the shared DB configured for the last builder.
         update_step_config(workspace, engine_flow.workspace_steps[0])
-        write_upstream_provenance(workspace.directory, provenance)
+        if plan.mode != "continuation":
+            write_upstream_provenance(workspace.directory, provenance)
 
 
 def _sweep_stale_staging(target: Path) -> None:
