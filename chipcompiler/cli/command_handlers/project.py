@@ -99,11 +99,22 @@ def check(command_input: CheckInput, ctx: CommandContext) -> CommandResult:
         )
 
     from chipcompiler.cli.project.timing_inputs import declared_clock_warnings
+    from chipcompiler.project.config.checks import project_emir_remediation
+    from chipcompiler.project.flow.selection import project_flow_plan
+    from chipcompiler.project.inputs import validate_entry_inputs
 
     clock_warnings = declared_clock_warnings(cfg)
     errors = effective_config.validate_effective(
         ctx, cfg, fresh=False, flow_config=entry_flow_config
     )
+    if not errors:
+        # A manifest can have no target yet. Declared RTL gets per-file records below.
+        plan = project_flow_plan(cfg, entry_flow_config)
+        enabled = plan.enabled_steps if plan else ()
+        if enabled and (enabled[0] != "synthesis" or not cfg.design_rtl):
+            errors.extend(validate_entry_inputs(cfg, enabled[0]))
+        if problem := project_emir_remediation(enabled, cfg.params_overrides):
+            entry_warnings.append(warning_record("emir_technology_missing", reason=problem))
     if not errors:
         # Hold the PDK to what `ecc run` requires of it for this flow target.
         pdk_problem = run_preflight.pdk_problem_for_project(

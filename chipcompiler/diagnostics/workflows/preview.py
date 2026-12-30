@@ -12,7 +12,11 @@ from chipcompiler.data.workspace.provenance import read_upstream_provenance
 from chipcompiler.data.workspace.range import validate_entry_outputs
 from chipcompiler.diagnostics.core.findings import Checks, finding
 from chipcompiler.params import parse_cli_overrides
-from chipcompiler.project.config.checks import ProjectValidator, validate_effective
+from chipcompiler.project.config.checks import (
+    ProjectValidator,
+    project_emir_remediation,
+    validate_effective,
+)
 from chipcompiler.project.flow.selection import cli_step_policy, project_flow_plan
 from chipcompiler.project.records.manifest import load_manifest
 from chipcompiler.storage.workspace import load_workspace
@@ -96,8 +100,11 @@ def _create(
         checks.report(
             "config", finding("config.invalid", problem, step=steps[0].name if steps else "")
         )
+    enabled = [s.name for s in steps]
+    if problem := project_emir_remediation(enabled, cfg.params_overrides | overrides):
+        checks.report("config", finding("config-emir", problem, step="emir"))
     readiness(checks, steps, path, run=inspection.resources, cfg=cfg)
-    return [s.name for s in steps]
+    return enabled
 
 
 def _fork(

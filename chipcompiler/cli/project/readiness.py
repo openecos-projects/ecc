@@ -277,17 +277,10 @@ def pdk_issues(
     return issues
 
 
-def emir_technology_remediation(emir) -> str | None:
-    """Check the effective configuration before a fresh run or a rerun."""
-    from chipcompiler.data.config_params.emir import technology_file_problem
+def emir_technology_remediation(emir: dict) -> str | None:
+    from chipcompiler.project.config.checks import emir_file_remediation
 
-    value = emir.get("technology_file_path") if isinstance(emir, dict) else None
-    if problem := technology_file_problem(value):
-        return (
-            f"{problem} Run `ecc param set emir.technology_file_path /path/to/process.tech`"
-            " and add `--workspace NAME` for an existing workspace."
-        )
-    return None
+    return emir_file_remediation(emir.get("technology_file_path"))
 
 
 def config_issues(workspace, selected_steps) -> list[dict]:

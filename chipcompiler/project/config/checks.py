@@ -1,7 +1,7 @@
 """Validate an effective project and the inputs for its selected flow."""
 
 import os
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Protocol
 
 from chipcompiler.project.config.effective import flow_config_selects_steps
@@ -86,6 +86,26 @@ def validate_effective(
             )
         errors.extend(_manifest_frequency_errors(cfg, cli_overrides))
     return errors
+
+
+def emir_file_remediation(value: object) -> str | None:
+    """Check the effective configuration before a fresh run or a rerun."""
+    from chipcompiler.data.config_params.emir import technology_file_problem
+
+    if problem := technology_file_problem(value):
+        return (
+            f"{problem} Run `ecc param set emir.technology_file_path /path/to/process.tech`"
+            " and add `--workspace NAME` for an existing workspace."
+        )
+    return None
+
+
+def project_emir_remediation(
+    enabled_steps: Collection[str], params: Mapping[str, object]
+) -> str | None:
+    if "emir" not in enabled_steps:
+        return None
+    return emir_file_remediation(params.get("emir.technology_file_path"))
 
 
 def _frequency_override_errors(

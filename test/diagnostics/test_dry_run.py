@@ -25,7 +25,7 @@ def test_create_plan_and_step_scoping(inspect_project):
         "emir",
         "harden",
     ]
-    assert {d["code"] for d in report["diagnostics"]} == {"pdk-layermap"}
+    assert {d["code"] for d in report["diagnostics"]} == {"pdk-layermap", "config-emir"}
 
 
 def test_create_conflict_and_pdk(project, inspect_project):
@@ -72,3 +72,33 @@ def test_pending_import_is_never_replayed(project, inspect_project):
     rc, report = inspect_project("workspace", "create", "new", "--dry-run")
     assert rc == 1
     assert "recovery is pending" in str(report["diagnostics"])
+
+
+def test_create_checks_synthesis_entry_inputs(project, inspect_project):
+    config = project / "ecc.toml"
+    config.write_text(config.read_text().replace('rtl = ["rtl/gcd.v"]', "rtl = []"))
+    rc, report = inspect_project(
+        "workspace", "create", "new", "--dry-run", "--from", "synthesis", "--to", "synthesis"
+    )
+    assert (rc, report["ready"]) == (1, False)
+    assert [d["summary"] for d in report["diagnostics"]] == [
+        "step_input_missing: synthesis requires design.rtl"
+    ]
+
+
+def test_create_checks_emir_for_the_selected_plan_and_overrides(project, inspect_project):
+    layer_map = project.parent / "pdk/techfile/icsprout55.layermap"
+    layer_map.parent.mkdir(exist_ok=True)
+    layer_map.touch()
+    command = ["workspace", "create", "new", "--dry-run"]
+    rc, report = inspect_project(*command)
+    assert (rc, report["ready"]) == (1, False)
+    (issue,) = [d for d in report["diagnostics"] if d["code"] == "config-emir"]
+    assert issue["cause_step"] == "emir"
+    assert "ecc param set emir.technology_file_path" in issue["summary"]
+
+    technology = project / "process.tech"
+    technology.touch()
+    for args in (["--skip", "emir"], ["--set", f"emir.technology_file_path={technology}"]):
+        rc, report = inspect_project(*command, *args)
+        assert (rc, report["ready"], report["diagnostics"]) == (0, True, [])
