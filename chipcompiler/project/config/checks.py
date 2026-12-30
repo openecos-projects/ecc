@@ -2,6 +2,7 @@
 
 import os
 from collections.abc import Collection, Mapping
+from pathlib import Path
 from typing import Protocol
 
 from chipcompiler.project.config.effective import flow_config_selects_steps
@@ -101,11 +102,28 @@ def emir_file_remediation(value: object) -> str | None:
 
 
 def project_emir_remediation(
-    enabled_steps: Collection[str], params: Mapping[str, object]
+    enabled_steps: Collection[str],
+    cfg: ProjectConfig,
+    overrides: Mapping[str, object] | None = None,
 ) -> str | None:
     if "emir" not in enabled_steps:
         return None
-    return emir_file_remediation(params.get("emir.technology_file_path"))
+    from chipcompiler.data.workspace.tool_configs import tool_config
+    from chipcompiler.project.config.parameters import project_parameter_pdk
+    from chipcompiler.utility import JsonReadError
+
+    key = "emir.technology_file_path"
+    for layer in (overrides or {}, cfg.params_overrides):
+        if key in layer:
+            return emir_file_remediation(layer[key])
+    try:
+        pdk = project_parameter_pdk(cfg)
+        assert pdk is not None
+        configs = Path(__file__).resolve().parents[2] / "tools/ecc/configs"
+        baseline = tool_config(configs, "emir_ecc.json", pdk)
+    except (JsonReadError, OSError, ValueError) as exc:
+        return f"Cannot read EMIR configuration: {exc}"
+    return emir_file_remediation(baseline.get("technology_file_path"))
 
 
 def _frequency_override_errors(

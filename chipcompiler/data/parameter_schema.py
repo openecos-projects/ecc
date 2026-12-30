@@ -541,7 +541,7 @@ def parse_toml_params(params_table, pdk: str | None = None):
             except ValueError as exc:
                 errors.append(str(exc))
                 return
-            value_errors = validate_value(parsed, schema, pdk)
+            value_errors = validate_value(parsed, schema, pdk, check_files=False)
             if value_errors:
                 errors.extend(value_errors)
                 return

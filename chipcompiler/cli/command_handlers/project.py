@@ -113,7 +113,7 @@ def check(command_input: CheckInput, ctx: CommandContext) -> CommandResult:
         enabled = plan.enabled_steps if plan else ()
         if enabled and (enabled[0] != "synthesis" or not cfg.design_rtl):
             errors.extend(validate_entry_inputs(cfg, enabled[0]))
-        if problem := project_emir_remediation(enabled, cfg.params_overrides):
+        if problem := project_emir_remediation(enabled, cfg):
             entry_warnings.append(warning_record("emir_technology_missing", reason=problem))
     if not errors:
         # Hold the PDK to what `ecc run` requires of it for this flow target.

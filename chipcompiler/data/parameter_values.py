@@ -131,7 +131,12 @@ def parse_value(raw: str, schema: ParamSchema) -> object:
 
 
 def validate_value(
-    value: object, schema: ParamSchema, pdk: str | None = None, *, resolved: bool = False
+    value: object,
+    schema: ParamSchema,
+    pdk: str | None = None,
+    *,
+    resolved: bool = False,
+    check_files: bool = True,
 ) -> list[str]:
     """Validate edits strictly and allow unset defaults in resolved records.
 
@@ -144,7 +149,8 @@ def validate_value(
             return [error]
         if resolved and value == "":
             return []
-        problem = technology_file_problem(value)
+        # Availability matters for explicit edits and active preflight only.
+        problem = technology_file_problem(value, check_file=check_files and not resolved)
         return [problem] if problem else []
     if is_placement_wire_value(schema):
         number, error = validate_schema_type(value, schema)

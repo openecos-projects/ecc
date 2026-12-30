@@ -101,7 +101,7 @@ def _create(
             "config", finding("config.invalid", problem, step=steps[0].name if steps else "")
         )
     enabled = [s.name for s in steps]
-    if problem := project_emir_remediation(enabled, cfg.params_overrides | overrides):
+    if problem := project_emir_remediation(enabled, cfg, overrides):
         checks.report("config", finding("config-emir", problem, step="emir"))
     readiness(checks, steps, path, run=inspection.resources, cfg=cfg)
     return enabled
