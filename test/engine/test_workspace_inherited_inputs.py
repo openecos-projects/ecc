@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from chipcompiler.analysis.quality.reader import Workspace as EvidenceWorkspace
+from chipcompiler.cli import main as cli_main
 from chipcompiler.data.handshake.messages import (
     DesignFiles,
     ResponseStatus,
@@ -17,18 +18,31 @@ from chipcompiler.data.handshake.messages import (
     StepResponse,
     UpstreamResponse,
 )
-from chipcompiler.data.types import AnalysisData
+from chipcompiler.data.signoff.lineage import response_paths
+from chipcompiler.data.types import AnalysisData, StateEnum
+from chipcompiler.data.workspace.provenance import read_upstream_provenance
 from chipcompiler.diagnostics.core.model import WorkspaceError
+from chipcompiler.engine import rerun
 from chipcompiler.engine.step.input_bindings import bind_design_inputs
 from chipcompiler.engine.workspace.derive import derive_workspace
 from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
 from chipcompiler.engine.workspace.reset import build_flow_for_workspace
-from chipcompiler.storage.artifacts.handshake import write_response
-from chipcompiler.storage.artifacts.readiness import power_source
+from chipcompiler.storage.artifacts.handshake import load_verified_response, write_response
+from chipcompiler.storage.artifacts.readiness import (
+    missing_design_data,
+    parasitics_source,
+    power_source,
+)
+from chipcompiler.storage.artifacts.request import build_step_request
+from chipcompiler.storage.artifacts.stale import stale_steps
 from chipcompiler.storage.generation.store import GenerationStore
+from chipcompiler.storage.workspace import load_workspace
 from test.engine import test_workspace_derive as fixtures
+from test.engine import test_workspace_derive_range as ranges
 
 source_workspace = fixtures.source_workspace
+completed_source = ranges.completed_source
+committed_source = ranges.committed_source
 
 
 def _publish(workspace, *, origin=None, power=False):
@@ -346,3 +360,57 @@ def test_each_generation_only_crosses_hops_that_retained_its_step(source_workspa
     fresh = tmp_path / "replace"
     derive_workspace(earlier, fresh, reset_from_step="cts")
     assert not _sealed(fresh, timing).exists()
+
+
+def test_resume_sta_preserves_committed_checker_and_producers(committed_source, monkeypatch):
+    project, source, records = committed_source
+    target = project / "continued"
+    rows = {row["name"]: row for row in records}
+    lec = load_verified_response(
+        source / rows["post_route_lec"]["directory"], require_committed=True
+    )
+    assert lec and response_paths(lec) == ()
+    assert {link.attempt_id for link in lec.upstream.values()} == {
+        rows[name]["active_generation_id"] for name in ("synthesis", "filler")
+    }
+    command = ["workspace", "fork", source.name, target.name, "--project", str(project)]
+    assert cli_main.run([*command, "--from", "sta", "--plain"]) == 0
+    source.rename(project / "offline")
+    proof = read_upstream_provenance(target)
+    assert proof and proof["source_workspace_path"] == str(source)
+    prefix = list(rows)[: list(rows).index("sta")]
+    inherited = proof["inherited_steps"]
+    assert set(inherited) == set(prefix)
+    ledger = json.loads((target / "home/flow.json").read_text())
+    for row in ledger["steps"][: len(prefix)]:
+        name = row["name"]
+        assert row["state"] == inherited[name]["state"] == "Success"
+        for field in ("active_generation_id", "manifest_sha256"):
+            assert row[field] == inherited[name][field] == rows[name][field]
+
+    workspace = load_workspace(target)
+    flow = build_flow_for_workspace(workspace)
+    assert not stale_steps(target, [row["directory"] for row in records])
+    assert rerun.selected_step_names(flow) == list(rows)[len(prefix) :]
+    assert rerun.selected_step_names(flow, only="sta") == ["sta"]
+
+    def verify_sta_inputs(step, **kwargs):
+        assert step.name == "sta"
+        request = build_step_request(
+            target, workspace.flow.steps(), step, attempt_id="rerun", layout_image=False
+        )
+        assert not missing_design_data(request, step, declared_spef=None)
+        with ExitStack() as pins:
+            bound = bind_design_inputs(request, pins).inputs.design
+            assert bound.verilog and bound.def_ and request.design_source
+            filler = _sealed(target, request.design_source)
+            assert bound.verilog.is_relative_to(filler) and bound.def_.is_relative_to(filler)
+        rcx = _sealed(target, request.upstream[AnalysisData.PARASITICS])
+        spefs = parasitics_source(request, declared_spef=None)
+        assert spefs and spefs.accepted == (rcx / "output/gcd_TYPICAL_25C.spef",)
+        return StateEnum.Success
+
+    monkeypatch.setattr(flow, "run_step", verify_sta_inputs)
+    result = rerun.run_resume(flow, through="sta")
+    assert result.ok and result.executed == ("sta",)
+    assert read_upstream_provenance(target) == proof

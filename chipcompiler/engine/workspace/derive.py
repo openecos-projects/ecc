@@ -506,13 +506,6 @@ def _prepare_derived_flow(
     else:
         start_index = len(plan.preserved_steps)
         reset_steps = engine_flow.workspace_steps[start_index:]
-        # Rebase retained checklist evidence before save_ledger computes its digest.
-        workspace.flow.data = _rewrite_json_value(
-            workspace.flow.data,
-            lambda value: replace_path_prefix(value, str(source), str(target)),
-        )
-        prepare_steps_for_rerun(workspace, engine_flow, reset_steps)
-        _prune_derived_checklist(workspace, reset_steps)
         if provenance is not None and provenance["mode"] == "continuation":
             entry = reset_steps[0].input
             golden = workspace.design.golden_verilog
@@ -524,10 +517,19 @@ def _prepare_derived_flow(
             provenance["entry_inputs"] = entry_input_digests(
                 workspace.directory, entry.verilog, entry.def_, golden
             )
-    if provenance is not None:
-        if provenance["mode"] == "bounded":
-            # Step creation leaves the shared DB configured for the last builder.
-            update_step_config(workspace, engine_flow.workspace_steps[0])
+            # Sealed responses still name the original producer. The ledger's
+            # stale check needs this proof to verify them in the staging tree.
+            write_upstream_provenance(workspace.directory, provenance)
+        # Rebase retained checklist evidence before save_ledger computes its digest.
+        workspace.flow.data = _rewrite_json_value(
+            workspace.flow.data,
+            lambda value: replace_path_prefix(value, str(source), str(target)),
+        )
+        prepare_steps_for_rerun(workspace, engine_flow, reset_steps)
+        _prune_derived_checklist(workspace, reset_steps)
+    if provenance is not None and provenance["mode"] == "bounded":
+        # Step creation leaves the shared DB configured for the last builder.
+        update_step_config(workspace, engine_flow.workspace_steps[0])
         write_upstream_provenance(workspace.directory, provenance)
 
 
