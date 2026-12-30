@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from chipcompiler.data.tool.model import ToolManifest
-from chipcompiler.data.types import StepEnum, ToolName
+from chipcompiler.data.types import StateEnum, StepEnum, ToolName
 from chipcompiler.data.workspace.layout import EccStep
 from chipcompiler.data.workspace.logging import log_workspace_step
 from chipcompiler.data.workspace.models import Workspace
@@ -41,6 +41,7 @@ from chipcompiler.runtime.spi.tool import (
 )
 from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner, record_invocation
 from chipcompiler.storage.generation.store import GenerationStore
+from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from chipcompiler.utility.json import json_read_strict
 from chipcompiler.utility.path import require_path
 
@@ -359,6 +360,13 @@ def _winning_plan(
     )
 
 
+_RUN_STAGES: dict[str, str] = {
+    StepEnum.PLACEMENT: EccSubFlowEnum.run_placement.value,
+    StepEnum.CTS: EccSubFlowEnum.run_CTS.value,
+    StepEnum.ROUTING: EccSubFlowEnum.run_routing.value,
+}
+
+
 def execute_workspace_step(
     adapter: ToolAdapter, workspace: Workspace, step: EccStep, ecc_module: "ECCToolsModule | None"
 ) -> StepReport:
@@ -402,45 +410,74 @@ def execute_workspace_step(
 
         ok = ecc_runner.run_routing(workspace=workspace, step=step, ecc_module=ecc_module)
         return StepReport(step.name, attempt, ToolName.PLACEOPT.value, "ok" if ok else "failed")
+
+    sub_flow = None
+    if step.name in _RUN_STAGES and step.subflow.path is not None:
+        sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
+        sub_flow.update_step(EccSubFlowEnum.load_data.value, StateEnum.Success)
+
     plan.scratch_dir.mkdir(parents=True, exist_ok=False)
-    active_runner = get_active_managed_runner()
-    tool_result_path = None
-    if worker_attempt and active_runner is not None:
-        tool_result_path = GenerationStore(directory, step.name).tool_result_path(
-            attempt, "main", "inv_01"
+    try:
+        active_runner = get_active_managed_runner()
+        tool_result_path = None
+        if worker_attempt and active_runner is not None:
+            tool_result_path = GenerationStore(directory, step.name).tool_result_path(
+                attempt, "main", "inv_01"
+            )
+        elif caps.ecc_tools_placeopt_api_version >= 2:
+            tool_result_path = plan.scratch_dir / "tool-result.v1.json"
+        prepared = adapter.prepare(
+            {
+                "staging_dir": plan.scratch_dir,
+                "attempt_id": attempt,
+                "step_id": step.name,
+                "root_execution_id": os.getenv("ECOS_ROOT_EXECUTION_ID") or attempt,
+                "cas_state_dir": workspace.directory / ".cas" / ToolName.PLACEOPT.value,
+                "tool_version": caps.version,
+                "backend": plan.backend,
+                "capability": plan.capability,
+                "argv": plan.argv,
+                "cpu_fallback_argv": plan.cpu_fallback_argv,
+                "threads": plan.effective_params["num_threads"],
+                "seed": plan.effective_params.get("random_seed", 0),
+                "tool_result_path": tool_result_path,
+                "log_dir": directory / "log" / attempt,
+            },
+            {"upstream_generation_ids": get_active_upstream_generations()},
         )
-    elif caps.ecc_tools_placeopt_api_version >= 2:
-        tool_result_path = plan.scratch_dir / "tool-result.v1.json"
-    prepared = adapter.prepare(
-        {
-            "staging_dir": plan.scratch_dir,
-            "attempt_id": attempt,
-            "step_id": step.name,
-            "root_execution_id": os.getenv("ECOS_ROOT_EXECUTION_ID") or attempt,
-            "cas_state_dir": workspace.directory / ".cas" / ToolName.PLACEOPT.value,
-            "tool_version": caps.version,
-            "backend": plan.backend,
-            "capability": plan.capability,
-            "argv": plan.argv,
-            "cpu_fallback_argv": plan.cpu_fallback_argv,
-            "threads": plan.effective_params["num_threads"],
-            "seed": plan.effective_params.get("random_seed", 0),
-            "tool_result_path": tool_result_path,
-            "log_dir": directory / "log" / attempt,
-        },
-        {"upstream_generation_ids": get_active_upstream_generations()},
-    )
-    active_runner = active_runner or ProcessManagedToolRunner(
-        stdin_devnull=True, mirror_log_path=step.log.file
-    )
-    report = adapter.execute(prepared, active_runner)
-    if report.status != "ok":
+        active_runner = active_runner or ProcessManagedToolRunner(
+            stdin_devnull=True, mirror_log_path=step.log.file
+        )
+        if sub_flow is not None:
+            sub_flow.update_step(_RUN_STAGES[step.name], StateEnum.Ongoing)
+        run_info = None
+        try:
+            report = adapter.execute(prepared, active_runner)
+            if report.status != "ok":
+                return report
+            selected = _winning_plan(plan, attempt, report)
+            run_info = {
+                "backend": selected.backend,
+                "sta_backend": selected.effective_params.get("sta_backend", ""),
+            }
+        finally:
+            if sub_flow is not None:
+                sub_flow.update_step(
+                    _RUN_STAGES[step.name],
+                    StateEnum.Success if run_info is not None else StateEnum.Incomplete,
+                    info=run_info,
+                )
+        if not publish_outputs(
+            workspace, step, ecc_module, selected, report, caps.version, subflow=sub_flow
+        ):
+            return replace(report, status="failed")
         return report
-    selected = _winning_plan(plan, attempt, report)
-    if not publish_outputs(workspace, step, ecc_module, selected, report, caps.version):
-        return replace(report, status="failed")
-    shutil.rmtree(plan.scratch_dir)
-    if selected.scratch_dir != plan.scratch_dir:
-        shutil.rmtree(selected.scratch_dir)
-    plan.scratch_dir.parent.rmdir()
-    return report
+    finally:
+        if plan.scratch_dir.exists():
+            shutil.rmtree(plan.scratch_dir)
+        fallback = cpu_staging_dir(plan.scratch_dir, attempt)
+        if fallback.exists():
+            shutil.rmtree(fallback)
+        parent = plan.scratch_dir.parent
+        if parent.exists() and not any(parent.iterdir()):
+            parent.rmdir()

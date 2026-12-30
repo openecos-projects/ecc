@@ -15,6 +15,7 @@ from chipcompiler.tools.ecc import builder as ecc_builder
 from chipcompiler.tools.ecc import metrics as ecc_metrics
 from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.tools.ecc import signoff_checklist
+from chipcompiler.tools.ecc.subflow import EccSubFlow
 from chipcompiler.tools.ecc_placeopt import adapter, builder, runner
 from chipcompiler.tools.ecc_placeopt.checklist import PlaceOptChecklist
 from test.tools.ecc_placeopt._managed import gpu_failure, write_placement_outputs
@@ -44,7 +45,10 @@ def test_worker_uses_managed_runner_and_keeps_both_child_terminations(
         for t in report.child_terminations
     ] == [("worker", "inv_01", 1), ("worker", "inv_01_cpu", 0)]
     assert [d["code"] for d in report.diagnostics] == ["tool.gpu_runtime_failed"]
-    build_metrics.assert_called_once_with(workspace=workspace, step=step, subflow=None)
+    build_metrics.assert_called_once()
+    assert build_metrics.call_args.kwargs["workspace"] is workspace
+    assert build_metrics.call_args.kwargs["step"] is step
+    assert isinstance(build_metrics.call_args.kwargs["subflow"], EccSubFlow)
     refresh_chk.assert_called_once_with(workspace, step)
 
 

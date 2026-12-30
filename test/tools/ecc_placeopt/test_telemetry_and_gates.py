@@ -174,6 +174,84 @@ def test_pre_dr_timing_is_converted_and_kept_separate_from_signoff(
 
 
 @pytest.mark.parametrize(
+    ("name", "stage"),
+    [
+        ("placement", {"stage": "legalize"}),
+        ("cts", {"stage": "post_cts"}),
+        ("routing", {"stage": "detailed_route", "dr_mode": "fresh"}),
+    ],
+)
+def test_placeopt_metrics_persist_as_trends(workspace, make_step, name, stage):
+    step = make_step(name)
+    feature = step.directory / f"feature/{name}.step.json"
+    existing = {"cts": {"buffer_num": 17}} if name == "cts" else {}
+    if existing:
+        feature.write_text(json.dumps(existing))
+    row = {
+        **stage,
+        "setup_wns_ps": -250,
+        "setup_tns_ns": -2.5,
+        "hold_wns_ps": -125,
+        "hold_tns_ns": -1.25,
+        "gr_overflow": 0,
+    }
+    analysis = step.directory / "analysis"
+    (analysis / "telemetry.json").write_text(json.dumps({"stages": [row]}))
+
+    assert metrics.build_step_metrics(workspace, step) is not None
+
+    prefix = "placeopt_pre_dr_" if name == "routing" else "placeopt_"
+    label = "PlaceOpt Pre-DR" if name == "routing" else "PlaceOpt"
+    expected = {
+        f"{prefix}setup_wns_ns": (-0.25, f"{label} Setup WNS"),
+        f"{prefix}setup_tns_ns": (-2.5, f"{label} Setup TNS"),
+        f"{prefix}hold_wns_ns": (-0.125, f"{label} Hold WNS"),
+        f"{prefix}hold_tns_ns": (-1.25, f"{label} Hold TNS"),
+        "placeopt_gr_overflow": (0.0, "PlaceOpt GR Overflow"),
+    }
+    values = {key: value for key, (value, _) in expected.items()}
+    assert json.loads(feature.read_text()) == {**existing, "placeopt": values}
+    qor = json.loads((analysis / "qor_metrics.json").read_text())
+    assert qor["integrity"] == {
+        "status": "pass",
+        "invalid_metric_source_ids": [],
+        "invalid_detail_ids": [],
+    }
+    records = {record["id"]: record for record in qor["metrics"]}
+    summary = json.loads((analysis / "qor_summary.json").read_text())
+    assert summary["metric_count"] == len(records)
+    assert all(
+        metric["id"] not in expected for gate in summary["gates"] for metric in gate["metrics"]
+    )
+    if existing:
+        values["cts_buffer_count"] = 17
+    assert {key: record["value"] for key, record in records.items()} == values
+    timing_scope = "placeopt_pre_dr" if name == "routing" else "placeopt_optimization"
+    for metric_id, (value, display_name) in expected.items():
+        overflow = metric_id == "placeopt_gr_overflow"
+        assert records[metric_id] == {
+            "id": metric_id,
+            "display_name": display_name,
+            "value": value,
+            "scope": "placeopt_optimization" if overflow else timing_scope,
+            "unit": "count" if overflow else "ns",
+            "category": "routability_physical" if overflow else "timing",
+            "confidence": "medium",
+            "corner": None,
+            "analysis_group": "placeopt_optimization",
+            "rating": {"gate": False, "score": False, "trend": True},
+            "project_role": "trend",
+            "step_role": "secondary",
+            "direction": "trend_only",
+            "source": {
+                "kind": "feature",
+                "path": f"feature/{name}.step.json",
+                "selector": f"/placeopt/{metric_id}",
+            },
+        }
+
+
+@pytest.mark.parametrize(
     ("source_suffix", "dest_suffix"), [("", ""), ("", ".gz"), (".gz", ""), (".gz", ".gz")]
 )
 def test_publication_isolates_checkpoint_and_existing_links(tmp_path, source_suffix, dest_suffix):

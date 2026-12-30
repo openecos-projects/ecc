@@ -18,6 +18,7 @@ from chipcompiler.utility.threads import thread_budget
 from .config import (
     read_routing_config,
     step_config_path,
+    step_cts_config_path,
     step_optimization_config_path,
     step_routing_config_path,
     validate_rt_thread_number,
@@ -218,8 +219,6 @@ def _stage_args(
                 "post_cts",
                 "--enable-post-cts-opt",
                 "1",
-                "--cts-config",
-                str(workspace.config[name]),
             ],
             {},
         )
@@ -248,6 +247,14 @@ def _stage_args(
                 args.extend(("--set", f"{key}={placement[key]}"))
         return PlaceOptRunMode.MACRO_PLACEMENT, "macro_placement", args, {}
     raise ValueError(f"Unsupported PlaceOpt step {name}")
+
+
+def _cts_config_path(workspace: Workspace, step: EccStep) -> Path | None:
+    if step.directory is not None:
+        path = step_cts_config_path(workspace, step)
+        if path.is_file():
+            return path
+    return workspace.config.get(StepEnum.CTS.value)
 
 
 def _rt_config_path(workspace: Workspace, step: EccStep) -> Path | None:
@@ -305,6 +312,10 @@ def build_invocation_plan(
     if name == StepEnum.CTS:
         from chipcompiler.tools.ecc.clock_tree import clock_tree_stage_for_step
 
+        cts_config = require_path(_cts_config_path(workspace, step), "PlaceOpt CTS config")
+        stage_args.extend(
+            ("--cts-config", str(cts_config), "--cts-work-dir", str(scratch / "cts_work"))
+        )
         if clock_tree_stage_for_step(workspace, name) is not None:
             clock_tree_out_dir = scratch / "clock_tree"
     threads = thread_budget(default=int(placement.get("num_threads", 8)))

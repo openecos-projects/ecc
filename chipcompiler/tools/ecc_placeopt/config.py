@@ -22,6 +22,7 @@ from chipcompiler.utility.threads import thread_budget
 from .scenarios import optimization_baseline
 
 STEP_CONFIG_FILE = "placement.json"
+STEP_CTS_CONFIG_FILE = "cts.json"
 STEP_ROUTING_CONFIG_FILE = "routing.json"
 OPTIMIZATION_CONFIG_FILE = "optimization.json"
 _PREFIXES = ("place.", "legalization.", "timing_opt.")
@@ -66,6 +67,10 @@ def step_config_path(workspace: Workspace, step: WorkspaceStep) -> Path:
 
 def step_optimization_config_path(workspace: Workspace, step: WorkspaceStep) -> Path:
     return step_config_path(workspace, step).with_name(OPTIMIZATION_CONFIG_FILE)
+
+
+def step_cts_config_path(workspace: Workspace, step: WorkspaceStep) -> Path:
+    return step_config_path(workspace, step).with_name(STEP_CTS_CONFIG_FILE)
 
 
 def step_routing_config_path(workspace: Workspace, step: WorkspaceStep) -> Path:
@@ -222,12 +227,21 @@ def validate_rt_thread_number(raw: object) -> int | None:
     )
 
 
-def read_routing_config(path: Path, patch: dict | None = None) -> dict:
-    routing = deepcopy(json_read_strict(path))
-    if not isinstance(routing, dict):
-        raise ValueError(f"Routing config must be an object: {path}")
+def _read_patched_config(path: Path, patch: dict | None, label: str) -> dict:
+    config = deepcopy(json_read_strict(path))
+    if not isinstance(config, dict):
+        raise ValueError(f"{label} config must be an object: {path}")
     if patch is not None:
-        merge_config_patch(routing, deepcopy(patch))
+        merge_config_patch(config, deepcopy(patch))
+    return config
+
+
+def read_cts_config(path: Path, patch: dict | None = None) -> dict:
+    return _read_patched_config(path, patch, "CTS")
+
+
+def read_routing_config(path: Path, patch: dict | None = None) -> dict:
+    routing = _read_patched_config(path, patch, "Routing")
     if not isinstance(routing.setdefault("RT", {}), dict):
         raise ValueError(f"Routing RT must be an object: {path}")
     return routing
@@ -268,10 +282,11 @@ def write_step_config(workspace: Workspace, step: WorkspaceStep) -> Path:
         step.name,
         workspace.pdk.name,
     )
+    overrides = data.get("config_overrides", {})
     routing_path = workspace.config.get(StepEnum.ROUTING.value)
     routing = None
     if routing_path and routing_path.is_file():
-        routing = read_routing_config(routing_path, data.get("config_overrides", {}).get("routing"))
+        routing = read_routing_config(routing_path, overrides.get("routing"))
     rt = routing["RT"] if routing is not None else {}
     _apply_routing_layers(data, placement, explicit_keys, rt)
     placement.update(
@@ -289,6 +304,11 @@ def write_step_config(workspace: Workspace, step: WorkspaceStep) -> Path:
         if count is not None:
             rt["-thread_number"] = str(count)
         _write(step_routing_config_path(workspace, step), routing)
+    if step.name == StepEnum.CTS:
+        cts_path = workspace.config.get(StepEnum.CTS.value)
+        if cts_path and cts_path.is_file():
+            cts_cfg = read_cts_config(cts_path, overrides.get("cts"))
+            _write(step_cts_config_path(workspace, step), cts_cfg)
     _write(step_optimization_config_path(workspace, step), optimization)
     return _write(step_config_path(workspace, step), placement)
 

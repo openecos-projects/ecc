@@ -73,6 +73,14 @@ def _normalise_feature_paths(step: WorkspaceStep, value):
 
 
 def _metric_scope_and_roles(step: WorkspaceStep, metric_id: str) -> tuple[str, str, str]:
+    if metric_id.startswith("placeopt_"):
+        scope = (
+            "placeopt_pre_dr"
+            if metric_id.startswith("placeopt_pre_dr_")
+            else "placeopt_optimization"
+        )
+        return scope, "trend", "secondary"
+
     scope = step.name.lower().replace(" ", "_")
     project_role = "trend"
     step_role = "secondary"
@@ -145,6 +153,9 @@ def _metric_scope_and_roles(step: WorkspaceStep, metric_id: str) -> tuple[str, s
 def _metric_analysis_group_and_rating(
     step: WorkspaceStep, metric_id: str, project_role: str, direction: str
 ) -> tuple[str, dict]:
+    if metric_id.startswith("placeopt_"):
+        return "placeopt_optimization", {"gate": False, "score": False, "trend": True}
+
     rating = {
         "gate": project_role == "gate",
         "score": direction != "trend_only",

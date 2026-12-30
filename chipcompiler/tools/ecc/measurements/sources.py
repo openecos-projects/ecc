@@ -195,6 +195,9 @@ def _metric_feature_source(
     elif metric_id in _DB_FEATURE_SELECTORS:
         feature_path = getattr(step.feature, "db", None)
         selector = _DB_FEATURE_SELECTORS[metric_id]
+    elif metric_id.startswith("placeopt_"):
+        feature_path = getattr(step.feature, "step", None)
+        selector = f"/placeopt/{metric_id}"
     elif metric_id.startswith("place_"):
         feature_path = (
             getattr(step.feature, "map", None)

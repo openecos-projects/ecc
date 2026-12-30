@@ -1,8 +1,13 @@
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
+from chipcompiler.data.workspace.tool_configs import tool_config
+from chipcompiler.tools import ecc
+from chipcompiler.tools.ecc_placeopt.config import write_step_config
+from chipcompiler.tools.ecc_placeopt.fallback import cpu_arguments, cpu_staging_dir
 from chipcompiler.tools.ecc_placeopt.modes import build_invocation_plan
 from chipcompiler.tools.ecc_placeopt.scenarios import (
     ScenarioInputs,
@@ -83,6 +88,8 @@ def test_stage_intervals_and_config_files(
             "1",
             "--cts-config",
             str(workspace.config["cts"]),
+            "--cts-work-dir",
+            str(plan.scratch_dir / "cts_work"),
         ),
         "routing": (
             "--resume-from",
@@ -124,6 +131,47 @@ def test_stage_intervals_and_config_files(
     else:
         assert plan.backend == "gpu"
         assert plan.cpu_fallback_argv == (*plan.argv, "--set", "gpu=0")
+
+
+@pytest.mark.parametrize("patch", [None, {"skew_bound": "0.04", "buffer_type": ["BUF_X4"]}])
+def test_cts_step_config_and_work_dir_are_isolated(workspace, make_step, plan_for, patch):
+    shared = workspace.directory / "config" / "cts_ecc.json"
+    shared.parent.mkdir()
+    baseline = tool_config(Path(ecc.__file__).parent / "configs", shared.name, workspace.pdk)
+    shared.write_text(json.dumps(baseline))
+    before = shared.read_bytes()
+    workspace.config["cts"] = shared
+    if patch is not None:
+        workspace.parameters.data["config_overrides"] = {"cts": patch}
+
+    fallback = plan_for("cts")
+    assert _options(fallback, "--cts-config") == [str(shared)]
+    step = make_step("cts")
+    write_step_config(workspace, step)
+    local = step.directory / "config" / "cts.json"
+    assert json.loads(local.read_text()) == baseline | (patch or {})
+
+    plan = plan_for("cts")
+    assert _options(plan, "--cts-config") == [str(local)]
+    for attempt in (fallback, plan):
+        work_dir = attempt.scratch_dir / "cts_work"
+        assert _options(attempt, "--cts-work-dir") == [str(work_dir)]
+        assert not work_dir.is_relative_to(shared.parent)
+    assert shared.read_bytes() == before
+
+
+def test_cts_config_requires_a_json_object(workspace, make_step):
+    workspace.config["cts"].write_text("[]")
+    with pytest.raises(ValueError, match="CTS config must be an object"):
+        write_step_config(workspace, make_step("cts"))
+
+
+def test_cpu_arguments_relocate_cts_work_dir_and_preserve_config(workspace, plan_for):
+    plan = plan_for("cts")
+    staging = cpu_staging_dir(plan.scratch_dir, "retry")
+    argv = cpu_arguments(plan.argv, plan.scratch_dir, staging)
+    assert argv[argv.index("--cts-work-dir") + 1] == str(staging / "cts_work")
+    assert argv[argv.index("--cts-config") + 1] == str(workspace.config["cts"])
 
 
 @pytest.mark.parametrize("supports", [False, True])

@@ -301,7 +301,7 @@ def test_workspace_publishes_only_winning_attempt(
     assert report.status == "ok"
     specs = [c.args[0] for c in placement_runner.invoke.call_args_list]
     assert [s.backend for s in specs] == (["gpu", "cpu"] if retry else ["cpu"])
-    assert all(not s.cwd.exists() for s in specs)
+    assert all(not s.cwd.parent.exists() for s in specs)
     assert all(s.attempt_id == "attempt" for s in specs)
     analysis = step.directory / "analysis"
     assert json.loads((analysis / "telemetry.json").read_text()) == placement_telemetry
@@ -344,6 +344,7 @@ def test_unauthorized_rc_downgrade_blocks_publication(
     ):
         adapter.execute_workspace_step(tool, workspace, step, None)
     assert exc.value.error.code == "tool.protocol_violation"
+    assert not placement_runner.invoke.call_args.args[0].cwd.parent.exists()
     assert not step.output.def_.exists() and not step.output.verilog.exists()
     assert isinstance(ecc_runner.create_db_engine, Mock)
     ecc_runner.create_db_engine.assert_not_called()
@@ -360,3 +361,4 @@ def test_no_clock_routing_delegates_without_runtime(
         assert adapter.execute_workspace_step(tool, workspace, step, None).status == "ok"
     native.assert_called_once_with(workspace=workspace, step=step, ecc_module=None)
     managed.invoke.assert_not_called()
+    assert not step.subflow.path.exists()

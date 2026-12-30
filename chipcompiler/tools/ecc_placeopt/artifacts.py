@@ -2,6 +2,7 @@
 
 import gzip
 import hashlib
+import os
 import shutil
 import stat
 from contextlib import ExitStack
@@ -12,12 +13,15 @@ from typing import TYPE_CHECKING, Any
 
 from chipcompiler.data.config_params.placeopt_governance import classify_parameter
 from chipcompiler.data.config_params.placeopt_options import PLACEOPT_OPTIONS
-from chipcompiler.data.types import StepEnum
+from chipcompiler.data.types import StateEnum, StepEnum
 from chipcompiler.data.workspace.layout import EccStep, StepInput
 from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.diagnostics.core.model import StepDiagnosticError, StructuredStepError
 from chipcompiler.params.evidence import EVIDENCE_FILE
 from chipcompiler.runtime.spi.tool import StepReport
+from chipcompiler.tools.ecc.lifecycle import finalize_save_stage
+from chipcompiler.tools.ecc.metrics import build_metrics_floorplan
+from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from chipcompiler.tools.geometry import read_manifest, validate_manifest
 from chipcompiler.utility.file import write_text_atomic
 from chipcompiler.utility.json import JsonReadError, json_read_strict, json_write
@@ -81,6 +85,7 @@ def materialize_isolated_outputs(
                 else:
                     shutil.copyfileobj(inp, out)
             verify_unlinked_output_file(tmp)
+            os.chmod(tmp, 0o644)
             pending.append((tmp, dst))
         for tmp, dst in pending:
             tmp.replace(dst)
@@ -110,6 +115,7 @@ def _copy_isolated_file(src: Path, dst: Path) -> Path:
             cleanup.callback(tmp.unlink, missing_ok=True)
             shutil.copyfileobj(inp, out)
         verify_unlinked_output_file(tmp)
+        os.chmod(tmp, 0o644)
         tmp.replace(dst)
     verify_unlinked_output_file(dst)
     return dst
@@ -293,7 +299,7 @@ def _records(
     )
 
 
-def publish_outputs(
+def _save_outputs(
     workspace: Workspace,
     step: EccStep,
     ecc_module: "ECCToolsModule | None",
@@ -328,7 +334,34 @@ def publish_outputs(
         return False
     for path in outputs:
         verify_unlinked_output_file(path)
+    return True
+
+
+def publish_outputs(
+    workspace: Workspace,
+    step: EccStep,
+    ecc_module: "ECCToolsModule | None",
+    plan: PlaceOptInvocationPlan,
+    report: StepReport,
+    version: str,
+    *,
+    subflow: EccSubFlow | None = None,
+) -> bool:
+    if subflow is not None:
+        subflow.update_step(EccSubFlowEnum.save_data.value, StateEnum.Ongoing)
+    saved = False
+    try:
+        saved = _save_outputs(workspace, step, ecc_module, plan, report, version)
+    finally:
+        if subflow is not None:
+            finalize_save_stage(subflow, saved=saved)
+    if not saved:
+        return False
     if workspace.parameters.data.get("run_analysis", True):
-        build_step_metrics(workspace, step)
+        if step.name == StepEnum.MACRO_PLACEMENT:
+            # The generic metrics entry point would create a second ECC subflow.
+            build_metrics_floorplan(workspace, step)
+        else:
+            build_step_metrics(workspace, step, subflow=subflow)
         PlaceOptChecklist(workspace, step)
     return True
