@@ -1,8 +1,12 @@
 """Boundary cases that do not need a PDK installation or a Yosys process."""
 
+import json
+
 import pytest
 
-from chipcompiler.tools.yosys.area.library import Library, Master
+import chipcompiler.tools.yosys.area.library as area_library
+from chipcompiler.data.pdk import PDK
+from chipcompiler.tools.yosys.area.library import Library, Master, inspect_geometry
 from chipcompiler.tools.yosys.area.measure import measure
 from chipcompiler.tools.yosys.area.memory import Limits, inventory
 from chipcompiler.tools.yosys.area.runner import Mapping, _diagnose
@@ -148,3 +152,137 @@ def test_zero_ff_is_insufficient_clock_evidence(library, cell, status):
     result = _measure(library, {cell: 1})
     assert result["status"] == status
     assert not result["clocks"]["confirmedClockless"]
+
+
+def test_inspect_geometry_resolves_inline_and_external_io_definitions(tmp_path, monkeypatch):
+    tech = tmp_path / "tech.lef"
+    tech.write_text(
+        "LAYER M1 TYPE ROUTING ;\n"
+        "LAYER M2 TYPE ROUTING ;\n"
+        "LAYER M3 TYPE ROUTING ;\n"
+        "LAYER M4 TYPE ROUTING ;\n"
+    )
+    configs = tmp_path / "ecc-configs" / "ecc"
+    io_configs = configs / "io_cell"
+    io_configs.mkdir(parents=True)
+    (configs / "floorplan_ecc.json").write_text(
+        json.dumps(
+            {
+                "phy_placer": {
+                    "well_tap": {"cell_name": "TAP_CELL"},
+                    "side_endcap": {
+                        "left_cell_name": "ENDCAP_CELL",
+                        "right_cell_name": "ENDCAP_CELL",
+                    },
+                    "boundary_tap": {"top_cell_name_list": ["BOUNDARY_CAP"]},
+                }
+            }
+        )
+    )
+    (configs / "routing_ecc.json").write_text(
+        json.dumps({"RT": {"-bottom_routing_layer": "M2", "-top_routing_layer": "M4"}})
+    )
+    (io_configs / "floorplan_ecc.json").write_text(
+        json.dumps(
+            {
+                "die_builder": {
+                    "margin": {
+                        "left_micron": 140.0,
+                        "right_micron": 140.0,
+                        "top_micron": 140.0,
+                        "bottom_micron": 140.0,
+                    }
+                },
+                "io_placer": {
+                    "io_cell": {
+                        "definition": {
+                            "corner": {"master": "INLINE_CORNER"},
+                            "signal_masters": ["INLINE_SIG_PAD"],
+                        }
+                    }
+                },
+            }
+        )
+    )
+
+    synthetic_library = Library(
+        {
+            "CORE_SITE": Master("site", 0.2, 1.8),
+            "TAP_CELL": Master("physical_only", 1.0, 1.8),
+            "ENDCAP_CELL": Master("physical_only", 0.8, 1.8),
+            "BOUNDARY_CAP": Master("physical_only", 0.2, 1.8),
+            "NAND2X1_SVT": Master("comb", 0.8, 1.8, 1.44),
+            "INLINE_CORNER": Master("io_pad", 120.0, 120.0),
+            "INLINE_SIG_PAD": Master("io_pad", 32.0, 120.0),
+            "FILE_CORNER": Master("io_pad", 145.0, 145.0),
+            "FILE_SIG_PAD": Master("io_pad", 36.0, 145.0),
+        },
+        "NAND2X1_SVT",
+        1.44,
+        "pdk_sha",
+        "lib_sha",
+    )
+    monkeypatch.setattr(area_library, "read_library", lambda _: synthetic_library)
+    pdk = PDK(name="external", root=tmp_path, tech=tech, site_core="CORE_SITE")
+
+    expected = {
+        "siteWidthUm": 0.2,
+        "siteHeightUm": 1.8,
+        "tapDistanceUm": 58.0,
+        "tapCellWidthUm": 1.0,
+        "sideEndcapWidthUm": 0.8,
+        "boundaryCapHeightUm": 1.8,
+        "macroPlacementHaloUm": 3.0,
+        "macroRoutingHaloUm": 3.0,
+        "macroDieMarginUm": 2.0,
+        "ioDieMarginUm": 140.0,
+        "cornerWidthUm": 120.0,
+        "signalPadWidthUm": 32.0,
+        "routingLayers": ["M2", "M3", "M4"],
+        "nand2ReferenceMaster": "NAND2X1_SVT",
+        "nand2ReferenceAreaUm2": 1.44,
+        "pdkDigest": "pdk_sha",
+        "libraryDigest": "lib_sha",
+    }
+    assert inspect_geometry(pdk) == expected
+
+    # An explicit external definition_file_path overrides the inline definition.
+    (io_configs / "custom_io.json").write_text(
+        json.dumps({"corner": {"master": "FILE_CORNER"}, "signal_masters": ["FILE_SIG_PAD"]})
+    )
+    (io_configs / "floorplan_ecc.json").write_text(
+        json.dumps(
+            {
+                "die_builder": {
+                    "margin": {
+                        "left_micron": 140.0,
+                        "right_micron": 140.0,
+                        "top_micron": 140.0,
+                        "bottom_micron": 140.0,
+                    }
+                },
+                "io_placer": {
+                    "io_cell": {
+                        "definition_file_path": "custom_io.json",
+                        "definition": {
+                            "corner": {"master": "INLINE_CORNER"},
+                            "signal_masters": ["INLINE_SIG_PAD"],
+                        },
+                    }
+                },
+            }
+        )
+    )
+    assert inspect_geometry(pdk) == {
+        **expected,
+        "cornerWidthUm": 145.0,
+        "signalPadWidthUm": 36.0,
+    }
+
+    # A missing explicit definition_file_path does not silently fall back to inline definition.
+    (io_configs / "custom_io.json").unlink()
+    assert inspect_geometry(pdk) == {
+        **expected,
+        "cornerWidthUm": None,
+        "signalPadWidthUm": None,
+    }

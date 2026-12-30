@@ -33,15 +33,24 @@
             "mode": "auto",
             "file_path": "",
             "definition_file_path": "",
+            "definition": {},
             "power": {
-                "target_group_spacing": 1000.0
+                "target_group_spacing": 1000.0,
+                "max_signals_per_group": 16,
+                "min_groups_per_side": 1,
+                "groups_per_side": {}
+            },
+            "vss_filler": {
+                "enable": false,
+                "master": "",
+                "connect_to_core": true
             },
             "auto_resize": {
                 "enable": true
             },
             "bond_pad": {
                 "enable": false,
-                "spread_for_single_row": true,
+                "spread_for_single_row": false,
                 "exclude_instances": []
             }
         },
@@ -87,6 +96,7 @@
     ],
     "rail": [],
     "stripe": [],
+    "ring": [],
     "connect_layers": []
   }
 }

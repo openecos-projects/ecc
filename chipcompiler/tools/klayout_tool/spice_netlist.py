@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from chipcompiler.data.types import StepEnum
-from chipcompiler.data.workspace.floorplan_pdn import resolve_io_cell_definition_path
+from chipcompiler.data.workspace.floorplan_pdn import resolve_io_cell_definition
 from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.data.workspace.paths import workspace_config_key_path
 from chipcompiler.tools.klayout_tool.bondpads import SCHEME_CELLS
@@ -268,13 +268,9 @@ def _resolve_port_net(
 
 def load_bondpad_masters(workspace: Workspace) -> set[str]:
     """Load configured pinless bondpad overlay master names from the workspace IO definition."""
-    def_path = resolve_io_cell_definition_path(workspace)
-    if def_path is None or not def_path.is_file():
+    payload = resolve_io_cell_definition(workspace)
+    if payload is None:
         return set()
-    try:
-        payload = json.loads(def_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ValueError(f"unreadable IO cell definition {def_path}: {exc}") from exc
     bond_pads = payload.get("bond_pads") if isinstance(payload, dict) else None
     masters = bond_pads.get("masters") if isinstance(bond_pads, dict) else None
     if not isinstance(masters, dict):

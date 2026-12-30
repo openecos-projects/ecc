@@ -162,6 +162,7 @@ KLAYOUT_READS: dict[str, tuple[ConfigRead, ...]] = {
     "chip_finish": (
         ConfigRead("floorplan", ("io_placer", "mode")),
         ConfigRead("floorplan", ("io_placer", "io_cell", "definition_file_path")),
+        ConfigRead("floorplan", ("io_placer", "io_cell", "definition")),
         ConfigRead("floorplan", ("io_placer", "io_cell", "bond_pad")),
     ),
 }

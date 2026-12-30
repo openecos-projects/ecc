@@ -9,6 +9,7 @@ from chipcompiler.tools.ecc.bindings import schema_kwargs
 from chipcompiler.utility.compressed_io import unlink_target_if_exists
 from chipcompiler.utility.path import PathArg, path_list
 
+from .liberty_cache import invalidate_liberty_cache
 from .native_steps import STA_OUTPUT_MODES as STA_OUTPUT_MODES
 from .native_steps import NativeSteps
 from .native_steps import _normalize_sta_output_modes as _normalize_sta_output_modes
@@ -168,6 +169,7 @@ class ECCToolsModule(NativeSteps):
         if not normalized_sdc:
             raise ValueError("ECC placement timing requires an SDC path")
 
+        invalidate_liberty_cache(self.ecc)
         if self.ecc.lib_init(lib_paths=normalized_libs) is not True:
             raise RuntimeError("ECC placement timing Liberty initialization failed")
         if self.ecc.sdc_init(normalized_sdc) is not True:
@@ -336,6 +338,7 @@ class ECCToolsModule(NativeSteps):
         return self.ecc.build_connection_map(clusters, src_instances, max_hop)
 
     def reset_data(self):
+        invalidate_liberty_cache(self.ecc)
         self.ecc.reset_data()
 
     ########################################################################
@@ -358,6 +361,7 @@ class ECCToolsModule(NativeSteps):
     def update_sta_data_config(
         self, db_config: PathArg, output_dir: PathArg, lib_paths: list[PathArg], sdc_path: PathArg
     ) -> bool:
+        invalidate_liberty_cache(self.ecc)
         return self.ecc.db_init(
             config_path=db_config,
             output_path=output_dir,
@@ -594,6 +598,7 @@ class ECCToolsModule(NativeSteps):
 
     def load_data(self, path: PathArg):
         """load ECC data"""
+        invalidate_liberty_cache(self.ecc)
         return self.ecc.load_data(path=path)
 
     def is_db_data_exists(self, db_path: str | Path) -> bool:

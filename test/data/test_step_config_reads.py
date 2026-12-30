@@ -39,6 +39,7 @@ def test_a_parameter_invalidates_from_the_first_step_reading_its_field():
         "route.top_layer",
         "sta.liberty",
         "sta.max_parallel_corners",
+        "sta.output_sdf",
         "timing_opt.vt_suffixes",
         "timing_opt.setup_global_routing_rc",
         "timing_opt.hold_margin",
@@ -56,8 +57,9 @@ def test_a_parameter_invalidates_from_the_first_step_reading_its_field():
         "route.top_layer": "macro_placement",
         # Timing-driven placement reads the STA liberty tables.
         "sta.liberty": "placement",
-        # Only final STA reads max_parallel_corners.
+        # Only final STA reads max_parallel_corners and output_sdf.
         "sta.max_parallel_corners": "sta",
+        "sta.output_sdf": "sta",
         # Unified placement reads setup-stage Sizer settings while hold settings start at CTS.
         "timing_opt.vt_suffixes": "placement",
         "timing_opt.setup_global_routing_rc": "placement",
