@@ -7,10 +7,11 @@ from typing import Any
 
 from chipcompiler.data.signoff.evidence import (
     _predecessor_design_step,
-    accepted_attempt_id,
     flow_steps,
     inherited_layout_mismatches,
+    matches_inherited_attempt,
     read_upstream_provenance,
+    resolved_layout_mismatches,
     step_output_verilog,
     verify_hop_handoff,
 )
@@ -123,9 +124,7 @@ def _resolve_ancestor_dir(
     return resolved
 
 
-def _inherited_layout_issues(
-    workspace_dir: Path, provenance: Mapping[str, Any] | None
-) -> list[LineageIssue]:
+def _layout_issues(mismatches: list[dict[str, str]]) -> list[LineageIssue]:
     return [
         LineageIssue(
             code="inherited_layout_modified",
@@ -134,7 +133,7 @@ def _inherited_layout_issues(
             location=mismatch["path"],
             blocking=True,
         )
-        for mismatch in inherited_layout_mismatches(workspace_dir, provenance)
+        for mismatch in mismatches
     ]
 
 
@@ -195,7 +194,7 @@ def resolve_lineage_records(
             for hop in (provenance.get("lineage_chain") or [])
             if isinstance(hop, Mapping) and hop.get("workspace_id")
         )
-        issues = tuple(_inherited_layout_issues(workspace_dir, provenance))
+        issues = tuple(_layout_issues(inherited_layout_mismatches(workspace_dir, provenance)))
         return SignoffLineageContext(
             package_scope="continued_from_step",
             workspace_id=workspace_id,
@@ -413,12 +412,7 @@ def _resolve_step_sources(
                     )
                 )
                 continue
-            expected_attempt_id = inherited_entry.get("attempt_id")
-            if (
-                isinstance(expected_attempt_id, str)
-                and expected_attempt_id
-                and accepted_attempt_id(directory) != expected_attempt_id
-            ):
+            if not matches_inherited_attempt(directory, name, row, inherited_entry):
                 issues.append(
                     LineageIssue(
                         "lineage_digest_mismatch",
@@ -460,7 +454,7 @@ def _resolve_bounded_lineage(
     missing_physical = [s for s in REQUIRED_PHYSICAL_SIGNOFF_STEPS if s not in step_set]
     has_origin_def = bool(getattr(getattr(workspace, "design", None), "origin_def", None))
 
-    issues = _inherited_layout_issues(workspace_dir, provenance)
+    issues = _layout_issues(inherited_layout_mismatches(workspace_dir, provenance))
     if not resolve_lineage or not source_id:
         fallback_scope = "def_handoff" if has_origin_def else "post_synthesis_handoff"
         return SignoffLineageContext(
@@ -610,6 +604,12 @@ def _resolve_bounded_lineage(
             design,
             issues,
         )
+        filler = resolved_steps.get(StepEnum.FILLER.value)
+        if filler is not None:
+            mismatches = resolved_layout_mismatches(
+                filler.step_dir, provenance, workspace_prefix=filler.workspace_id
+            )
+            issues.extend(_layout_issues(mismatches))
     blocking = any(issue.blocking for issue in issues)
     if not parents and not missing_physical and not blocking:
         scope = "def_handoff" if has_origin_def else "post_synthesis_handoff"

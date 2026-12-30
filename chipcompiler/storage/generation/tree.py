@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
 from contextlib import suppress
 from pathlib import Path
+from typing import Literal
 
 from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.storage.generation.paths import (
@@ -72,6 +73,7 @@ def rmtree_in_dir_fd(
     forbidden_ids: AbstractSet[tuple[int, int]] = frozenset(),
     reject_shared_files: bool = False,
     shared_allowed_top_dirs: AbstractSet[str] = frozenset(),
+    reject_shared_names: AbstractSet[str] = frozenset(),
     allow_chmod_readonly: bool = False,
     missing_ok: bool = False,
     error_cls: type[WorkspaceError] = WorkspaceError,
@@ -142,11 +144,10 @@ def rmtree_in_dir_fd(
                     os.rmdir(child_name, dir_fd=dir_fd)
             else:
                 fid = (st.st_dev, st.st_ino)
-                shared_forbidden = (
-                    reject_shared_files
-                    and stat.S_ISREG(st.st_mode)
-                    and st.st_nlink > 1
-                    and (not rel or rel[0] not in shared_allowed_top_dirs)
+                shared = stat.S_ISREG(st.st_mode) and st.st_nlink > 1
+                shared_forbidden = shared and (
+                    (reject_shared_files and (not rel or rel[0] not in shared_allowed_top_dirs))
+                    or (len(rel) == 1 and rel[0] in reject_shared_names)
                 )
                 if (
                     fid in all_forbidden_ids

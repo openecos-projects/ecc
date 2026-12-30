@@ -7,8 +7,6 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
-from chipcompiler.data.flow.document import FlowStepEntry, load_flow_document
-from chipcompiler.data.step import recorded_step_directory
 from chipcompiler.data.types import LEC_STEP_TOOLS
 from chipcompiler.data.workspace.config_manifest import (
     refresh_relocated_derived_configs,
@@ -16,16 +14,15 @@ from chipcompiler.data.workspace.config_manifest import (
 )
 from chipcompiler.data.workspace.provenance import bounded_origin
 from chipcompiler.engine.snapshot.store import (
-    SNAPSHOT_FILENAME,
     STALE_SNAPSHOT_FILENAME,
     create_engineering_snapshot,
 )
 from chipcompiler.engine.workspace.clone import (
-    STEP_GENERATION_ENTRIES,
     copy_workspace_tree,
+    fork_copy_ignore,
     remove_workspace_copy,
 )
-from chipcompiler.engine.workspace.derive_plan import DerivePlan, plan_derive
+from chipcompiler.engine.workspace.derive_plan import DerivePlan
 from chipcompiler.engine.workspace.lifecycle import (
     WorkspaceLifecycleError,
     command_retry_matches,
@@ -34,6 +31,7 @@ from chipcompiler.engine.workspace.lifecycle import (
 )
 from chipcompiler.engine.workspace.paths import (
     _rewrite_json_value,
+    relocate_inherited_lec_results,
     relocate_input,
     replace_path_prefix,
     rewrite_lec_config_paths,
@@ -44,58 +42,20 @@ from chipcompiler.engine.workspace.provenance import (
     UPSTREAM_PROVENANCE_FILENAME,
     build_upstream_provenance,
     entry_input_digests,
-    read_upstream_provenance,
     write_upstream_provenance,
 )
-from chipcompiler.project.runtime_processes import is_run_history_file
+from chipcompiler.engine.workspace.source_snapshot import acquire_fork_source
 from chipcompiler.storage.artifacts.retained import (
     validate_retained_lineage,
     validate_source_entry,
     verify_retained_outputs,
 )
-from chipcompiler.storage.generation.nfs import PINS_DIR_NAME
 from chipcompiler.utility.path import path_is_within
 
-_REPLAY_VIEW_FILENAME = "replay-view.json"
 _RUNTIME_COMMANDS_FILENAME = "runtime-commands.json"
 _WORKSPACE_COMMANDS_FILENAME = "workspace-commands.json"
 
 WorkspacePublisher = Callable[[Callable[[], AbstractContextManager[Any]]], Any]
-
-
-def _validate_fork_metadata(source: Path) -> None:
-    home = source / "home"
-    for path in (
-        home,
-        source / "log",
-        home / "flow.json",
-        home / SNAPSHOT_FILENAME,
-        home / UPSTREAM_PROVENANCE_FILENAME,
-    ):
-        if path.is_symlink():
-            raise WorkspaceLifecycleError("workspace_invalid", f"Linked workspace metadata: {path}")
-
-
-def _validate_fork_steps(source: Path, records: list[FlowStepEntry]) -> None:
-    """Check ownership before copytree follows links or reset removes any step's outputs."""
-    names: set[str] = set()
-    reserved = {"home", "origin", "config", "log", "defview", ".agent"}
-    directories: set[str] = set()
-    for record in records:
-        name = record["name"]
-        directory = recorded_step_directory(record)
-        path = source / directory
-        if (
-            name in names
-            or directory in directories
-            or directory.lower() in reserved
-            or path.is_symlink()
-        ):
-            raise WorkspaceLifecycleError(
-                "workspace_invalid", f"Ambiguous or unsafe flow step: {name} ({directory})"
-            )
-        names.add(name)
-        directories.add(directory)
 
 
 def publish_copied_workspace(
@@ -121,7 +81,6 @@ def publish_copied_workspace(
     registers the copy can wrap publication and registration in its own lock.
     """
     from chipcompiler.storage.workspace import load_workspace
-    from chipcompiler.utility.workspace_lock import workspace_lock
 
     source = Path(source_directory).expanduser().resolve()
     target = Path(target_directory).expanduser().resolve()
@@ -131,12 +90,7 @@ def publish_copied_workspace(
         )
 
     fingerprint = workspace_command_fingerprint("derive", command_spec, None)
-    # Blocking acquisition uses a stable path order so two derives can never
-    # deadlock. A non-blocking acquisition never waits, so it cannot deadlock
-    # either; it takes the source lock first so a busy source fails before the
-    # target's sibling lock file is created (#400).
-    locks = sorted((source, target), key=lambda path: str(path)) if blocking else (source, target)
-    with workspace_lock(locks[0], blocking=blocking), workspace_lock(locks[1], blocking=blocking):
+    with acquire_fork_source(source, target, command_spec=command_spec, blocking=blocking) as fork:
         _sweep_stale_staging(target)
         if target.exists():
             if command_id and command_retry_matches(target, command_id, fingerprint):
@@ -146,26 +100,8 @@ def publish_copied_workspace(
                         return commit_workspace(lambda: nullcontext(workspace))
                     return workspace
             raise WorkspaceLifecycleError("workspace_exists", f"Workspace already exists: {target}")
-        _validate_fork_metadata(source)
-        if not (source / "home" / SNAPSHOT_FILENAME).is_file():
-            raise WorkspaceLifecycleError(
-                "workspace_invalid", f"Workspace has no Engineering Snapshot: {source}"
-            )
-        records = load_flow_document(source / "home/flow.json").get("steps", [])
-        if not records:
-            raise WorkspaceLifecycleError(
-                "workspace_invalid", f"Workspace has no flow steps: {source}"
-            )
-        _validate_fork_steps(source, records)
-        prior_provenance = read_upstream_provenance(source)
-        plan = plan_derive(
-            source,
-            records,
-            reset_from_step=command_spec["resetFromStep"],
-            through_step=command_spec.get("throughStep", ""),
-            bounded=command_spec.get("bounded"),
-            prior_provenance=prior_provenance,
-        )
+        assert fork is not None
+        records, plan, prior_provenance = fork.records, fork.plan, fork.prior_provenance
         outputs = validate_retained_lineage(source, records, plan, prior_provenance)
         if plan.mode != "full_reset" or records[0]["tool"] in LEC_STEP_TOOLS:
             from chipcompiler.tools.chain import iter_workspace_steps
@@ -175,60 +111,21 @@ def publish_copied_workspace(
                 raise WorkspaceLifecycleError(
                     "workspace_invalid", f"Cannot open Workspace: {source}"
                 )
+            if fork.snapshot_mode:
+                original.flow.data = fork.snapshot_flow_doc
             validate_source_entry(original, plan, iter_workspace_steps(original))
-        output_dirs = {link.step_directory for link in outputs.values()}
         staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.staging-", dir=target.parent))
         staging.rmdir()
         try:
-
-            def ignore_source_history(path: str, names: list[str]) -> list[str]:
-                directory = Path(path)
-                if directory == source:
-                    return [".agent", *plan.skip_dirs]
-                if directory.parent == source and directory.name in output_dirs:
-                    return ["output"]
-                if directory.parent == source and directory.name in plan.reset_dirs:
-                    return [
-                        name
-                        for name in names
-                        if name in STEP_GENERATION_ENTRIES
-                        or (
-                            name in {"output", "data", "feature", "analysis", "report", "log"}
-                            and (directory / name).is_dir()
-                        )
-                    ]
-                # copytree dereferences links. A sealed file or source proof
-                # must never become a seemingly valid regular copy that way.
-                sealed = ".generations" in directory.relative_to(source).parts
-                proof = directory == source / "home"
-                history = directory == source / "log"
-                if any(
-                    (directory / name).is_symlink()
-                    for name in names
-                    if sealed
-                    or name == ".generations"
-                    or (proof and name == UPSTREAM_PROVENANCE_FILENAME)
-                    or (history and name.endswith(".events.jsonl"))
-                ):
-                    raise WorkspaceLifecycleError(
-                        "workspace_invalid", f"Linked generation or lineage in {directory}"
-                    )
-                if directory.parent.parent == source and directory.name == ".generations":
-                    # Pins belong to readers of the source. They cannot be released in the copy.
-                    return [PINS_DIR_NAME]
-                if directory == source / "home":
-                    return [name for name in names if name == _REPLAY_VIEW_FILENAME]
-                if history:
-                    return [name for name in names if is_run_history_file(name)]
-                return []
-
             copy_workspace_tree(
                 source,
                 staging,
                 hardlink_top_dirs=plan.hardlink_dirs,
-                ignore=ignore_source_history,
+                ignore=fork_copy_ignore(source, plan, outputs.values()),
             )
+            fork.verify_unchanged(staging)
             verify_retained_outputs(source, outputs, staging=staging)
+            relocate_inherited_lec_results(staging, target, records, prior_provenance)
             home = staging / "home"
             for name in (
                 STALE_SNAPSHOT_FILENAME,
@@ -278,6 +175,7 @@ def publish_copied_workspace(
 
             @contextmanager
             def publish():
+                fork.finish_source_read()
                 staging.rename(target)
                 try:
                     derived = load_workspace(target)
@@ -332,6 +230,8 @@ def derive_workspace(
 
     Returns the loaded derived workspace.
     """
+    if Path(source_directory).expanduser().is_symlink():
+        raise WorkspaceLifecycleError("workspace_invalid", "Workspace source is a symlink")
     source = Path(source_directory).expanduser().resolve()
     target = Path(target_directory).expanduser().resolve()
     if step_subprocess is not None and not isinstance(step_subprocess, bool):
@@ -510,6 +410,7 @@ def _prepare_derived_flow(
                 )
             engine_flow.workspace_steps.append(step)
     else:
+        workspace.flow.data.pop("run_id", None)
         # Tool initialization regenerates checklists and subflows, including upstream ones.
         engine_flow.create_step_workspaces(executable_steps=set(), initialize_config=False)
     provenance = _derive_provenance(workspace, plan, source, source_workspace_id, prior_provenance)

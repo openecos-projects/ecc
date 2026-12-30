@@ -7,6 +7,7 @@ from typing import Any
 from chipcompiler.data.flow.document import FlowStepEntry
 from chipcompiler.data.handshake.inputs import step_inputs
 from chipcompiler.data.handshake.messages import UpstreamResponse
+from chipcompiler.data.signoff.evidence import inherited_layout_mismatches
 from chipcompiler.data.signoff.lineage import inherited_directory
 from chipcompiler.data.step import StepDirectories, recorded_step_directory
 from chipcompiler.data.types import LEC_STEP_TOOLS, StateEnum, StepEnum
@@ -125,7 +126,7 @@ def validate_retained_lineage(
     outputs = {}
     for step in steps:
         name, directory = step["name"], step["directory"]
-        if directory not in plan.hardlink_dirs or not generation_bound(source / directory, step):
+        if directory not in plan.hardlink_dirs:
             continue
         attempt = step.get("active_generation_id")
         manifest = step.get("manifest_sha256")
@@ -133,6 +134,14 @@ def validate_retained_lineage(
         same_generation = isinstance(entry, Mapping) and (
             entry.get("active_generation_id") == attempt or entry.get("manifest_sha256") == manifest
         )
+        if (
+            name == StepEnum.FILLER.value
+            and same_generation
+            and (mismatches := inherited_layout_mismatches(source, prior))
+        ):
+            raise WorkspaceLifecycleError("workspace_invalid", mismatches[0]["reason"])
+        if not generation_bound(source / directory, step):
+            continue
         # Even a response with no output paths must retain its original producer.
         if (
             step["state"] != StateEnum.Success.value

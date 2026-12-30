@@ -37,14 +37,14 @@ def _lock_for(path) -> threading.RLock:
 
 
 @contextmanager
-def _path_ledger_lock(path):
+def _path_ledger_lock(path, *, blocking: bool = True):
     """Hold BOTH in-process RLock and cross-process ``home/.flow.lock`` flock (R14-F06/F07)."""
-    from chipcompiler.storage.generation.lock import cross_process_file_lock
+    from chipcompiler.storage.generation.lock import cross_process_file_lock, thread_lock
 
-    with _lock_for(path):
+    with thread_lock(_lock_for(path), blocking=blocking):
         parent = Path(path).parent
         if parent.is_dir() and not parent.is_symlink():
-            with cross_process_file_lock(parent, _FLOW_LOCK_NAME):
+            with cross_process_file_lock(parent, _FLOW_LOCK_NAME, blocking=blocking):
                 yield
         else:
             yield

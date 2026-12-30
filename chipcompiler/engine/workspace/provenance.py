@@ -6,7 +6,7 @@ from typing import Any
 
 from chipcompiler.data.signoff.evidence import accepted_attempt_id, inherited_layout_mismatches
 from chipcompiler.data.step import StepDirectories
-from chipcompiler.data.types import StateEnum, StepEnum
+from chipcompiler.data.types import SkippableStepEnum, StateEnum, StepEnum
 from chipcompiler.data.workspace.errors import WorkspaceLifecycleError
 from chipcompiler.data.workspace.provenance import (
     UPSTREAM_PROVENANCE_FILENAME as UPSTREAM_PROVENANCE_FILENAME,
@@ -55,9 +55,9 @@ def _digest_entry(
 
 
 def _step_output_digests(
-    workspace_dir: Path, design: str, record: Mapping[str, Any]
+    workspace_dir: Path, design: str, record: Mapping[str, Any], *, staging: Path, retain_lec: bool
 ) -> dict[str, Any]:
-    """Use the accepted filler's output names even if its mirrors disappeared."""
+    """Verify staged layout mirrors and any physical evidence backing an inherited LEC."""
     directory = workspace_dir / record["directory"]
     candidates: dict[str, Path | None] = {}
     if generation_bound(directory, record):
@@ -76,21 +76,35 @@ def _step_output_digests(
             "def": response.design.def_,
             "gds": response.design.gds,
         }
-    else:
-        output = directory / "output"
-        for role, suffix in _LAYOUT_INTEGRITY_ROLES:
-            candidate = output / f"{design}{suffix}"
-            if candidate.is_file():
-                candidates[role] = candidate
-            else:
-                matches = sorted(output.glob(f"*{suffix}"))
-                if len(matches) == 1:
-                    candidates[role] = matches[0]
-    return {
-        role: digest
-        for role, path in candidates.items()
-        if (digest := _digest_entry(workspace_dir, path, [record])) is not None
-    }
+    # Generation-backed mirrors in staging contain only verified manifest files,
+    # including optional layout outputs that older responses did not name.
+    output = staging / record["directory"] / "output"
+    for role, suffix in _LAYOUT_INTEGRITY_ROLES:
+        if candidates.get(role) is not None:
+            continue
+        candidate = output / f"{design}{suffix}"
+        if not candidate.is_file():
+            matches = list(output.glob(f"*{suffix}"))
+            if len(matches) != 1:
+                continue
+            candidate = matches[0]
+        candidates[role] = directory / "output" / candidate.name
+
+    # Re-running LEC can restore inputs from the sealed generation. Carrying
+    # a proof forward must also authenticate the layout it was issued for.
+    roots = {staging, workspace_dir} if retain_lec else {staging}
+    outputs = {}
+    for role, path in candidates.items():
+        digest = _digest_entry(workspace_dir, path, [record])
+        if digest is None:
+            continue
+        expected = digest["sha256"], digest["size_bytes"]
+        if any(file_digest(root / digest["path"]) != expected for root in roots):
+            raise WorkspaceLifecycleError(
+                "workspace_invalid", f"Inherited filler {role} output is missing or diverged"
+            )
+        outputs[role] = digest
+    return outputs
 
 
 def _inherited_step_map(
@@ -107,7 +121,8 @@ def _inherited_step_map(
     if not isinstance(prior_steps, Mapping):
         prior_steps = {}
     directories = StepDirectories.of(workspace)
-    source = attempt_workspace_dir or Path(workspace.directory)
+    staging = Path(workspace.directory)
+    source = attempt_workspace_dir or staging
     records = {
         str(record.get("name")): record
         for record in workspace.flow.steps()
@@ -135,6 +150,7 @@ def _inherited_step_map(
             if record.get(key)
         }
         origin_ws = source_workspace_id
+        prior_outputs = None
         if (
             isinstance(prior_entry, Mapping)
             and prior_entry.get("source_workspace_id")
@@ -143,6 +159,7 @@ def _inherited_step_map(
             and all(prior_entry.get(key) == value for key, value in identity.items())
         ):
             origin_ws = str(prior_entry["source_workspace_id"])
+            prior_outputs = prior_entry.get("outputs")
         entry: dict[str, Any] = {
             "source_workspace_id": origin_ws,
             "state": state,
@@ -154,7 +171,20 @@ def _inherited_step_map(
             entry.update(identity)
             if step_name == StepEnum.FILLER.value:
                 design = getattr(getattr(workspace, "design", None), "name", "")
-                if digests := _step_output_digests(source, design, record):
+                lec = SkippableStepEnum.POST_ROUTE_LEC.value
+                digests = _step_output_digests(
+                    source,
+                    design,
+                    record,
+                    staging=staging,
+                    retain_lec=lec in inherited_step_names
+                    and records[lec]["state"] == StateEnum.Success.value,
+                )
+                if prior_outputs is not None and digests != prior_outputs:
+                    raise WorkspaceLifecycleError(
+                        "workspace_invalid", "Inherited filler outputs changed during fork"
+                    )
+                if digests:
                     entry["outputs"] = digests
         inherited[step_name] = entry
     return inherited

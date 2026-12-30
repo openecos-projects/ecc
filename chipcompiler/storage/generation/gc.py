@@ -34,7 +34,9 @@ from chipcompiler.storage.generation.tree import rmtree_in_dir_fd, snapshot_tree
 from chipcompiler.storage.generation.verify import (
     HEAD_NAME,
     MANIFEST_NAME,
+    ArtifactEntry,
     ArtifactManifest,
+    verify_artifact_entry_file,
     verify_generation_head_and_manifest,
 )
 
@@ -176,6 +178,29 @@ def _verify_protected_roots_intact(
             )
 
 
+def _artifact_matches_manifest_entry(
+    gen_dir: Path,
+    entry: ArtifactEntry,
+    est: os.stat_result,
+    *,
+    protected_inode_ids: AbstractSet[tuple[int, int]] = frozenset(),
+) -> bool:
+    inode = (est.st_dev, est.st_ino)
+    if not stat.S_ISREG(est.st_mode) or inode in protected_inode_ids:
+        return False
+    if inode == (entry.dev, entry.ino) and est.st_nlink == 1:
+        return True
+    if est.st_size != entry.size_bytes:
+        return False
+    if est.st_nlink != 1 and inode != (entry.dev, entry.ino):
+        return False
+    try:
+        verify_artifact_entry_file(gen_dir, gen_dir.name, entry, inode_mode="prior_generation")
+    except (OSError, WorkspaceError):
+        return False
+    return True
+
+
 def _verify_protected_generation_snapshot(
     gen_fd: int,
     generations_root: Path,
@@ -208,7 +233,7 @@ def _verify_protected_generation_snapshot(
         return None
 
     gen_dir = generations_root / gen_id
-    observed_files: dict[tuple[str, ...], tuple[int, int]] = {}
+    observed_files: dict[tuple[str, ...], os.stat_result] = {}
     for rel, inode_id in p_subtree.items():
         if not rel:
             continue
@@ -216,13 +241,13 @@ def _verify_protected_generation_snapshot(
             est = gen_dir.joinpath(*rel).lstat()
         except OSError:
             return None
-        if stat.S_ISLNK(est.st_mode):
+        if (est.st_dev, est.st_ino) != inode_id:
             return None
         if stat.S_ISDIR(est.st_mode):
             continue
-        if not stat.S_ISREG(est.st_mode):
+        if not stat.S_ISREG(est.st_mode) or (rel == (MANIFEST_NAME,) and est.st_nlink != 1):
             return None
-        observed_files[rel] = inode_id
+        observed_files[rel] = est
 
     if (MANIFEST_NAME,) not in observed_files:
         return None
@@ -233,10 +258,9 @@ def _verify_protected_generation_snapshot(
     inodes = set(p_subtree.values())
     for rel, entry in expected_map.items():
         if entry.dev is not None and entry.ino is not None:
-            declared_id = (entry.dev, entry.ino)
-            inodes.add(declared_id)
-            if non_manifest[rel] != declared_id:
-                return None
+            inodes.add((entry.dev, entry.ino))
+        if not _artifact_matches_manifest_entry(gen_dir, entry, non_manifest[rel]):
+            return None
     return inodes
 
 
@@ -249,7 +273,7 @@ def _validate_quarantined_candidate(
     protected_inode_ids: AbstractSet[tuple[int, int]],
 ) -> dict[tuple[str, ...], tuple[int, int]]:
     """Verify a quarantined GC candidate has a valid manifest and contains no protected inodes,
-    nested manifests, symlinks, shared hardlinks, or manifest mismatches before unlinking (R16-01).
+    nested manifests, symlinks, unsafe hardlinks, or manifest mismatches before unlinking (R16-01).
     """
     dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     cand_fd = os.open(gen_id, dir_flags, dir_fd=q_fd)
@@ -294,8 +318,10 @@ def _validate_quarantined_candidate(
             )
         if stat.S_ISDIR(est.st_mode):
             continue
-        if not stat.S_ISREG(est.st_mode) or (
-            est.st_nlink > 1 and (not rel or rel[0] not in PROJECTABLE_DIRS)
+        if (
+            not stat.S_ISREG(est.st_mode)
+            or (rel == (MANIFEST_NAME,) and est.st_nlink != 1)
+            or (est.st_dev, est.st_ino) != subtree_ids[rel]
         ):
             raise GenerationCommitError(
                 "workspace.revision_conflict",
@@ -337,10 +363,8 @@ def _validate_quarantined_candidate(
         )
     for rel, entry in expected_map.items():
         est = non_manifest_files[rel]
-        if (
-            entry.dev is not None
-            and entry.ino is not None
-            and (est.st_dev, est.st_ino) != (entry.dev, entry.ino)
+        if not _artifact_matches_manifest_entry(
+            cand_dir, entry, est, protected_inode_ids=protected_inode_ids
         ):
             raise GenerationCommitError(
                 "workspace.revision_conflict",
@@ -504,8 +528,7 @@ def collect_garbage_locked(
                     expected_target_id=expected_target_id,
                     expected_subtree_ids=subtree_ids,
                     forbidden_ids=protected_inode_ids,
-                    reject_shared_files=True,
-                    shared_allowed_top_dirs=frozenset(PROJECTABLE_DIRS),
+                    reject_shared_names=frozenset({MANIFEST_NAME}),
                     allow_chmod_readonly=True,
                     error_cls=GenerationCommitError,
                 )

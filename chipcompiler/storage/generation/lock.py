@@ -37,6 +37,7 @@ __all__ = [
     "open_dir_nofollow",
     "rmtree_in_dir_fd",
     "snapshot_tree_inodes",
+    "thread_lock",
     "validate_single_component",
     "verify_dir_fd_identity",
 ]
@@ -82,10 +83,42 @@ def _current_thread_depths() -> dict[tuple[int, int], tuple[int, int | None]]:
 
 
 @contextmanager
+def thread_lock(lock: threading.RLock, *, blocking: bool) -> Iterator[None]:
+    owner = os.getpid()
+    if not lock.acquire(blocking=blocking):
+        raise BlockingIOError("Storage lock is busy")
+    try:
+        yield
+    finally:
+        if os.getpid() == owner:
+            lock.release()
+
+
+@contextmanager
+def _exclusive_file_lock(
+    parent_fd: int, lock_fd: int, key: tuple[int, int], *, blocking: bool
+) -> Iterator[None]:
+    owner = os.getpid()
+    try:
+        with thread_lock(_inode_rlock(key), blocking=blocking):
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+            try:
+                yield
+            finally:
+                # A forked child closing its duplicate must not unlock the parent's flock.
+                if os.getpid() == owner:
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    finally:
+        os.close(lock_fd)
+        os.close(parent_fd)
+
+
+@contextmanager
 def cross_process_file_lock(
     lock_dir: Path,
     lock_name: str,
     *,
+    blocking: bool = True,
     error_cls: type[WorkspaceError] = WorkspaceError,
 ) -> Iterator[None]:
     """Fork-safe reentrant cross-process POSIX ``flock`` + per-inode thread lock (R14-F06/F08)."""
@@ -124,24 +157,13 @@ def cross_process_file_lock(
             if os.getpid() == owner_pid:
                 depths[lock_key] = (depth, active_fd)
         return
-    inode_lock = _inode_rlock(lock_key)
-    inode_lock.acquire()
-    try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    with _exclusive_file_lock(dir_fd, lock_fd, lock_key, blocking=blocking):
         depths[lock_key] = (1, None)
         try:
             yield
         finally:
-            # R15-05: A forked child unwinding an inherited context MUST NOT call LOCK_UN on the
-            # shared open-file description (closing its duplicate FD preserves parent's flock).
             if os.getpid() == owner_pid:
                 depths.pop(lock_key, None)
-                fcntl.flock(lock_fd, fcntl.LOCK_UN)
-    finally:
-        if os.getpid() == owner_pid:
-            inode_lock.release()
-        os.close(lock_fd)
-        os.close(dir_fd)
 
 
 def _open_step_lock_fd(
@@ -195,6 +217,7 @@ def generation_store_lock(
     generations_root: Path | None,
     *,
     create: bool = True,
+    blocking: bool = True,
     error_cls: type[WorkspaceError] = WorkspaceError,
 ) -> Iterator[int | None]:
     """Fork-safe reentrant cross-process POSIX flock + per-inode thread lock (R13-08 / R14-F08)."""
@@ -271,27 +294,13 @@ def generation_store_lock(
                 os.close(inner_gen_fd)
         return
 
-    inode_lock = _inode_rlock(lock_key)
-    inode_lock.acquire()
-    gen_fd: int | None = None
-    try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    with _exclusive_file_lock(parent_fd, lock_fd, lock_key, blocking=blocking):
+        gen_fd = _open_gen_fd()
+        depths[lock_key] = (1, gen_fd)
         try:
-            gen_fd = _open_gen_fd()
-            depths[lock_key] = (1, gen_fd)
-            try:
-                yield gen_fd
-            finally:
-                if os.getpid() == owner_pid:
-                    depths.pop(lock_key, None)
+            yield gen_fd
         finally:
+            if os.getpid() == owner_pid:
+                depths.pop(lock_key, None)
             if gen_fd is not None:
                 os.close(gen_fd)
-            # R15-05: Never unlock the parent's shared kernel flock when a forked child unwinds.
-            if os.getpid() == owner_pid:
-                fcntl.flock(lock_fd, fcntl.LOCK_UN)
-    finally:
-        if os.getpid() == owner_pid:
-            inode_lock.release()
-        os.close(lock_fd)
-        os.close(parent_fd)

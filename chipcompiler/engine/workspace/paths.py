@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from chipcompiler.data.workspace.provenance import UPSTREAM_PROVENANCE_FILENAME
 
 if TYPE_CHECKING:
+    from chipcompiler.data.flow.document import FlowStepEntry
     from chipcompiler.data.workspace.models import Workspace
 
 _TCL_SCRIPT_PATTERNS = ("*/data/*.tcl", "*/script/*.tcl")
@@ -91,6 +92,38 @@ def rewrite_workspace_json_paths(
                 os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns), follow_symlinks=False)
             changed.add(relative)
     return changed
+
+
+def relocate_inherited_lec_results(
+    staging: Path, target: Path, records: list["FlowStepEntry"], prior: dict[str, Any] | None
+) -> None:
+    """A re-fork streams fresh result mirrors naming the original, not immediate, parent."""
+    from chipcompiler.data.signoff.lineage import inherited_directory
+    from chipcompiler.data.types import LEC_STEP_TOOLS
+
+    if not prior:
+        return
+    for row in records:
+        if row["tool"] not in LEC_STEP_TOOLS:
+            continue
+        output = staging / row["directory"] / "output"
+        if not output.is_dir():
+            continue
+        producer = inherited_directory(
+            prior,
+            records,
+            step=row["name"],
+            directory=row["directory"],
+            generation_id=row.get("active_generation_id"),
+            manifest_sha256=row.get("manifest_sha256"),
+        )
+        if producer is not None:
+            rewrite_workspace_json_paths(
+                output,
+                lambda value, root=str(producer.parent): replace_path_prefix(
+                    value, root, str(target)
+                ),
+            )
 
 
 def rewrite_workspace_tcl_paths(
