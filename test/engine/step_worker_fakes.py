@@ -45,6 +45,7 @@ def workspace_step(tmp_path, name="placement", tool="ecc"):
 
 def workspace(tmp_path):
     from chipcompiler.data.parameter import Parameters, save_parameter
+    from chipcompiler.data.pdk import PDK
     from chipcompiler.data.workspace import Flow
 
     parameters = Parameters(
@@ -56,6 +57,7 @@ def workspace(tmp_path):
         directory=tmp_path,
         logger=logging.getLogger("ecc-test"),
         parameters=parameters,
+        pdk=PDK(),
         flow=Flow(path=tmp_path / "home/flow.json", data={"schema_version": 3, "steps": []}),
     )
 

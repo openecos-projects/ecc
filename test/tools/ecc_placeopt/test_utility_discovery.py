@@ -130,6 +130,9 @@ def test_manifest_takes_precedence_over_version_probe(installed_binary, probe_ru
     [
         ("ecc-placeopt 2.7.1-rc.2 CUDA=on", "2.7.1-rc.2", True, True),
         ("build 3.0.4 CUDA=off", "3.0.4", False, True),
+        ("ecc-placeopt 0.2.0", "0.2.0", False, True),
+        ("ecc-placeopt 0.2.0-rc.1", "0.2.0-rc.1", False, False),
+        ("ecc-placeopt 0.2.0.dev1", "0.2.0.dev1", False, False),
         ("ecc-placeopt 0.1.0", "0.1.0", False, False),
         ("unknown build", "unknown", False, False),
     ],
@@ -157,6 +160,7 @@ def test_version_probe(
     assert spec.inherit_env is False
     assert parent_env.keys().isdisjoint(spec.env)
     assert spec.cwd == spec.log_dir
+    assert spec.tool_result_path == spec.cwd / "tool-result.v1.json"
     assert not spec.cwd.exists()
 
 

@@ -19,7 +19,7 @@ from chipcompiler.data.handshake.messages import (
     UpstreamResponse,
 )
 from chipcompiler.data.step import StepDirectories, recorded_step_directory
-from chipcompiler.data.types import DesignData, StateEnum, StepEnum, flow_step_policy
+from chipcompiler.data.types import AnalysisData, DesignData, StateEnum, StepEnum, flow_step_policy
 from chipcompiler.data.workspace.derive import RETAINED_ANALYSIS_PROVIDERS
 from chipcompiler.data.workspace.layout import EccOutput
 from chipcompiler.data.workspace.layout import WorkspaceStepBase as WorkspaceStep
@@ -35,6 +35,7 @@ def build_step_request(
     *,
     attempt_id: str,
     layout_image: bool,
+    declared_spef: Path | None = None,
 ) -> StepRequest:
     """The request for *workspace_step*, wired as the ledger *records* plan it."""
     inputs = step_inputs(workspace_step)
@@ -62,7 +63,9 @@ def build_step_request(
         )
         if source is not None:
             design_source = _link(workspace_directory, source)
-        upstream = upstream_responses(workspace_directory, records, index)
+        upstream = upstream_responses(
+            workspace_directory, records, index, declared_spef=declared_spef
+        )
     if workspace_step.name == StepEnum.STA.value and isinstance(workspace_step.output, EccOutput):
         # STA reads the parasitics the flow wired onto it (RCX or info.spef).
         inputs = replace(inputs, spef=tuple(workspace_step.output.spef))
@@ -84,12 +87,15 @@ def upstream_responses(
     workspace_directory: Path,
     records: Sequence[Mapping[str, object]],
     index: int,
+    *,
+    declared_spef: Path | None = None,
 ) -> Mapping[DesignData, UpstreamResponse]:
     """The upstream step that provided each design data item step *index* needs.
 
     For each item the step requires or uses, the latest earlier step that
     provides it (for ``LEGAL``, the latest legalizing step). A bounded fork
     also binds retained analysis generations omitted from its ledger.
+    A declared SPEF takes precedence over retained RCX only.
     """
     earlier = records[:index]
     policy = flow_step_policy(
@@ -115,6 +121,8 @@ def upstream_responses(
             upstream[item] = _link(workspace_directory, provider)
 
     missing = needed - upstream.keys()
+    if declared_spef is not None:
+        missing -= {AnalysisData.PARASITICS}
     if missing.intersection(RETAINED_ANALYSIS_PROVIDERS):
         directories = StepDirectories.from_records(workspace_directory, records)
         for item, name in RETAINED_ANALYSIS_PROVIDERS.items():

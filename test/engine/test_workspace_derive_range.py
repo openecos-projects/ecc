@@ -14,7 +14,7 @@ from chipcompiler.cli import main as cli_main
 from chipcompiler.data import Workspace, load_workspace
 from chipcompiler.data.flow.topology import build_flow_topology
 from chipcompiler.data.handshake.codec import load_request
-from chipcompiler.data.handshake.messages import UpstreamResponse
+from chipcompiler.data.handshake.messages import ParasiticsSource, UpstreamResponse
 from chipcompiler.data.signoff.lineage import response_paths
 from chipcompiler.data.step.projection import results_digest
 from chipcompiler.data.types import AnalysisData
@@ -276,6 +276,37 @@ def test_bounded_request_and_manifest_bind_retained_providers(committed_source, 
     assert ArtifactResolver(store).verify_head_manifest(head).upstream_generation_ids == {
         name: rows[name]["active_generation_id"] for name in providers.values()
     }
+
+
+def test_bounded_sta_prefers_declared_spef_over_retained_rcx(committed_source):
+    project, source, records = committed_source
+    child = project / "bounded"
+    workspace = derive_workspace(source, child, reset_from_step="sta", through_step="sta")
+    step = build_flow_for_workspace(workspace).workspace_steps[0]
+    declared = child / "declared.spef"
+    declared.write_text("*SPEF")
+
+    def request_for(spef):
+        return build_step_request(
+            child,
+            workspace.flow.steps(),
+            step,
+            attempt_id="resume",
+            layout_image=False,
+            declared_spef=spef,
+        )
+
+    request = request_for(declared)
+    assert AnalysisData.PARASITICS not in request.upstream
+    assert parasitics_source(request, declared_spef=declared) == ParasiticsSource(None)
+
+    rcx = next(row for row in records if row["name"] == "rcx")
+    assert request_for(None).upstream[AnalysisData.PARASITICS] == UpstreamResponse(
+        rcx["directory"],
+        rcx["active_generation_id"],
+        rcx["manifest_sha256"],
+        require_committed=True,
+    )
 
 
 @pytest.mark.parametrize(

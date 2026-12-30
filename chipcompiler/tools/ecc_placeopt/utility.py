@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from packaging.version import InvalidVersion, Version
+
 from chipcompiler.diagnostics.core.model import ToolInvocationError
 from chipcompiler.runtime.protocol.invocation import InvocationSpec
 from chipcompiler.runtime.protocol.termination import (
@@ -149,6 +151,7 @@ def _version_line(binary: Path) -> str:
                 invocation_id="placeopt_version_probe",
                 timeout_sec=5,
                 log_dir=Path(scratch),
+                tool_result_path=Path(scratch) / "tool-result.v1.json",
             )
             report = ProcessManagedToolRunner(merge_stderr=False, stdin_devnull=True).invoke(spec)
             if report.timed_out or report.raw_returncode != 0:
@@ -159,10 +162,10 @@ def _version_line(binary: Path) -> str:
 
 
 def _version_at_least(version: str, minimum: tuple[int, int, int]) -> bool:
-    match = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?", version)
-    if not match:
+    try:
+        return Version(version) >= Version(".".join(map(str, minimum)))
+    except InvalidVersion:
         return False
-    return (int(match[1]), int(match[2]), int(match[3] or 0)) >= minimum
 
 
 def probe_capabilities(binary: Path | str | None = None) -> PlaceOptCapabilities:
