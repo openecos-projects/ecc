@@ -7,7 +7,11 @@ from chipcompiler.analysis.qor.power import parse_power_summary, power_details
 from chipcompiler.data.artifacts.power import power_report_path, power_step_path, power_summary_path
 from chipcompiler.data.types import StepEnum
 from chipcompiler.utility import json_write
-from chipcompiler.utility.compressed_io import compress_file_atomic, move_file_atomic
+from chipcompiler.utility.compressed_io import (
+    compress_file_atomic,
+    link_or_copy_atomic,
+    move_file_atomic,
+)
 
 POWER_DATASET_COLUMNS = (
     "window_index",
@@ -22,6 +26,17 @@ POWER_DATASET_COLUMNS = (
     "leakage_power_w",
 )
 POWER_DATASET_MODES = frozenset({"average", "windowed"})
+_POWER_MAP_COMPONENTS = ("internal", "switching", "leakage", "total")
+
+
+def publish_power_map_displays(data_dir: str | Path, feature_dir: str | Path) -> None:
+    """Expose nominal heatmaps to viewers that switch steps using a feature map root."""
+    reporter = power_report_path(data_dir).parent
+    maps = Path(feature_dir) / "power_map"
+    for component in _POWER_MAP_COMPONENTS:
+        source = reporter / f"{component}-power.gdisplay"
+        if not source.is_symlink() and source.is_file():
+            link_or_copy_atomic(source, maps / f"{component}_power_w.gdisplay")
 
 
 def publish_power_dataset(source: Path, output_dir: Path, *, compress: bool = True) -> Path:
@@ -82,6 +97,9 @@ def discard_power_artifacts(
     reporter_dir = power_report_path(data_dir).parent
     power_report_path(data_dir).unlink(missing_ok=True)
     (reporter_dir / "power_peaks.tsv").unlink(missing_ok=True)
+    # A rerun without native geometry must not republish the previous heatmaps.
+    for component in _POWER_MAP_COMPONENTS:
+        (reporter_dir / f"{component}-power.gdisplay").unlink(missing_ok=True)
     if reporter_dir.is_dir():
         for pattern in ("power.tsv", "power_*.tsv"):
             for path in reporter_dir.glob(pattern):
@@ -97,9 +115,11 @@ def discard_power_artifacts(
         corners_root = Path(corners_data_dir)
         if corners_root.exists():
             shutil.rmtree(corners_root)
+    spatial = [Path(data_dir) / "power_geometry"]
     if geometry_dir:
-        for name in ("power", "power.tmp"):
-            target = Path(geometry_dir) / name
+        spatial.append(Path(geometry_dir) / "power")  # Pre-staging publications.
+    for directory in spatial:
+        for target in (directory, directory.with_suffix(".tmp")):
             if target.exists():
                 shutil.rmtree(target)
     power_summary_path(feature_dir).unlink(missing_ok=True)

@@ -5,12 +5,18 @@ import math
 import os
 import re
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
+
+_MOVABLE_KINDS = {"instance", "macro"}
 
 
 def translations(previous, upsert):
     remaining, moved = {}, {}
     for key, current in upsert.items():
+        if current["kind"] not in _MOVABLE_KINDS:
+            remaining[key] = current
+            continue
         old = previous.get(key)
         offset = translation(old, current)
         if offset is None:
@@ -40,7 +46,7 @@ def translated_pins(pins, dx, dy):
 
 
 def translation(old, new):
-    if not old or old["kind"] not in {"instance", "macro"}:
+    if not old or old["kind"] not in _MOVABLE_KINDS:
         return None
     offset = translation_offset(old, new)
     if offset is None:
@@ -130,6 +136,12 @@ FIXED_GROUPS = {
 }
 
 
+@lru_cache(maxsize=256)
+def _numeric_layer(layer: str) -> int:
+    suffix = re.search(r"([0-9]+)\Z", layer)
+    return min(int(suffix[1]), 2**32 - 1) if suffix else 2**32 - 1
+
+
 def reveal_group(obj):
     kind, layer = obj["kind"], obj.get("layer", "")
     if kind in {"route_congestion", "route_violation", "route_region"}:
@@ -137,12 +149,9 @@ def reveal_group(obj):
     if kind in FIXED_GROUPS:
         rank, name = FIXED_GROUPS[kind]
         return rank, 0, name
-    if kind in {"instance", "macro"}:
+    if kind in _MOVABLE_KINDS:
         return 6, 0, f"Cells · {obj.get('master', '')}"
-    numeric_layer = 0
-    if kind in {"pdn", "wire", "via"}:
-        suffix = re.search(r"([0-9]+)\Z", layer)
-        numeric_layer = min(int(suffix[1]), 2**32 - 1) if suffix else 2**32 - 1
+    numeric_layer = _numeric_layer(layer) if kind in {"pdn", "wire", "via"} else 0
     rank = 7 if kind in {"pdn", "wire", "via", "route"} else 8
     name = f"PDN · {layer or 'connections'}" if kind == "pdn" else f"{kind} · {layer}"
     return rank, numeric_layer, name
@@ -165,6 +174,7 @@ def classify_clip(previous, frame, objects, upsert, removed):
     motion = not removed and not boundary and motion_domain
     largest_move = 0.0
     groups = Counter()
+    group_cache = {}
     for key, obj in upsert.items():
         if motion:
             old = objects.get(key)
@@ -172,13 +182,16 @@ def classify_clip(previous, frame, objects, upsert, removed):
             motion = (
                 offset is not None
                 and old is not None
-                and obj["kind"] in {"instance", "macro"}
+                and obj["kind"] in _MOVABLE_KINDS
                 and old["kind"] == obj["kind"]
                 and all(old.get(k, "") == obj.get(k, "") for k in ("master", "layer"))
             )
             if offset is not None:
                 largest_move = max(largest_move, math.hypot(*offset))
-        group = reveal_group(obj)
+        fields = obj["kind"], obj.get("layer", ""), obj.get("master", "")
+        if fields not in group_cache:
+            group_cache[fields] = reveal_group(obj)
+        group = group_cache[fields]
         if group is not None:
             groups[group] += 1
     if groups or removed:

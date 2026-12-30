@@ -2,6 +2,7 @@
 
 import json
 import math
+import mmap
 import os
 import tempfile
 from pathlib import Path
@@ -25,6 +26,91 @@ def read_json(path: Path, *, optional_floats: bool = False):
         if optional_floats:
             return json.load(stream)
         return json.load(stream, parse_float=_finite_float, parse_constant=_finite_float)
+
+
+SampleIdentity = tuple[int, int, str, str, str, str | None]
+
+
+def sample_identity(sample: dict) -> SampleIdentity:
+    """Validate the fields used to order and interpret a capture before time normalization."""
+    if (
+        not isinstance(sample, dict)
+        or type(sample.get("sequence")) is not int
+        or type(sample.get("elapsed_ns")) is not int
+        or any(not isinstance(sample.get(k), str) for k in ("phase", "subflow", "state_domain"))
+        or (sample.get("scope") is not None and not isinstance(sample["scope"], str))
+    ):
+        raise ValueError("Invalid Replay sample")
+    return (
+        sample["sequence"],
+        sample["elapsed_ns"],
+        sample["phase"],
+        sample["subflow"],
+        sample["state_domain"],
+        sample.get("scope"),
+    )
+
+
+_HEADER_LIMIT = 256 * 1024
+
+
+def read_native_sample_header(path: Path) -> tuple[dict, bool] | None:
+    """Recognize compact, sorted nlohmann samples. The full parse remains authoritative."""
+    if not path.name.startswith("ecc-tools-") or path.suffix != ".json":
+        return None
+    try:
+        with (
+            path.open("rb") as stream,
+            mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data,
+        ):
+            prefix = b'{"elapsed_ns":'
+            if data[: len(prefix)] != prefix or data[-1:] != b"}":
+                return None  # Includes gzip under a .json filename.
+            token = b',"objects":{'
+            start = data.find(token, 0, 64 * 1024)
+            if start < 0:
+                return None
+            start += len(token)
+            end = data.rfind(b'},"phase":"', start)
+            if end < start:
+                return None
+            first = start
+            while first < end and data[first] in b" \r\n\t":
+                first += 1
+            has_objects = first != end
+            if has_objects and data[first] != ord('"'):
+                return None
+            # Only elide the producer's array of string keys immediately before scope.
+            token = b',"remove":['
+            remove = data.find(token, end, end + _HEADER_LIMIT)
+            if remove >= 0:
+                remove += len(token)
+                scope = data.rfind(b'],"scope":"', remove)
+                # A second array could otherwise swallow metadata. A ']' inside
+                # a bus name, on the other hand, is followed by a closing quote.
+                if scope < 0 or data.find(b"],", remove, scope) >= 0:
+                    return None
+                if start + remove - end + len(data) - scope > _HEADER_LIMIT:
+                    return None
+                raw = data[:start] + data[end:remove] + data[scope:]
+            else:
+                if start + len(data) - end > _HEADER_LIMIT:
+                    return None
+                raw = data[:start] + data[end:]
+        header = json.loads(raw)
+        sample_identity(header)
+        if (
+            list(header) != sorted(header)
+            or header.pop("objects", None) != {}
+            or ((remove >= 0) != ("remove" in header))
+            or header.pop("remove", []) != []
+            or not isinstance(header.get("producer"), str)
+            or not header["producer"].startswith("ecc-tools-")
+        ):
+            return None
+        return header, has_objects
+    except (OSError, ValueError, RecursionError):
+        return None
 
 
 def sanitize_floats(value):

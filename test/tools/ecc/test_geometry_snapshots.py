@@ -1,6 +1,7 @@
 """Optional snapshots leave physical results intact, including in worker-built steps."""
 
 import json
+import os
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -10,7 +11,8 @@ from chipcompiler.data import OriginDesign, StepEnum, Workspace
 from chipcompiler.data.parameter import Parameters
 from chipcompiler.engine import EngineFlow
 from chipcompiler.engine.snapshot.projections import collect_workspace_projections
-from chipcompiler.replay.capture import capture_step
+from chipcompiler.replay.capture import capture_native, capture_step
+from chipcompiler.replay.storage import atomic_json, read_json
 from chipcompiler.tools import eda
 from chipcompiler.tools.ecc import ECCToolsModule, runner
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
@@ -277,6 +279,76 @@ def test_routing_replay_is_independent_of_automatic_snapshot(
         manifest = json.loads((root / pointer["manifest"]).read_text())
         assert manifest["frames"]
         assert ("shared_geometry" in manifest) is snapshot
+
+
+@pytest.mark.parametrize(
+    "case", ["first", "middle", "last", "unrelated", "no-input", "incomplete", "repair", "zero"]
+)
+def test_filler_always_records_committed_database(tmp_path, native_snapshot, monkeypatch, case):
+    workspace = Workspace(
+        directory=tmp_path,
+        design=OriginDesign(name="gcd", top_module="gcd"),
+        parameters=Parameters(data={"geometry": {"snapshot": False}, "replay": {"enabled": True}}),
+    )
+    step = build_step(workspace, StepEnum.FILLER.value, None, None)
+    build_step_space(step)
+    assert step.output.dir is not None
+    root = step.output.dir / "geometry/replay"
+    cell = {"kind": "instance", "bbox": [0, 0, 1, 1]}
+    rows = {} if case == "zero" else {k: cell for k in ("first", "middle", "last")}
+    committed = {**rows, "base": cell}
+    if case == "repair":
+        committed["diode"] = cell
+
+    def insert(**_):
+        capture = Path(os.environ["ECC_REPLAY_CAPTURE_DIR"])
+        for i, key in enumerate(rows):
+            if key == case:
+                continue
+            unrelated = case == "unrelated"
+            atomic_json(
+                capture / f"ecc-tools-{i}.json",
+                dict(
+                    producer="ecc-tools-1",
+                    sequence=i,
+                    elapsed_ns=i,
+                    phase="other" if unrelated else "row",
+                    state_domain="algorithm_state",
+                    subflow="filler",
+                    scope="patch",
+                    objects={} if unrelated else {key: cell},
+                ),
+            )
+        return True
+
+    def repair(step_json, **_):
+        report = (
+            {}
+            if case == "incomplete"
+            else {"inserted_diodes": int(case == "repair"), "inserted_stubs": 0}
+        )
+        atomic_json(step_json, report)
+        return True
+
+    native_snapshot.ecc = Mock()
+    native_snapshot.run_filler.side_effect = insert
+    native_snapshot.repair_antenna.side_effect = repair
+    monkeypatch.setattr(runner, "get_eda_instance", lambda **_: native_snapshot)
+    monkeypatch.setattr(runner, "merge_pdk_cell_layouts", lambda *_: True)
+    monkeypatch.setattr(runner, "run_analysis", lambda **_: None)
+    with capture_step(workspace, step) as outcome:
+        if case != "no-input":
+            native_snapshot.ecc.replay_geometry.return_value = json.dumps({"base": cell})
+            capture_native(native_snapshot)
+        native_snapshot.ecc.replay_geometry.return_value = json.dumps(committed)
+        outcome["ok"] = runner.run_filler(workspace, step)
+    assert outcome["ok"]
+    pointer = read_json(root / "manifest.json")
+    assert pointer["status"] == "complete"
+    manifest = root / pointer["manifest"]
+    final = read_json(manifest)["frames"][-1]
+    assert (final["scope"], final["state_domain"]) == ("full", "native_committed")
+    assert read_json(manifest.parent / final["path"])["upsert"] == committed
 
 
 @pytest.mark.parametrize("skip", [False, True], ids=["default", "skip-display"])

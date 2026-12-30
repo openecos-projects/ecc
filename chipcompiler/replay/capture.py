@@ -14,6 +14,7 @@ from chipcompiler.replay.publish import UNCHANGED_LAYOUT, publish
 from chipcompiler.replay.settings import SUPPORTED as SUPPORTED
 from chipcompiler.replay.settings import read_settings as read_settings
 from chipcompiler.replay.storage import atomic_json, read_pointer, replay_root, update_pointer
+from chipcompiler.utility.file import write_bytes_atomic
 
 ENV_KEYS = (
     "ECC_REPLAY_CAPTURE_DIR",
@@ -105,17 +106,27 @@ def capture_native(
     path = Path(directory)
     try:
         shared = not force_full and os.environ.get("ECC_REPLAY_SHARED_GEOMETRY") == "1"
-        objects = {} if shared else json.loads(ecc_module.ecc.replay_geometry())
+        envelope = path / ("native-final.json" if final else "native-input.json")
+        if shared:
+            payload = {"scope": "shared_geometry"}
+        else:
+            raw = ecc_module.ecc.replay_geometry()
+            if not isinstance(raw, str):
+                raise ValueError("Expected native Replay geometry JSON text")
+            path.mkdir(parents=True, exist_ok=True)
+            target = envelope.with_suffix(".objects.raw")
+            write_bytes_atomic(target, raw.encode("utf-8"))
+            payload = {"objects_file": target.name, "has_objects": raw.strip() != "{}"}
         atomic_json(
-            path / ("native-final.json" if final else "native-input.json"),
+            envelope,
             {
                 "sequence": 0,
                 "elapsed_ns": time.monotonic_ns() - int(os.environ["ECC_REPLAY_START_NS"]),
                 "phase": "committed_database" if final else "input_database",
                 "subflow": subflow or ("save data" if final else "load data"),
                 "state_domain": "native_committed" if final else "native_input",
-                **({"scope": "shared_geometry"} if shared else {}),
-                "objects": objects,
+                "objects": {},
+                **payload,
             },
         )
     except Exception as error:

@@ -58,7 +58,11 @@ def test_terminal_capture_reloads_committed_geometry_without_routing(monkeypatch
     )
     replay.capture_placement_result(workspace, step, original)
     frame = json.loads((capture / "native-final.json").read_text())
-    assert (frame["phase"], frame["state_domain"], frame["objects"]) == (
+    assert (
+        frame["phase"],
+        frame["state_domain"],
+        json.loads((capture / frame["objects_file"]).read_text()),
+    ) == (
         "committed_database",
         "native_committed",
         objects,

@@ -2,15 +2,12 @@
 
 import json
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 from chipcompiler.data.types import SkippableStepEnum, StepEnum, inserted_step_kind
-from chipcompiler.replay.storage import (
-    atomic_json,
-    read_json,
-    sanitize_floats,
-    update_pointer,
-)
+from chipcompiler.replay.samples import LoadedSample, load_samples
+from chipcompiler.replay.storage import atomic_json, sanitize_floats, update_pointer
 
 REPORT_ONLY = {StepEnum.SYNTHESIS, StepEnum.LEC, SkippableStepEnum.POST_ROUTE_LEC}
 UNCHANGED_LAYOUT = {
@@ -43,57 +40,16 @@ def publish(
         raise ValueError("native Replay capture failed; see tool log")
     from chipcompiler.replay.delta import (
         classify_clip,
-        translated_pins,
-        translation_offset,
         translations,
         write_frame_with_size,
     )
     from chipcompiler.replay.logic import collect_logical
+    from chipcompiler.replay.transitions import apply_transition
 
     collect_logical(directory)
     capture_dir = directory / "capture"
-    tiers = {"native-input.json": 0, "native-final.json": 2, "native-analysis-final.json": 2}
-    loaded = []
     unavailable = list((results or {}).get("unavailable", []))
-    for path in capture_dir.glob("*.json"):
-        try:
-            sample = read_json(path, optional_floats=True)
-            if (
-                not isinstance(sample["objects"], dict)
-                or type(sample["elapsed_ns"]) is not int
-                or type(sample["sequence"]) is not int
-                or any(
-                    not isinstance(sample[key], str) for key in ("phase", "subflow", "state_domain")
-                )
-            ):
-                raise ValueError("Invalid Replay sample")
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            if not path.name.startswith("kepler-"):
-                raise
-            unavailable.append(f"{path.name}: {error}")
-            continue
-        sample["has_objects"] = bool(sample["objects"])
-        if path.stat().st_size >= 1024 * 1024:
-            sample["objects"] = None
-            sample["source_path"] = path
-        loaded.append((path.name, sample))
-    latest = max((max(0, s["elapsed_ns"]) for _, s in loaded), default=0)
-    for name, sample in loaded:
-        sample["elapsed_ns"] = latest if tiers.get(name) == 2 else max(0, sample["elapsed_ns"])
-    loaded.sort(
-        key=lambda item: (
-            tiers.get(item[0], 1),
-            item[1]["elapsed_ns"],
-            item[1]["sequence"],
-            item[0],
-        )
-    )
-    elapsed_ns = 0
-    samples = []
-    for _, sample in loaded:
-        elapsed_ns = max(elapsed_ns, sample["elapsed_ns"])
-        sample["elapsed_ns"] = elapsed_ns
-        samples.append(sample)
+    samples = load_samples(capture_dir, unavailable)
     timing_path = capture_dir / "subflows.jsonl"
     events = []
     if timing_path.exists():
@@ -114,39 +70,39 @@ def publish(
             elapsed_ns = max(elapsed_ns, event["elapsed_ns"])
             final = sequence == len(progress) - 1
             samples.append(
-                {
-                    "sequence": sequence,
-                    "elapsed_ns": elapsed_ns,
-                    "phase": "analysis_complete" if final else "analysis_progress",
-                    "subflow": event["name"],
-                    "state_domain": "analysis_complete" if final else "analysis_state",
-                    "objects": {},
-                    "has_objects": False,
-                }
+                LoadedSample(
+                    "",
+                    {
+                        "sequence": sequence,
+                        "elapsed_ns": elapsed_ns,
+                        "phase": "analysis_complete" if final else "analysis_progress",
+                        "subflow": event["name"],
+                        "state_domain": "analysis_complete" if final else "analysis_state",
+                    },
+                )
             )
-    native_input = next((s for s in samples if s["state_domain"] == "native_input"), None)
+    native_input = next((s for s in samples if s.meta["state_domain"] == "native_input"), None)
     terminal_domains = {"native_committed", "analysis_complete"}
     if (
         native_input
         and step_kind in UNCHANGED_LAYOUT
-        and samples[-1]["state_domain"] not in terminal_domains
+        and samples[-1].meta["state_domain"] not in terminal_domains
     ):
-        samples.append(
-            {
-                **native_input,
-                "sequence": native_input["sequence"] + 1,
-                "elapsed_ns": max(latest, duration_ns),
-                "phase": "analysis_complete",
-                "subflow": "analysis",
-                "state_domain": "analysis_complete"
-                if (results or {}).get("diagnostic_only")
-                else "native_committed",
-            }
-        )
-    if not samples or samples[-1]["state_domain"] not in terminal_domains:
+        final = {
+            **native_input.meta,
+            "sequence": native_input.meta["sequence"] + 1,
+            "elapsed_ns": max(samples[-1].meta["elapsed_ns"], duration_ns),
+            "phase": "analysis_complete",
+            "subflow": "analysis",
+            "state_domain": "analysis_complete"
+            if (results or {}).get("diagnostic_only")
+            else "native_committed",
+        }
+        samples.append(replace(native_input, meta=final))
+    if not samples or samples[-1].meta["state_domain"] not in terminal_domains:
         raise ValueError("tool did not provide a committed final Replay sample")
     uses_shared_geometry = step_kind in UNCHANGED_LAYOUT and all(
-        s.get("scope") in {"shared_geometry", "patch"} and not s["has_objects"] for s in samples
+        s.meta.get("scope") in {"shared_geometry", "patch"} and not s.has_objects for s in samples
     )
     if uses_shared_geometry and not (results or {}).get("shared_geometry"):
         raise ValueError("shared_geometry Replay requires a frozen geometry snapshot")
@@ -158,79 +114,25 @@ def publish(
     identities = Identities()
     checkpoint_bytes, chain_bytes, chain_frames = 0, 0, 0
     prev_touched, prev_deleted, prev_restored = set(), {}, set()
-    for sequence, sample in enumerate(samples):
+    for sequence, loaded in enumerate(samples):
+        incoming, remove_keys = loaded.consume()
+        sample = loaded.meta
         elapsed_ns = sample["elapsed_ns"]
-        incoming = sample.pop("objects")
-        if incoming is None:
-            incoming = read_json(sample["source_path"], optional_floats=True)["objects"]
-        incoming = identities.convert(incoming)
-        # Placement only replaces instances. Preserve floorplan objects captured by iFP.
-        scope = sample.get("scope")
-        replaced = {"instance", "macro"} if scope == "instances" else {"macro"}
-        current = (
-            {k: v for k, v in objects.items() if v["kind"] not in replaced}
-            if scope in {"instances", "macros"}
-            else {}
+        transition = apply_transition(
+            objects,
+            incoming,
+            scope=sample.get("scope"),
+            remove_keys=remove_keys,
+            identities=identities,
         )
-        if scope == "access":
-            current = {k: v for k, v in objects.items() if v["kind"] != "access_point"}
-        if scope in {"shared_geometry", "patch", "placement_positions"}:
-            current = objects.copy()
-        if scope == "routing":
-            current = {
-                k: v
-                for k, v in objects.items()
-                if v["kind"]
-                not in {
-                    "wire",
-                    "via",
-                    "guide",
-                    "route_patch",
-                    "access_point",
-                    "access_candidate",
-                    "route_congestion",
-                    "route_violation",
-                    "route_region",
-                }
-                or v.get("net_kind", "signal") != "signal"
-            }
-        for key in sample.get("remove", []):
-            current.pop(identities.reference(key), None)
-        current.update(
-            {k: v for k, v in incoming.items() if not (scope and k == "die" and k in current)}
-        )
-        if scope in {"instances", "macros", "placement_positions"}:
-            for key in incoming:
-                if key in objects and key in current:
-                    current[key] = {**objects[key], **current[key]}
-                    if "pins" in objects[key] and "pins" not in incoming[key]:
-                        offset = translation_offset(objects[key], current[key])
-                        if (
-                            offset is None
-                            and scope == "placement_positions"
-                            and objects[key].get("orient") == current[key].get("orient")
-                        ):
-                            a, b = objects[key]["bbox"], current[key]["bbox"]
-                            offset = [b[0] - a[0], b[1] - a[1]]
-                        pins = current[key].pop("pins")
-                        if offset is not None:
-                            current[key]["pins"] = translated_pins(pins, *offset)
-        for obj in current.values():
-            bbox = obj["bbox"]
-            if len(bbox) != 4 or any(type(v) is not int for v in bbox):
-                raise ValueError("Replay bounds must be four integer DBU coordinates")
-            if bbox[2] < bbox[0] or bbox[3] < bbox[1]:
-                raise ValueError("Replay bounds are inverted")
-        upsert = {k: v for k, v in current.items() if objects.get(k) != v}
-        removed = [k for k in objects if k not in current]
+        del incoming, remove_keys
+        upsert, removed = transition.upsert, transition.removed
         if sequence:
             changed_kinds = {v["kind"] for v in upsert.values()} | {
                 objects[k]["kind"] for k in removed
             }
             for kind in changed_kinds:
                 changes_by_kind[kind] = changes_by_kind.get(kind, 0) + 1
-        identities.removed(removed)
-        if sequence:
             # Metadata differences between tool domains do not imply movement.
             touched.update(
                 k
@@ -253,12 +155,10 @@ def publish(
                 )
             )
             touched.update(k for k in removed if objects[k]["kind"] in {"instance", "macro"})
-        if sequence == 0:
-            baseline = current.copy()
         deleted.update({key: objects[key] for key in removed if key in touched})
-        for key in current:
-            deleted.pop(key, None)
-        restored = {key for key in touched if key in current and current[key] == baseline.get(key)}
+        clip_kind, clip_seconds = classify_clip(
+            frames[-1] if frames else None, sample, objects, upsert, removed
+        )
         subflow = sample["subflow"]
         if subflow not in subflows:
             subflows.append(subflow)
@@ -277,6 +177,15 @@ def publish(
             chain_bytes += delta_bytes
             chain_frames += 1
             checkpoint = chain_bytes > budget
+        current = transition.commit()
+        del transition
+        if sequence == 0:
+            baseline = current.copy()
+        if deleted:
+            for key in list(deleted):
+                if key in current:
+                    del deleted[key]
+        restored = {key for key in touched if key in current and current[key] == baseline.get(key)}
         if checkpoint:
             chain_bytes, chain_frames = 0, 0
             state = {"touched": sorted(touched), "deleted": deleted, "restored": sorted(restored)}
@@ -295,7 +204,9 @@ def publish(
         checkpoint_removed = []
         base_checkpoint = None
         if checkpoint and sequence:
-            changed_from_input = {k: v for k, v in current.items() if baseline.get(k) != v}
+            changed_from_input = {
+                k: v for k, v in current.items() if (b := baseline.get(k)) is not v and b != v
+            }
             removed_from_input = [k for k in baseline if k not in current]
             changed_count = len(changed_from_input)
             if len(current) < 10_000:
@@ -324,9 +235,6 @@ def publish(
         )
         if checkpoint:
             checkpoint_bytes = frame_size
-        clip_kind, clip_seconds = classify_clip(
-            frames[-1] if frames else None, sample, objects, upsert, removed
-        )
         metrics = sample.get("metrics")
         iteration = sample.get("iteration")
         if iteration is None and isinstance(metrics, dict):

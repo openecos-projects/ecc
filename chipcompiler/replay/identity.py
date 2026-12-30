@@ -35,6 +35,8 @@ class Identities:
     def convert(self, incoming):
         result = {}
         for key, value in incoming.items():
+            if not isinstance(value, dict):
+                raise ValueError("Invalid Replay object")
             if value.get("kind") not in {"instance", "macro"}:
                 # Full canonical shape strings made every delta/index repeat
                 # the geometry. Hash the producer identity, including multiplicity.
@@ -51,6 +53,8 @@ class Identities:
         return result
 
     def removed(self, removed):
+        if not removed:
+            return
         gone = set(removed)
         for raw, stable in list(self.active.items()):
             if stable in gone:

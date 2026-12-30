@@ -70,6 +70,8 @@ def extract_regular_grids(objects: dict[str, dict]) -> tuple[list[dict], dict[st
         if item and key == canonical_shape_key(obj):
             grid, coord = item
             groups[tuple(grid.items())].append((coord, key))
+    if not groups:
+        return [], objects
     remaining = objects.copy()
     grids = []
     for fields, items in groups.items():

@@ -53,6 +53,7 @@ class FakePowerModule:
             )
         )
         self.output_dir = Path(output_dir)
+        self.replay_geometry_dir = Path(replay_geometry_dir) if replay_geometry_dir else None
         return True
 
     def run_pw(self, mode="average", *, window_ns=None):
@@ -72,6 +73,42 @@ class FakePowerModule:
     def destroy_pw(self):
         self.calls.append(("destroy_pw",))
         return True
+
+
+class MultiCornerFakePowerModule(FakePowerModule):
+    def __init__(self, report_by_spef: dict[str, str]):
+        super().__init__()
+        self.report_by_spef = report_by_spef
+        self.current_spef = ""
+
+    def init_pw(self, output_dir, lib_paths, sdc_path, spef_path, replay_geometry_dir=""):
+        self.current_spef = str(spef_path)
+        return super().init_pw(output_dir, lib_paths, sdc_path, spef_path, replay_geometry_dir)
+
+    def run_pw(self, mode="average", *, window_ns=None):
+        self.calls.append(("run_pw",))
+        if self.replay_geometry_dir:
+            spatial = self.replay_geometry_dir
+            spatial.mkdir(parents=True)
+            (spatial / "metadata.json").write_text(
+                '{"matched_instances":1,"unresolved_instances":2}'
+            )
+            (spatial / "instance_power_geometry.tsv").write_text(
+                "instance_name\tlx\tly\thx\thy\ttotal_power_w\ninst\t1\t2\t3\t4\t1.0\n"
+            )
+        assert self.output_dir is not None
+        power_report_dir = self.output_dir / "power_reporter"
+        power_report_dir.mkdir(parents=True, exist_ok=True)
+        (power_report_dir / STA_POWER_REPORT_FILENAME).write_text(
+            self.report_by_spef[self.current_spef], encoding="utf-8"
+        )
+        header = "\t".join(POWER_DATASET_COLUMNS)
+        power_dataset = power_report_dir / "power.tsv"
+        power_dataset.write_text(
+            f"# mode={mode}\n{header}\n0\t\t\tinst\tVDD\tVSS\t1.2\t0.4\t0.5\t0.1\n",
+            encoding="utf-8",
+        )
+        return power_dataset
 
 
 class FakeSubFlow:

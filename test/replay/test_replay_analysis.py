@@ -1,3 +1,5 @@
+import gzip
+import hashlib
 import json
 import os
 from types import SimpleNamespace
@@ -171,6 +173,45 @@ def test_power_geometry_is_preferred_frozen_and_stale_or_invalid_geometry_falls_
     assert fallback["summary"]["component"] == "total"
     assert fallback["items"] == [{"instance_ref": 0, "value": 0.3125}]
     assert source.read_text() == frozen
+
+
+def test_power_staging_precedes_legacy_then_compressed_dataset(tmp_path):
+    from chipcompiler.replay.storage import read_json
+    from chipcompiler.tools.ecc.power_artifacts import POWER_DATASET_COLUMNS
+
+    step = SimpleNamespace(name="power_analysis", directory=tmp_path / "power")
+    staged = step.directory / "data/pw/power_geometry/instance_power_geometry.tsv"
+    legacy = step.directory / "output/geometry/power/instance_power_geometry.tsv"
+    dataset = step.directory / "output/power.tsv.gz"
+    for path in (staged, legacy):
+        path.parent.mkdir(parents=True)
+        path.write_text("instance_name\tlx\tly\thx\thy\ttotal_power_w\na\t1\t2\t3\t4\t0.5\n")
+        path.with_name("metadata.json").write_text(json.dumps({"origin": path.parent.name}))
+    header = "\t".join(POWER_DATASET_COLUMNS)
+    dataset.write_bytes(
+        gzip.compress(
+            f"# mode=average\n{header}\n0\t\t\ta\tVDD\tVSS\t1.2\t0.1\t0.2\t0.3\n".encode()
+        )
+    )
+
+    def first_view(name):
+        attempt = tmp_path / name
+        result = collect_analysis(step, attempt, 2)
+        return read_json(attempt / result["analysis"])["views"][0]
+
+    view = first_view("staged")
+    assert view["source"] == {
+        "report": staged.relative_to(step.directory).as_posix(),
+        "sha256": hashlib.sha256(staged.read_bytes()).hexdigest(),
+    }
+    assert view["summary"]["spatial_coverage"] == {"origin": "power_geometry"}
+    os.utime(staged, ns=(1, 1))
+    assert first_view("legacy")["summary"]["spatial_coverage"] == {"origin": "power"}
+    legacy.unlink()
+    staged.write_text("instance_name\tlx\tly\thx\thy\ttotal_power_w\na\t3\t2\t1\t4\t0.5\n")
+    fallback = first_view("fallback")
+    assert fallback["source"]["report"] == "output/power.tsv.gz"
+    assert fallback["summary"]["spatial_coverage"] == {}
 
 
 def test_failed_emir_uses_only_fresh_display_through_workspace_alias(tmp_path):
