@@ -1,14 +1,29 @@
-"""A derived workspace's flow range keeps an inserted check with the step it checks."""
+"""Bounded forks preserve the selected range and its frozen handoff."""
 
+import json
+import shutil
+from hashlib import sha256
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 import chipcompiler.engine.workspace.derive_range as derive_range
-from chipcompiler.data import Workspace
+from chipcompiler.cli import main as cli_main
+from chipcompiler.data import Workspace, load_workspace
+from chipcompiler.data.flow.topology import build_flow_topology
+from chipcompiler.data.signoff.lineage import response_paths
+from chipcompiler.data.step.projection import results_digest
+from chipcompiler.data.workspace.provenance import read_upstream_provenance
+from chipcompiler.engine.workspace.derive import derive_workspace
 from chipcompiler.engine.workspace.derive_plan import plan_derive
 from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
+from chipcompiler.storage.artifacts.handshake import write_response
+from chipcompiler.storage.artifacts.request import build_step_request
+from chipcompiler.storage.artifacts.response import build_step_response
+from chipcompiler.storage.generation.store import GenerationStore
+from chipcompiler.storage.ledger.writer import save_ledger
+from test.cli.project import test_managed_workspace_fork_cli
 from test.flow_fixture import step_fields
 
 _LEDGER = [
@@ -105,3 +120,88 @@ def test_an_inserted_step_cannot_bound_the_range(tmp_path, monkeypatch, from_ste
 
     with pytest.raises(WorkspaceLifecycleError, match="lec@cts is an inserted step"):
         derive_range.bound_derived_flow(workspace, flow, from_step, through_step)
+
+
+completed_source = test_managed_workspace_fork_cli.completed_source
+
+
+@pytest.fixture
+def committed_source(completed_source):
+    """Seal the managed CLI fixture's physical outputs and actual step dependencies."""
+    project, source, steps = completed_source
+    workspace = load_workspace(source)
+    records = workspace.flow.steps()
+    by_dir = {row["directory"]: row["name"] for row in records}
+    for record, step in zip(records, steps, strict=True):
+        name = record["name"]
+        attempt = f"committed-{name}"
+        request = build_step_request(source, records, step, attempt_id=attempt, layout_image=False)
+        if name == "rcx":
+            (step.output.dir / "gcd_TYPICAL_25C.spef").write_text("*SPEF")
+        if name == "synthesis":
+            shutil.copyfile(step.output.verilog, step.output.golden_verilog)
+        response = build_step_response(request, step, succeeded=True, declared_spef=None)
+        store = GenerationStore(step.directory, name)
+        staging = store.prepare_staging(attempt)
+        for path in response_paths(response):
+            target = staging / path.relative_to(step.directory)
+            target.parent.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(path, target)
+        write_response(step.directory, response)
+        write_response(staging, response)
+        links = [*request.upstream.values(), request.design_source]
+        upstream = {
+            by_dir[link.step_directory]: link.attempt_id
+            for link in links
+            if link and link.attempt_id
+        }
+        head = store.commit_generation(attempt, upstream_generation_ids=upstream).head
+        record.update(active_generation_id=attempt, manifest_sha256=head.manifest_sha256)
+    assert save_ledger(workspace.flow)
+    assert all(row["state"] == "Success" and row["active_generation_id"] for row in records)
+    return project, source, records
+
+
+@pytest.mark.parametrize("cli", [False, True], ids=["api", "cli"])
+@pytest.mark.parametrize(("start", "end"), [("sta", "sta"), ("cts", "routing")])
+def test_bounded_fork_of_committed_flow(committed_source, start, end, cli):
+    project, source, records = committed_source
+    target = project / "bounded"
+    if not cli:
+        # A schema-3 source may predate the current flow options projection.
+        workspace = load_workspace(source)
+        workspace.flow.data.pop("options", None)
+        assert save_ledger(workspace.flow)
+    original = (source / "home/flow.json").read_bytes()
+    if cli:
+        command = ["workspace", "fork", source.name, target.name, "--project", str(project)]
+        assert cli_main.run([*command, "--from", start, "--to", end, "--plain"]) == 0
+    else:
+        derive_workspace(source, target, reset_from_step=start, through_step=end)
+    assert (source / "home/flow.json").read_bytes() == original
+    ledger = json.loads((target / "home/flow.json").read_text())
+    rows = ledger["steps"]
+    names = [row["name"] for row in records]
+    expected = names[names.index(start) : names.index(end) + 1]
+    assert [(row["name"], row["state"]) for row in rows] == [(name, "Unstart") for name in expected]
+    assert ledger["topology"] == build_flow_topology(rows)
+    assert ledger["step_results_digest"] == results_digest(rows)
+    assert all("active_generation_id" not in row and "manifest_sha256" not in row for row in rows)
+    proof = read_upstream_provenance(target)
+    assert proof and (proof["mode"], proof["entry_step"], proof["end_step"]) == (
+        "bounded",
+        start,
+        end,
+    )
+    assert proof["source_workspace_path"] == str(source)
+    assert set(proof["inherited_steps"]) == set(names[: names.index(start)])
+    assert set(proof["entry_inputs"]) == {"verilog", "def", "golden_verilog"}
+    for item in proof["entry_inputs"].values():
+        path = target / item["path"]
+        assert path.parent == target / "origin"
+        assert sha256(path.read_bytes()).hexdigest() == item["sha256"]
+    for record in records:
+        directory = target / record["directory"]
+        retained = start == "sta" and record["name"] == "rcx"
+        assert directory.exists() == (retained or record["name"] in expected)
+        assert (directory / ".generations/head.json").is_file() == retained

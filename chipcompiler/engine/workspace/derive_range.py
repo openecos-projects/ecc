@@ -51,9 +51,6 @@ def bound_derived_flow(
             workspace, entry.input.verilog, entry.input.def_, selected, source, pruned_dirs
         )
 
-    # Clear every downstream artifact before dropping ledger entries, so stale
-    # outputs beyond the new endpoint cannot be mistaken for results of this flow.
-    prepare_steps_for_rerun(workspace, flow, flow.workspace_steps[start:])
     workspace.flow.data["steps"] = selected
     first = selected[0]
     first.pop("input_step", None)
@@ -73,9 +70,11 @@ def bound_derived_flow(
         },
     }
     workspace.parameters.data["_flow"] = flow_section_from_flow_config(config)
-    if not save_parameter(workspace.parameters) or not flow.save():
+    if not save_parameter(workspace.parameters):
         raise OSError("Failed to persist derived flow range")
-    # The initial flow walk can recreate empty directories even for skipped copies.
+    # Reset saves the trimmed ledger. Keep the full suffix for artifact cleanup,
+    # including steps beyond the new endpoint.
+    prepare_steps_for_rerun(workspace, flow, flow.workspace_steps[start:])
     for directory in pruned_dirs:
         candidate = workspace.directory / directory
         if candidate.is_dir() and path_is_within(candidate, workspace.directory):

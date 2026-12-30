@@ -35,6 +35,7 @@ from chipcompiler.tools.ecc.artifact_resolvers import resolve_power_ploc
 from chipcompiler.tools.ecc.lec_gates import post_route_lec_netlists
 from chipcompiler.tools.ecc.signoff_checklist import rebuild_home_checklist
 from chipcompiler.tools.lec_result import write_step_result as write_lec_result
+from chipcompiler.utility.log import close_workspace_logger
 from test.cli.project import test_managed_workspace_fork_cli
 from test.test_signoff_package import _make_signoff_workspace
 
@@ -333,6 +334,7 @@ def test_bounded_analysis_uses_retained_or_verified_producer(completed_source, i
     rcx.design.origin_def.write_bytes(b"different layout")
     for code in ("lineage_digest_mismatch", "lineage_ancestor_missing"):
         if code == "lineage_ancestor_missing":
+            close_workspace_logger(rcx.design.name, producer)
             shutil.rmtree(producer)
         lineage = resolve_signoff_lineage(emir)
         assert "sta" not in lineage.resolved_steps

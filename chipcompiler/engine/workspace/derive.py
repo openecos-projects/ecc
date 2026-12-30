@@ -215,7 +215,8 @@ def publish_copied_workspace(
 
             # Hydrate the source entry binding before discarding its provenance:
             # a step-local golden may refer to that same origin file.
-            workspace = load_workspace(staging)
+            # The copied ledger still names generations omitted from this fork.
+            workspace = load_workspace(staging, defer_flow_options=True)
             (home / UPSTREAM_PROVENANCE_FILENAME).unlink(missing_ok=True)
             if workspace is None:
                 raise WorkspaceLifecycleError(
@@ -456,6 +457,7 @@ def _prepare_derived_flow(
     prior_provenance: dict[str, Any] | None,
 ) -> None:
     from chipcompiler.analysis.qor import report_path
+    from chipcompiler.data.flow.controls import project_flow_options
     from chipcompiler.data.types import StepEnum
     from chipcompiler.data.workspace.refresh import update_step_config
     from chipcompiler.engine.workspace.reset import (
@@ -466,9 +468,21 @@ def _prepare_derived_flow(
 
     # The source score summarizes outputs that are about to be invalidated.
     report_path(workspace).unlink(missing_ok=True)
-    # Tool initialization regenerates checklists and subflows, including upstream ones.
     engine_flow = build_flow_for_workspace(workspace, create_step_workspaces=False)
-    engine_flow.create_step_workspaces(executable_steps=set(), initialize_config=False)
+    project_flow_options(workspace)
+    if plan.mode == "bounded":
+        from chipcompiler.tools.chain import iter_workspace_steps
+
+        # Resolve the original input chain without creating directories for pruned steps.
+        for record, step in iter_workspace_steps(workspace):
+            if step is None:
+                raise WorkspaceLifecycleError(
+                    "workspace_invalid", f"Cannot resolve step layout for {record['name']}"
+                )
+            engine_flow.workspace_steps.append(step)
+    else:
+        # Tool initialization regenerates checklists and subflows, including upstream ones.
+        engine_flow.create_step_workspaces(executable_steps=set(), initialize_config=False)
     provenance = _derive_provenance(workspace, plan, source, source_workspace_id, prior_provenance)
     if plan.mode == "full_reset":
         prepare_workspace_for_rerun(workspace, engine_flow, preserve_user_inputs=True)
