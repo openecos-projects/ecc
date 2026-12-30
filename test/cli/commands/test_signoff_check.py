@@ -649,3 +649,49 @@ def test_malformed_complete_ledger_without_harden_directory_returns_invalid_work
     payload = json.loads(capsys.readouterr().out)
     assert rc == 1
     assert payload[0]["error"] == "invalid_workspace"
+
+
+def test_clean_rtl2gds_with_successful_advisories_passes(tmp_path, capsys):
+    from chipcompiler.cli import main as cli_main
+    from chipcompiler.data import load_workspace
+    from chipcompiler.data.artifacts.gds import gds_merge_metadata_path
+    from chipcompiler.data.artifacts.identity import file_fingerprint
+    from chipcompiler.tools.ecc.gds_merge import GdsMergeOutcome
+    from chipcompiler.tools.ecc.signoff_checklist import rebuild_home_checklist
+    from test.engine.test_signoff_lineage import _init_project_with_parent, _rate_physical_gates
+    from test.flow_fixture import step_fields
+    from test.test_signoff_package import _qor_gate, _qor_summary, _write, _write_json
+
+    project, root = _init_project_with_parent(tmp_path)
+    flow_path = root / "home/flow.json"
+    flow = json.loads(flow_path.read_text())
+    for name, before in (("antenna_check", "post_route_lec"), ("emir", "harden")):
+        index = next(i for i, step in enumerate(flow["steps"]) if step["name"] == before)
+        flow["steps"].insert(
+            index, {"name": name, "tool": "ecc", "state": "Success", **step_fields(name, "ecc")}
+        )
+    _write_json(flow_path, flow)
+    _write_json(
+        root / "antenna_check_ecc/analysis/qor_summary.json",
+        _qor_summary(_qor_gate("qor.antenna.clean", "Antenna clean")),
+    )
+    _write(root / "emir_ecc/report/ir.rpt", "1.0 1 VDD (0,0) M1\n")
+    _write(
+        root / "emir_ecc/report/em_summary.csv",
+        "violations,evaluated,applicable,coverage_percent\n0,1,1,100\n",
+    )
+    gds = root / "harden_ecc/output/gcd_harden.gds"
+    merge = GdsMergeOutcome("complete", 1, 0, file_fingerprint(gds))
+    _write_json(gds_merge_metadata_path(gds), merge.to_dict())
+    _write(gds.with_suffix(".png"))
+    _rate_physical_gates(root)
+    workspace = load_workspace(root, read_only=True)
+    checklist = rebuild_home_checklist(workspace)
+    assert checklist["status"] == "ready"
+
+    capsys.readouterr()
+    rc = cli_main.run(
+        ["signoff", "check", "--project", str(project), "--workspace", root.name, "--json"]
+    )
+    result = json.loads(capsys.readouterr().out)
+    assert (rc, result[0]["profile"], result[0]["status"]) == (0, "rtl2gds", "pass")

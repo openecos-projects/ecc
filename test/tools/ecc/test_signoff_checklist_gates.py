@@ -238,38 +238,28 @@ def test_home_checklist_warns_on_failed_or_missing_sta_drv_gate(tmp_path):
     assert missing["state"] != "pass"
 
 
-def test_advisory_flow_checks_are_attention_without_blocking(tmp_path):
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        (StateEnum.Success, "pass"),
+        (StateEnum.Imcomplete, "warning"),
+        (StateEnum.Unstart, "warning"),
+        (StateEnum.Skipped, "warning"),
+    ],
+)
+def test_advisory_flow_checks_reflect_completion_without_blocking(tmp_path, state, expected):
     workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"))
     workspace.flow.data = {
         "schema_version": 3,
         "steps": [
-            {
-                "name": StepEnum.ANTENNA_CHECK.value,
-                "tool": "ecc",
-                "state": StateEnum.Imcomplete.value,
-                **step_fields(StepEnum.ANTENNA_CHECK.value, "ecc"),
-            },
-            {
-                "name": StepEnum.EMIR.value,
-                "tool": "ecc",
-                "state": StateEnum.Unstart.value,
-                **step_fields(StepEnum.EMIR.value, "ecc"),
-            },
+            {"name": name, "tool": "ecc", "state": state.value, **step_fields(name, "ecc")}
+            for name in ("antenna_check", "emir")
         ],
     }
-
     items = {item["id"]: item for item in _flow_items(workspace)}
-
     for item_id in ("flow.antenna_check.completed", "flow.emir.completed"):
-        assert items[item_id]["policy"] == "warn"
-        assert items[item_id]["state"] == "warning"
-        assert items[item_id]["blocked"] is False
-
-    workspace.flow.data.get("steps", [])[0]["state"] = StateEnum.Success.value
-    workspace.flow.data.get("steps", [])[1]["state"] = StateEnum.Success.value
-    items = {item["id"]: item for item in _flow_items(workspace)}
-    assert items["flow.antenna_check.completed"]["state"] == "warning"
-    assert items["flow.emir.completed"]["state"] == "warning"
+        item = items[item_id]
+        assert (item["policy"], item["state"], item["blocked"]) == ("warn", expected, False)
 
 
 def test_advisory_steps_have_nonblocking_detail_checklists(tmp_path):
