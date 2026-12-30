@@ -32,6 +32,13 @@ from chipcompiler.data.timing.timing_assert import (
     TIMING_CASES,
     check_timing,
 )
+from chipcompiler.data.timing.trace import (
+    ATTRIBUTION_PROVEN,
+    AppliedObject,
+    ParsedOption,
+    SelectorResolution,
+    load_trace,
+)
 from test.tools.ecc.sdc_fidelity_matrix import MATRIX, Case
 
 MICRO = Path(__file__).parent / "fixtures" / "sdc_micro"
@@ -50,6 +57,7 @@ def _ecc_py():
     missing = [
         name
         for name in (
+            "set_sdc_trace_enabled",
             "sdc_trace_json",
             "sdc_model_json",
             "sta_slack",
@@ -105,6 +113,7 @@ def micro_design(tmp_path_factory):
 
     def _start(sdc_text: str) -> bool:
         """Evaluate one SDC; returns whether iSTA accepted the load."""
+        ecc_py.set_sdc_trace_enabled(True)
         sdc = work / "case.sdc"
         sdc.write_text(sdc_text)
         assert ecc_py.sdc_init(str(sdc)) is True
@@ -136,6 +145,49 @@ def micro_design(tmp_path_factory):
             ecc_py.destroy_sta()
 
     return evaluate, measure
+
+
+def test_live_trace_carries_gap1_evidence(micro_design):
+    """The live native producer must expose the Gap 1 contract, not just parse it.
+
+    This test is deliberately separate from the golden oracle: it checks channel
+    [B]'s shape and attribution directly. It uses only the bundled micro-design,
+    and a wheel without the fields fails here instead of passing silently.
+    """
+    evaluate, _ = micro_design
+    trace_document, _, _ = evaluate(
+        "create_clock -name clk -period 10 [get_ports clk]\nset_load 0.4 [get_ports out]\n"
+    )
+    trace = load_trace(trace_document)
+
+    assert trace.enabled is True
+    clock = trace.record_at(1)
+    assert clock.options_parsed == (
+        ParsedOption("-name", "clk", is_switch=False),
+        ParsedOption("-period", "10", is_switch=False),
+        ParsedOption("objects", "clk", is_switch=False),
+    )
+    assert clock.selector_exprs == ("[get_ports clk]",)
+    assert clock.resolved_objects == ("clk",)
+    assert clock.resolution_attribution == ATTRIBUTION_PROVEN
+    assert clock.selector_resolutions == (
+        SelectorResolution("[get_ports clk]", ("clk",), 1, ATTRIBUTION_PROVEN),
+    )
+    assert (clock.applied_to_attribution, clock.applied_to_scope) == (
+        ATTRIBUTION_PROVEN,
+        "CLOCK_DEFINITION",
+    )
+    assert AppliedObject("port", "clk", "clock_source") in clock.applied_to
+
+    load = trace.record_at(2)
+    assert load.selector_exprs == ("[get_ports out]",)
+    assert load.resolved_objects == ("out",)
+    assert load.resolution_attribution == ATTRIBUTION_PROVEN
+    assert (load.applied_to_attribution, load.applied_to_scope) == (
+        ATTRIBUTION_PROVEN,
+        "OBJECTS",
+    )
+    assert AppliedObject("port", "out", "target") in load.applied_to
 
 
 @pytest.mark.parametrize("case", MATRIX, ids=lambda case: case.name)

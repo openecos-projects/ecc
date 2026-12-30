@@ -12,6 +12,8 @@ that isolates it, not by a captured run that happens to exercise it.
 
 import json
 
+import pytest
+
 from chipcompiler.data.timing.compare import (
     compare_documents,
     retained_object_count,
@@ -106,7 +108,7 @@ def _cleared() -> dict:
 
 
 def _trace(records: list[dict], *, aborted: bool = False) -> str:
-    return json.dumps({"mode": "normal", "aborted": aborted, "records": records})
+    return json.dumps({"enabled": True, "mode": "normal", "aborted": aborted, "records": records})
 
 
 _ORDINAL = [0]
@@ -121,12 +123,74 @@ def _record(line: int, command: str, status: str, reason: str = "", error: str =
         "line": line,
         "command": command,
         "raw": command,
+        "options_parsed": [],
+        "selector_exprs": [],
+        "selector_resolutions": [],
+        "resolved_objects": [],
+        "resolution_attribution": "NOT_APPLICABLE",
+        "applied_to": [],
+        "applied_to_attribution": "NOT_APPLICABLE",
+        "applied_to_scope": "",
+        "applied_to_wildcards": [],
         "execution_status": status,
         "reason": reason,
         "uncertainty": "",
         "error": error,
         "resolved_count": None,
     }
+
+
+def test_trace_contract_rejects_stale_or_incoherent_evidence():
+    """The consumer must reject stale wheels and internally contradictory traces."""
+    stale = json.loads(_trace([_record(1, "c", "APPLIED")]))
+    stale["records"][0].pop("selector_exprs")
+    with pytest.raises(ValueError, match="selector_exprs"):
+        load_trace(json.dumps(stale))
+
+    proven = json.loads(_trace([_record(1, "c", "APPLIED")]))
+    proven["records"][0]["resolution_attribution"] = "PROVEN"
+    with pytest.raises(ValueError, match="PROVEN but has no selector"):
+        load_trace(json.dumps(proven))
+
+    unattributed = json.loads(_trace([_record(1, "c", "APPLIED")]))
+    unattributed["records"][0]["resolution_attribution"] = "UNATTRIBUTED"
+    unattributed["records"][0]["resolved_objects"] = ["clk"]
+    with pytest.raises(ValueError, match="UNATTRIBUTED but publishes"):
+        load_trace(json.dumps(unattributed))
+
+    mismatch = json.loads(_trace([_record(1, "c", "APPLIED")]))
+    mismatch["records"][0].update(
+        {
+            "resolution_attribution": "PROVEN",
+            "selector_exprs": ["[get_ports clk]"],
+            "selector_resolutions": [
+                {
+                    "selector_expr": "[get_ports clk]",
+                    "resolved_objects": ["clk"],
+                    "resolved_count": 1,
+                    "attribution": "PROVEN",
+                }
+            ],
+            "resolved_objects": ["wrong"],
+            "resolved_count": 1,
+        }
+    )
+    with pytest.raises(ValueError, match="does not match"):
+        load_trace(json.dumps(mismatch))
+
+    unbounded = json.loads(_trace([_record(1, "reset_path", "APPLIED")]))
+    unbounded["records"][0].update(
+        {
+            "applied_to_attribution": "UNATTRIBUTED",
+            "applied_to_scope": "UNBOUNDED_MUTATION",
+        }
+    )
+    assert load_trace(json.dumps(unbounded)).records[0].applied_to_attribution == "UNATTRIBUTED"
+
+    disabled = json.loads(_trace([_record(1, "c", "APPLIED")]))
+    disabled["enabled"] = False
+    with pytest.raises(ValueError, match="tracing enabled"):
+        load_trace(json.dumps(disabled))
 
 
 def _clock_oracle(value: float, *, equivalent: tuple = (), **kw) -> Oracle:
