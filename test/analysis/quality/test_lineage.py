@@ -12,6 +12,7 @@ from chipcompiler.analysis.quality.comparison import compatibility
 from chipcompiler.analysis.quality.lineage import parent_observation, parent_steps
 from chipcompiler.analysis.quality.project import Project
 from chipcompiler.analysis.quality.resources import history
+from chipcompiler.data.tool.config_reads import PLACEOPT_READS, ConfigRead
 
 from .conftest import write_json
 from .parameters import conftest as parameter_fixtures
@@ -197,6 +198,33 @@ def test_an_edit_only_blocks_the_affected_suffix(fork):
     child.ws.snapshot["workspaceSpec"]["parameters"]["sta.max_paths"] = 23
     assert parent_steps(child, parent) == {"cts", "routing", "rcx"}
     child.ws.snapshot["workspaceSpec"]["parameters"]["timing_opt.hold_margin"] = 0.22
+    assert not parent_steps(child, parent)
+
+
+def test_unchanged_unverified_legalization_allows_the_pending_suffix(fork):
+    child, parent = fork()
+    rows = assess(parent.ws, details=True).parameters["records"]
+    padding = next(row for row in rows if row["key"] == "legalization.cell_padding_sites")
+    assert padding["drift"] == ["unverified_config"]
+    assert parent_steps(child, parent) == {"cts", "routing", "rcx", "sta"}
+
+
+def test_edited_unverified_legalization_blocks_cts_and_later_steps(fork):
+    child, parent = fork()
+    planned = child.ws.snapshot["workspaceSpec"]["parameters"]
+    planned["legalization.cell_padding_sites"] = 2
+    assert not parent_steps(child, parent)
+
+
+@pytest.mark.parametrize("verified", ["parent", "child"])
+def test_equal_padding_with_different_config_reads_blocks_cts(fork, monkeypatch, verified):
+    reads = PLACEOPT_READS["cts"]
+    padding = ConfigRead("optimization", ("cts_legalization", "cell_padding_sites"))
+    if verified == "parent":
+        monkeypatch.setitem(PLACEOPT_READS, "cts", (*reads, padding))
+    child, parent = fork()
+    assert parent_steps(child, parent) == {"cts", "routing", "rcx", "sta"}
+    monkeypatch.setitem(PLACEOPT_READS, "cts", reads if verified == "parent" else (*reads, padding))
     assert not parent_steps(child, parent)
 
 
