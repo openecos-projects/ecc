@@ -322,15 +322,15 @@ def select_secondary_setup_libs(
     groups: list[dict],
     primary_corner: str | None,
     config: Mapping[str, Any],
-) -> tuple[list[Path], float | None]:
+) -> tuple[list[Path], float | None, str]:
     if (primary_corner or "").strip().upper() != "MAX":
-        return [], None
+        return [], None, ""
     _, rc_corner = setup_corner_preferences(config)
     libs, group = _setup_corner_libs(workspace.pdk, groups, "WCL", rc_corner)
     if group is None:
-        return [], None
+        return [], None, ""
     temps = corner_temperatures(group.get("temperature"))
-    return libs, temps[0] if temps else -40.0
+    return libs, temps[0] if temps else -40.0, str(group.get("rc_corner") or "").strip()
 
 
 def select_min_libs(workspace: Workspace, groups: list[dict], config: dict) -> list[Path]:

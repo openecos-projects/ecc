@@ -364,7 +364,8 @@ def test_secondary_setup_uses_matching_rc_group_temperature(workspace, temperatu
         },
     ]
     config = {"setup_stage": {"global_routing_rc": {"corner": "MAX_125/Cworst"}}}
-    assert select_secondary_setup_libs(workspace, groups, " max ", config) == ([cold], expected)
+    selected = select_secondary_setup_libs(workspace, groups, " max ", config)
+    assert selected == ([cold], expected, "Cworst")
 
 
 def test_scenario_rejects_invalid_wcl_guard(workspace, make_step):
@@ -419,6 +420,31 @@ def test_wcl_without_signoff_scenario_uses_primary_sdc(workspace, make_step, wcl
     generate_timing_scripts(workspace)
     inputs = build_scenario_inputs(workspace, make_step("routing"))
     assert inputs.secondary_setup_sdc_path == inputs.sdc_path
+
+
+@pytest.mark.parametrize("generated", ["Cworst", "Cbest"])
+def test_rc_specific_wcl_constraints(workspace, make_step, wcl_library, generated):
+    wcl_library.touch()
+    sta = workspace.config["sta"]
+    config = json.loads(sta.read_text())
+    cold = config["liberty"][-1]
+    cold["rc_corner"] = "Cworst"
+    config["liberty"].append({**cold, "rc_corner": "Cbest", "path": ["other.lib"]})
+    config["signoff"][0]["WCL"] = [generated]
+    sta.write_text(json.dumps(config))
+    workspace.pdk.sdc = None
+    generate_timing_scripts(workspace)
+    opt = {"setup_stage": {"global_routing_rc": {"corner": "MAX_125/Cworst"}}}
+    step = make_step("routing")
+    if generated == "Cbest":
+        with pytest.raises(ValueError, match="WCL/Cworst"):
+            build_scenario_inputs(workspace, step, opt)
+        return
+    inputs = build_scenario_inputs(workspace, step, opt)
+    assert inputs.secondary_setup_libs == (wcl_library,)
+    assert inputs.secondary_setup_temp_c == -40
+    expected = workspace.directory / "origin/post_CTS/WCL_m40_Cworst.tcl"
+    assert inputs.secondary_setup_sdc_path == expected
 
 
 def test_active_guard_requires_wcl(workspace, make_step, wcl_library):
@@ -510,6 +536,7 @@ def test_rcx_preroute_captab_auto_discovery_temperature_and_provenance(workspace
     signoff_dir.mkdir(parents=True)
     preroute_dir.mkdir(parents=True)
 
+    corners = []
     for corner_name in ("TYP", "RCbest", "RCworst", "Cbest", "Cworst"):
         (signoff_dir / f"demo_{corner_name}.captab").write_text(
             "SIGNOFF_2P5D_PATTERN_TABLE\n", encoding="utf-8"
@@ -519,40 +546,14 @@ def test_rcx_preroute_captab_auto_discovery_temperature_and_provenance(workspace
             encoding="utf-8",
         )
 
-    workspace.config[StepEnum.RCX.value].write_text(
-        json.dumps(
+        corners.append(
             {
-                "corners": [
-                    {
-                        "name": "TYPICAL",
-                        "temperature": [25],
-                        "captab_file": str(signoff_dir / "demo_TYP.captab"),
-                    },
-                    {
-                        "name": "RCbest",
-                        "temperature": [-40, 125],
-                        "captab_file": str(signoff_dir / "demo_RCbest.captab"),
-                    },
-                    {
-                        "name": "RCworst",
-                        "temperature": [-40, 125],
-                        "captab_file": str(signoff_dir / "demo_RCworst.captab"),
-                    },
-                    {
-                        "name": "Cbest",
-                        "temperature": [-40, 125],
-                        "captab_file": str(signoff_dir / "demo_Cbest.captab"),
-                    },
-                    {
-                        "name": "Cworst",
-                        "temperature": [-40, 125],
-                        "captab_file": str(signoff_dir / "demo_Cworst.captab"),
-                    },
-                ]
+                "name": "TYPICAL" if corner_name == "TYP" else corner_name,
+                "temperature": [25] if corner_name == "TYP" else [-40, 125],
+                "captab_file": str(signoff_dir / f"demo_{corner_name}.captab"),
             }
-        ),
-        encoding="utf-8",
-    )
+        )
+    workspace.config[StepEnum.RCX.value].write_text(json.dumps({"corners": corners}))
     std_max = workspace.pdk.root / "std_max.lib"
     std_wcl = workspace.pdk.root / "std_wcl.lib"
     std_min = workspace.pdk.root / "std_min.lib"

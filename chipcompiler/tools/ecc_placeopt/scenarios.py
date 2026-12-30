@@ -55,11 +55,16 @@ def placeopt_section(config: Mapping[str, Any]) -> Mapping[str, Any]:
     return native or {}
 
 
-def _wcl_sdc(workspace: Workspace, step: EccStep, config: Mapping[str, Any], primary: Path) -> Path:
-    from chipcompiler.tools.ecc.execution.constraints import reads_clock_tree
+def _wcl_sdc(
+    workspace: Workspace, step: EccStep, config: Mapping[str, Any], primary: Path, group_rc: str
+) -> Path | None:
+    from chipcompiler.tools.ecc.execution.constraints import reads_clock_tree, step_tcl_path
 
     if not is_generated_sdc(workspace.pdk.sdc):
         return primary
+    if group_rc:
+        # RC-specific Liberty must use its own generated derates.
+        return step_tcl_path(workspace, step, corner="WCL", rc=group_rc)
     scenarios = {item.rc: item for item in timing_scenarios(workspace) if item.corner == "WCL"}
     if not scenarios:
         return primary
@@ -120,12 +125,12 @@ def build_scenario_inputs(
         and selected_setup_corner == "MAX"
         and resolve_sta_backend(native, capabilities) == "opensta"
     ):
-        sec_libs, sec_temp = select_secondary_setup_libs(
+        sec_libs, sec_temp, group_rc = select_secondary_setup_libs(
             workspace, groups, selected_setup_corner, config
         )
         if sec_libs:
             require_installed_liberty(sec_libs)
-            sec_sdc = _wcl_sdc(workspace, step, config, sdc)
+            sec_sdc = _wcl_sdc(workspace, step, config, sdc, group_rc)
 
     rc = resolve_rc_tables(workspace, groups, selected_setup_corner, settings)
 
