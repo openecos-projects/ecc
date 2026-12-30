@@ -295,6 +295,7 @@ class NativeSteps:
         replay_geometry_dir: PathArg = "",
         *,
         vcd_path: PathArg = "",
+        reuse_liberty: bool = False,
         thread_number: int | None = None,
     ):
         self.liberty_files = list(map(str, lib_paths or ()))
@@ -305,6 +306,8 @@ class NativeSteps:
             "spef_file": str(spef_path),
             "thread_number": resolve_thread_count(thread_number, default=128),
         }
+        if reuse_liberty and eccdb_capability("LIBERTY_CACHE"):
+            self.pw_options["reuse_liberty"] = True
         if vcd_path:
             self.pw_options["vcd_file"] = os.fspath(vcd_path)
         if replay_geometry_dir:
@@ -387,7 +390,20 @@ class NativeSteps:
         self.eccdb_database.run_sta(self.sta_config, options)
         return True
 
-    def _run_sta(self, config, work_dir, lib_paths, min_lib_paths, sdc_path, spef_path, **options):
+    def _run_sta(
+        self,
+        config,
+        work_dir,
+        lib_paths,
+        min_lib_paths,
+        sdc_path,
+        spef_path,
+        *,
+        reuse_liberty: bool = False,
+        **options,
+    ):
+        if reuse_liberty and eccdb_capability("LIBERTY_CACHE"):
+            options["reuse_liberty"] = True
         self.init_sta(config, work_dir, lib_paths, min_lib_paths, sdc_path, spef_path, **options)
         self.run_sta()
 
@@ -469,6 +485,7 @@ class NativeSteps:
         min_lib_paths=None,
         *,
         output_sdf: bool = True,
+        reuse_liberty: bool = False,
         thread_number: int | None = None,
         include_input_pins: bool | None = None,
     ):
@@ -494,6 +511,7 @@ class NativeSteps:
             sdc_path,
             spef_path,
             output_sdf=int(output_sdf),
+            reuse_liberty=reuse_liberty,
             **({"thread_number": thread_number} if thread_number is not None else {}),
             include_input_pins=include_input_pins,
             output_timing_reports=int("report" in modes),
@@ -516,6 +534,8 @@ class NativeSteps:
         design_name="",
         min_lib_paths=None,
         output_min_lib_path=None,
+        *,
+        reuse_liberty: bool = False,
     ):
         if not design_name.strip():
             raise ValueError("Timing model design_name is required")
@@ -537,6 +557,7 @@ class NativeSteps:
             sdc_path,
             spef_path,
             extract_lib=True,
+            reuse_liberty=reuse_liberty,
             output_sdf=0,
         )
         sources = {mode: characterizer / f"{design_name}_{mode}.lib" for mode in ("max", "min")}

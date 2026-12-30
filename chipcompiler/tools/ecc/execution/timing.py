@@ -1,174 +1,84 @@
-#!/usr/bin/env python
-import os
-from pathlib import Path
+"""Execute a complete STA plan before committing scenario facts and metrics."""
 
-from chipcompiler.analysis.qor.sta import sta_artifact_directory
-from chipcompiler.data.types import StateEnum, StepEnum
+from collections.abc import Callable
+
+from chipcompiler.data.types import StateEnum
+from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.models import Workspace
+from chipcompiler.tools.ecc.corner_runner import check_cancelled, serial_corners
 from chipcompiler.tools.ecc.lifecycle import finalize_save_stage
 from chipcompiler.tools.ecc.measurements.artifacts import save_step_feature_facts
+from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.sta_artifacts import (
     record_sta_published_corners,
     sta_signoff_item_corners,
 )
 from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
 
+from ..artifact_reuse import can_reuse_input_bundle
+from . import parallel
 from .operations import StepOperations
 
 
 def run_prepared_sta(
-    workspace,
-    step,
-    ecc_module,
-    execute_corner,
+    workspace: Workspace,
+    step: EccStep,
+    ecc_module: ECCToolsModule | None,
+    signoff_items: list[dict] | None = None,
+    workers: int = 1,
     *,
     ops: StepOperations,
-    signoff_items,
-    save_outputs,
-    collect_sta_signoff_items,
-    _workspace_sta_config_path,
-    step_tcl_path,
+    source: parallel.StaSource | None = None,
+    save_outputs: Callable[[], bool] | None = None,
+    collect_sta_signoff_items: Callable[[Workspace, EccStep], list[dict]],
+    _workspace_sta_config_path: Callable[[Workspace], str | None],
 ) -> bool:
     sub_flow = ops.subflow(workspace=workspace, workspace_step=step)
     sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
 
+    # The parallel entry point registers its plan before loading the parent DB.
     if signoff_items is None:
         signoff_items = collect_sta_signoff_items(workspace, step)
-    if not signoff_items:
-        workspace.logger.error("No signoff STA items found")
-        sub_flow.update_step(step_name=EccSubFlowEnum.run_sta.value, state=StateEnum.Imcomplete)
-        return False
-    record_sta_published_corners(step, sta_signoff_item_corners(signoff_items))
-    sta_config = _workspace_sta_config_path(workspace)
-    if sta_config is None:
-        workspace.logger.error("workspace STA config path is not configured")
-        sub_flow.update_step(step_name=EccSubFlowEnum.run_sta.value, state=StateEnum.Imcomplete)
+        record_sta_published_corners(step, sta_signoff_item_corners(signoff_items))
+    jobs = parallel.prepare_sta_jobs(
+        workspace, step, signoff_items, _workspace_sta_config_path(workspace)
+    )
+    if not jobs:
+        sub_flow.update_step(step_name=EccSubFlowEnum.run_sta.value, state=StateEnum.Incomplete)
         return False
 
-    if not workspace.pdk.sdc or not os.path.exists(workspace.pdk.sdc):
-        workspace.logger.error("STA SDC does not exist: %s", workspace.pdk.sdc)
-        sub_flow.update_step(step_name=EccSubFlowEnum.run_sta.value, state=StateEnum.Imcomplete)
-        return False
+    if workers > 1:
+        parallel.run_staged_sta(workspace, step, jobs, workers, source)
+    else:
+        assert ecc_module is not None
+        for job in serial_corners(jobs, lambda: check_cancelled(workspace)):
+            parallel.run_timing_corner(ecc_module, job)
 
-    from ..artifact_reuse import can_reuse_input_bundle
-
-    reuse_inputs = save_outputs is None and can_reuse_input_bundle(step, ecc_module)
-
-    if execute_corner is None:
-        from .parallel import serial_timing_runner
-
-        execute_corner = serial_timing_runner(ecc_module, len(signoff_items))
     scenarios: dict[str, str] = {}
-    for signoff_item in signoff_items:
-        corner_name = signoff_item["corner"]
-        temperature = signoff_item["temperature"]
-        rcx_corner_name = signoff_item["rcx_corner"]
-        liberty_files = signoff_item["liberty_files"]
-        min_liberty_files = signoff_item.get("min_liberty_files", [])
-        spef_file = signoff_item["spef_file"]
-
-        if not os.path.exists(spef_file):
-            workspace.logger.error(
-                "STA SPEF does not exist for %s/%s at %sC: %s",
-                corner_name,
-                rcx_corner_name,
-                temperature,
-                spef_file,
-            )
-            sub_flow.update_step(step_name=EccSubFlowEnum.run_sta.value, state=StateEnum.Imcomplete)
-            return False
-
-        missing_liberty_files = [
-            lib_path
-            for lib_path in [*liberty_files, *min_liberty_files]
-            if not os.path.exists(lib_path)
-        ]
-        if len(liberty_files) <= 0 or missing_liberty_files:
-            workspace.logger.error(
-                "STA liberty does not exist for %s: %s; missing: %s",
-                corner_name,
-                liberty_files,
-                missing_liberty_files,
-            )
-            sub_flow.update_step(step_name=EccSubFlowEnum.run_sta.value, state=StateEnum.Imcomplete)
-            return False
-
-        report_dir = sta_artifact_directory(
-            step.report.dir or "",
-            corner_name,
-            temperature,
-            rcx_corner_name,
-        )
-        feature_dir = sta_artifact_directory(
-            step.feature.dir or "",
-            corner_name,
-            temperature,
-            rcx_corner_name,
-        )
-        if report_dir is None or feature_dir is None:
-            workspace.logger.error(
-                "STA report or feature directory is not configured for %s/%s",
-                corner_name,
-                rcx_corner_name,
-            )
-            sub_flow.update_step(step_name=EccSubFlowEnum.run_sta.value, state=StateEnum.Imcomplete)
-            return False
-
-        corner = f"{report_dir.parent.name}/{report_dir.name}"
-        sdc_path = step_tcl_path(
-            workspace,
-            step,
-            corner=corner_name,
-            rc=rcx_corner_name,
-        )
-        assert sdc_path is not None  # The source constraint was validated above.
-
-        replay_context = {
-            "corner": corner,
-            "rc_corner": rcx_corner_name,
-            "temperature_c": temperature,
-        }
-        execute_corner(
-            replay_context,
-            config=sta_config,
-            work_dir=(step.data.steps or {}).get(StepEnum.STA.value, ""),
-            report_dir=report_dir,
-            feature_dir=feature_dir,
-            lib_paths=liberty_files,
-            min_lib_paths=min_liberty_files,
-            sdc_path=sdc_path,
-            spef_path=spef_file,
-            output_modes=("report", "structured"),
-            output_sdf=True,
-            max_paths=workspace.parameters.data.get("sta_max_paths", 1000),
-            corner=corner,
-        )
+    for job in jobs:
         try:
-            scenarios[corner] = Path(sdc_path).relative_to(workspace.directory).as_posix()
+            scenarios[job.corner] = job.sdc_path.relative_to(workspace.directory).as_posix()
         except ValueError:
-            scenarios[corner] = str(sdc_path)
-
+            scenarios[job.corner] = str(job.sdc_path)
         workspace.logger.info(
-            "STA artifacts for %s/%s at %sC saved to report=%s feature=%s",
-            corner_name,
-            rcx_corner_name,
-            temperature,
-            report_dir,
-            feature_dir,
+            "STA artifacts for %s saved to report=%s feature=%s",
+            job.corner,
+            job.report_dir,
+            job.feature_dir,
         )
 
     sub_flow.update_step(step_name=EccSubFlowEnum.run_sta.value, state=StateEnum.Success)
-
-    result = (
-        save_outputs()
-        if save_outputs is not None
-        else ops.save_data(
-            reuse_inputs=reuse_inputs,
+    if save_outputs is not None:
+        result = save_outputs()
+    else:
+        assert ecc_module is not None
+        result = ops.save_data(
             workspace=workspace,
             step=step,
             ecc_module=ecc_module,
             feature_step=False,
+            reuse_inputs=can_reuse_input_bundle(step, ecc_module),
         )
-    )
     if result and getattr(step.feature, "step", None):
         result = save_step_feature_facts(step, "constraints", {"scenarios": scenarios})
     return finalize_save_stage(

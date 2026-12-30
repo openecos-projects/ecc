@@ -19,6 +19,7 @@ from chipcompiler.utility.path import (
 )
 from chipcompiler.utility.threads import thread_budget
 
+from .liberty_cache import invalidate_liberty_cache
 from .native_steps import NativeSteps
 from .native_steps import eccdb_capability as eccdb_capability
 
@@ -63,6 +64,7 @@ class EccDbModule(NativeSteps):
         return self.eccdb_database
 
     def close(self):
+        invalidate_liberty_cache(self)
         self.eccdb_database = None
         self.liberty_files = []
         self._clear_loaded_bundle()
@@ -114,6 +116,12 @@ class EccDbModule(NativeSteps):
 
     def is_db_data_exists(self, path):
         return bool(path and Path(path).is_file())
+
+    def open_binary_netlist(self, path: Path) -> bool:
+        """A partial read view must never qualify for full layout reuse."""
+        self.eccdb_database = database_type().open_binary(path, load_mask="netlist_only")
+        self._clear_loaded_bundle()
+        return True
 
     def load_data(self, path):
         bundle = Path(path).resolve()

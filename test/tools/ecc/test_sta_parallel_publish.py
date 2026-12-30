@@ -1,7 +1,6 @@
 import json
 import os
 import time
-from pathlib import Path
 from threading import Event
 from unittest.mock import Mock
 
@@ -106,37 +105,43 @@ def test_parallel_sta_dispatches_bundle_and_publishes_layout(tmp_path, monkeypat
     monkeypatch.setenv("ECC_REPLAY_SHARED_GEOMETRY", "1")
     monkeypatch.setenv("ECC_REPLAY_START_NS", str(time.monotonic_ns()))
 
-    run_processes = sta.run_corner_processes
+    run_pool = sta.run_corner_pool
 
-    def run(target, jobs, workers, check, *, initial_memory_mb=0.0):
-        if target is not sta._run_corner:
-            if target is sta._export_timing_summary:
+    def run(spec, handler, jobs, workers, check, *, initial_memory_mb=0.0):
+        if handler is not sta.run_timing_corner:
+            assert not spec.netlist_only
+            if handler.func is sta._export_timing_summary:
                 assert source_mode == "direct_probe"
-            run_processes(target, jobs, workers, check)
-            return
+            return run_pool(spec, handler, jobs, workers, check)
         assert workers == 2
-        assert initial_memory_mb > 0
         assert prepare.call_count == int(direct)
-        [(_, path, job, _log)] = jobs
+        [job] = jobs
+        path = spec.bundle_path
+        if source_mode == "fallback":
+            assert path is None and spec.def_path == str(input_def)
+            create.assert_called_once_with(workspace=workspace, step=step)
+            save.assert_not_called()
+            assert initial_memory_mb == 0
+            return
+        assert spec.netlist_only and path is not None
+        toc = sta._validate_sta_bundle(path)
+        assert (
+            initial_memory_mb == sum(toc.chunks[k].raw_bytes for k in sta._STA_CHUNKS) * 4 / 1024**2
+        )
+        create.assert_not_called()
         if direct:
-            assert Path(job["sdc_path"]).read_bytes() == expected_sdc
-            create.assert_not_called()
+            assert job.sdc_path.read_bytes() == expected_sdc
             save.assert_not_called()
             assert path == bundle
             assert not list(data_dir.glob("ecc-sta-*/design.edb"))
         else:
             save.assert_called_once_with(path, codec="none")
             assert path.is_file() and path.name == "design.edb"
-            if source_mode == "live":
-                create.assert_not_called()
-                assert origin.eccdb_database is database
-                view = database_type().open_binary(path, load_mask="netlist_only")
-                assert view.netlist.find_net_id("live") is not None
-            else:
-                create.assert_called_once_with(workspace=workspace, step=step)
-                assert origin.eccdb_database is None
+            assert origin.eccdb_database is database
+            view = database_type().open_binary(path, load_mask="netlist_only")
+            assert view.netlist.find_net_id("live") is not None
 
-    monkeypatch.setattr(sta, "run_corner_processes", run)
+    monkeypatch.setattr(sta, "run_corner_pool", run)
     module = origin if source_mode == "live" else None
     assert runner.run_parallel_sta(workspace, step, module, 2)
     assert not list(data_dir.glob("ecc-sta-*"))

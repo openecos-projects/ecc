@@ -1,24 +1,18 @@
 #!/usr/bin/env python
-import os
 from pathlib import Path
 
 from chipcompiler.data.artifacts.names import temperature_token
 from chipcompiler.data.handshake.codec import load_request
 from chipcompiler.data.handshake.messages import ParasiticsSource
 from chipcompiler.data.pdk.profiles import require_installed_liberty
-from chipcompiler.data.types import StepEnum
 from chipcompiler.data.workspace.layout import EccStep
 from chipcompiler.data.workspace.models import Workspace
-from chipcompiler.data.workspace.paths import workspace_config_key_path
 from chipcompiler.data.workspace.sta_liberty import select_liberty_group
 from chipcompiler.storage.artifacts.readiness import parasitics_source
 from chipcompiler.tools.ecc.spef_io import resolve_corner_spef
 from chipcompiler.utility import json_read
 
-
-def _workspace_sta_config_path(workspace: Workspace) -> str | None:
-    config_path = workspace_config_key_path(workspace.directory, StepEnum.STA.value)
-    return os.fspath(config_path) if config_path is not None else None
+from ..corner_runner import workspace_sta_config_path as _workspace_sta_config_path
 
 
 def has_parasitics(workspace: Workspace, step: EccStep) -> bool:

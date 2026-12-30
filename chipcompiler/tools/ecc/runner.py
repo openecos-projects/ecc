@@ -1,5 +1,7 @@
 #!/usr/bin/env python
 import os
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 
@@ -14,6 +16,9 @@ from chipcompiler.tools.ecc.clock_tree import (
     capture_filler_clock_tree,
     clock_tree_stage_for_step,
 )
+from chipcompiler.tools.ecc.corner_runner import sta_output_sdf
+from chipcompiler.tools.ecc.design_input import EccDesignReadError as EccDesignReadError
+from chipcompiler.tools.ecc.design_input import load_design_into_module, resolve_design_input
 from chipcompiler.tools.ecc.drc_artifacts import save_drc_feature
 from chipcompiler.tools.ecc.execution.constraints import prepare_loaded_context, step_tcl_path
 from chipcompiler.tools.ecc.harden import export_harden_views
@@ -29,7 +34,6 @@ from chipcompiler.tools.ecc.metrics import (
 from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.power_multicorner import (
     run_multicorner_power_analysis,
-    run_power_corner_processes,
     run_synthesis_power,
 )
 from chipcompiler.tools.ecc.rcx_artifacts import (
@@ -40,7 +44,7 @@ from chipcompiler.tools.ecc.sta_artifacts import discard_synthesis_sta_outputs, 
 from chipcompiler.tools.ecc.subflow import EccSubFlow, EccSubFlowEnum
 from chipcompiler.tools.ecc.utility import is_eda_exist
 
-from .artifact_reuse import can_reuse_input_bundle, existing_input_path
+from .artifact_reuse import can_reuse_input_bundle
 from .execution import extraction, floorplan, parallel, physical, timing
 from .execution.database import save_data as save_data
 from .execution.floorplan import (
@@ -58,70 +62,28 @@ from .lifecycle import record_native_failure as _record_native_failure
 from .module import EccDbModule, EccModule
 
 
-class EccDesignReadError(RuntimeError):
-    """Raised when ECC cannot construct a database from a design input."""
-
-
-def create_db_engine(workspace: Workspace, step: WorkspaceStep) -> EccModule | None:
-    """Load an ECC engine from the step input."""
-
-    def _close_engine(ecc_module: EccModule | None) -> None:
-        if ecc_module is None:
-            return
-        close = getattr(ecc_module, "close", None)
-        if callable(close):
-            close()
-
-    def require_design_read(input_kind: str, input_path: str, reader) -> None:
-        try:
-            read_ok = reader()
-        except Exception as error:
-            raise EccDesignReadError(
-                f"ECC failed to read {input_kind} input: {input_path}"
-            ) from error
-        if not read_ok:
-            raise EccDesignReadError(f"ECC failed to read {input_kind} input: {input_path}")
-
-    if step.name == StepEnum.SYNTHESIS.value or not is_eda_exist():
+def create_db_engine(workspace: Workspace, step: WorkspaceStep) -> ECCToolsModule | None:
+    """Prefer the current Binary v3 bundle, then import DEF or Verilog."""
+    if not is_eda_exist():
         return None
-    def_path = existing_input_path(step.input.def_)
-    verilog_path = existing_input_path(step.input.verilog)
-    binary = step.input.db
-    if not (def_path or verilog_path or (binary and Path(binary).is_file())):
+    spec = resolve_design_input(workspace, step)
+    if spec is None:
         return None
 
-    ecc_module = EccDbModule()
-    keep = False
+    module = EccDbModule()
+    loaded = False
     try:
-        ecc_module.init_config(
-            db_config=workspace.config.get("db") or "",
-            output_dir=step.data.dir or "",
+        loaded = load_design_into_module(
+            module,
+            spec,
+            work_dir=step.data.dir or "",
             feature_dir=step.feature.dir or "",
+            require_def=step.name == StepEnum.LVS.value,
         )
-        if binary is not None and ecc_module.is_db_data_exists(binary):
-            require_design_read(
-                "EccDB Binary v3", str(binary), lambda: ecc_module.load_data(binary)
-            )
-        else:
-            ecc_module.init_techlef(workspace.pdk.tech or "")
-            ecc_module.init_lefs(workspace.pdk.lefs)
-            if def_path:
-                require_design_read("DEF", def_path, lambda: ecc_module.read_def(def_path))
-            elif verilog_path and step.name != StepEnum.LVS.value:
-                require_design_read(
-                    "Verilog",
-                    verilog_path,
-                    lambda: ecc_module.read_verilog(
-                        verilog=verilog_path, top_module=workspace.design.top_module
-                    ),
-                )
-            else:
-                return None
-        keep = True
-        return ecc_module
+        return module if loaded else None
     finally:
-        if not keep:
-            _close_engine(ecc_module)
+        if not loaded:
+            module.close()
 
 
 def get_eda_instance(
@@ -166,7 +128,7 @@ def run_sta_without_spef(
     step: WorkspaceStep,
     ecc_module: ECCToolsModule | None = None,
     *,
-    output_sdf: bool = True,
+    output_sdf: bool | None = None,
     max_paths: int | None = None,
     estimate_power: bool = False,
 ) -> bool:
@@ -178,6 +140,8 @@ def run_sta_without_spef(
     discard_synthesis_sta_outputs(step)
 
     try:
+        if output_sdf is None:
+            output_sdf = sta_output_sdf(workspace)
         netlist_path = step.output.verilog or ""
         liberty_paths = workspace.pdk.libs
         sdc_path = workspace.pdk.sdc
@@ -272,7 +236,9 @@ def _operations() -> StepOperations:
     return StepOperations(EccSubFlow, get_eda_instance, save_data, run_analysis)
 
 
-def run_parallel_sta(workspace, step, ecc_module, workers):
+def run_parallel_sta(
+    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None, workers: int
+) -> bool:
     return parallel.run_parallel_sta(
         workspace,
         step,
@@ -320,9 +286,7 @@ def run_step(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
         case StepEnum.RCX.value:
             state = run_rcx(workspace=workspace, step=step, ecc_module=ecc_module)
         case StepEnum.STA.value:
-            from .execution.parallel import sta_workers
-
-            workers = sta_workers(workspace, step)
+            workers = parallel.sta_workers(workspace, step)
             if workers > 1:
                 state = run_parallel_sta(workspace, step, ecc_module, workers)
             else:
@@ -447,20 +411,39 @@ def run_rcx(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | No
 
 
 def run_prepared_sta(
-    workspace, step, ecc_module, execute_corner=None, *, signoff_items=None, save_outputs=None
+    workspace: Workspace,
+    step: EccStep,
+    ecc_module: EccModule | None,
+    signoff_items: list[dict] | None = None,
+    workers: int = 1,
+    *,
+    save_outputs: Callable[[], bool] | None = None,
+    source: parallel.StaSource | None = None,
 ) -> bool:
     return timing.run_prepared_sta(
         workspace,
         step,
         ecc_module,
-        execute_corner,
-        signoff_items=signoff_items,
+        signoff_items,
+        workers,
         save_outputs=save_outputs,
+        source=source,
         ops=_operations(),
         collect_sta_signoff_items=collect_sta_signoff_items,
         _workspace_sta_config_path=_workspace_sta_config_path,
-        step_tcl_path=step_tcl_path,
     )
+
+
+@contextmanager
+def _analysis_module(
+    workspace: Workspace, step: EccStep, supplied: EccModule | None
+) -> Iterator[EccModule | None]:
+    module = get_eda_instance(workspace=workspace, step=step, ecc_module=supplied)
+    try:
+        yield module
+    finally:
+        if supplied is None and module is not None:
+            module.close()
 
 
 def run_power_analysis(
@@ -468,68 +451,60 @@ def run_power_analysis(
 ) -> bool:
     """Run multi-corner iPW power analysis and release its native resources."""
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
-    ecc_module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
+    with _analysis_module(workspace, step, ecc_module) as module:
+        if module is None:
+            return False
 
-    if ecc_module is None:
-        return False
-
-    sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
-    signoff_items = collect_sta_signoff_items(workspace, step)
-    return run_multicorner_power_analysis(
-        workspace,
-        step,
-        ecc_module,
-        sub_flow=sub_flow,
-        signoff_items=signoff_items,
-        nominal_item=typical_signoff_item(signoff_items),
-        save_data_fn=partial(save_data, reuse_inputs=can_reuse_input_bundle(step, ecc_module)),
-        run_analysis_fn=run_analysis,
-        run_corners_fn=run_power_corner_processes,
-    )
+        sub_flow.update_step(step_name=EccSubFlowEnum.load_data.value, state=StateEnum.Success)
+        signoff_items = collect_sta_signoff_items(workspace, step)
+        return run_multicorner_power_analysis(
+            workspace,
+            step,
+            module,
+            sub_flow=sub_flow,
+            signoff_items=signoff_items,
+            nominal_item=typical_signoff_item(signoff_items),
+            save_data_fn=partial(save_data, reuse_inputs=can_reuse_input_bundle(step, module)),
+            run_analysis_fn=run_analysis,
+        )
 
 
 def run_harden(workspace: Workspace, step: EccStep, ecc_module: EccModule | None = None) -> bool:
     sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
-    ecc_module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
-    if ecc_module is None:
-        return False
-    reuse_inputs = can_reuse_input_bundle(step, ecc_module)
-    sub_flow.update_step(EccSubFlowEnum.load_data.value, StateEnum.Success)
+    with _analysis_module(workspace, step, ecc_module) as module:
+        if module is None:
+            return False
+        reuse_inputs = can_reuse_input_bundle(step, module)
+        sub_flow.update_step(EccSubFlowEnum.load_data.value, StateEnum.Success)
 
-    items = collect_sta_signoff_items(workspace, step)
-    if typical_signoff_item(items) is None:
-        workspace.logger.error("No TYP/TYPICAL signoff STA item found for harden")
-        return False
-    sta_config = _workspace_sta_config_path(workspace)
-    if sta_config is None:
-        workspace.logger.error("Harden STA configuration is not configured")
-        return False
-    from chipcompiler.replay.capture import capture_native
-    from chipcompiler.tools.ecc.harden_layout import save_harden_layout
+        items = collect_sta_signoff_items(workspace, step)
+        if typical_signoff_item(items) is None:
+            workspace.logger.error("No TYP/TYPICAL signoff STA item found for harden")
+            return False
+        sta_config = _workspace_sta_config_path(workspace)
+        if sta_config is None:
+            workspace.logger.error("Harden STA configuration is not configured")
+            return False
+        from chipcompiler.replay.capture import capture_native
+        from chipcompiler.tools.ecc.harden_layout import save_harden_layout
 
-    with _record_native_failure(sub_flow, EccSubFlowEnum.run_harden):
-        export_harden_views(workspace, step, ecc_module, items, sta_config)
-    sub_flow.update_step(EccSubFlowEnum.run_harden.value, StateEnum.Success)
-    force_full = not save_harden_layout(workspace, step, ecc_module, reuse_inputs=reuse_inputs)
-    if force_full and os.environ.get("ECC_REPLAY_SHARED_GEOMETRY") == "1":
-        # Harden exports views without changing the physical database.
-        capture_native(ecc_module, force_full=True)
-    capture_native(
-        ecc_module, final=True, subflow=EccSubFlowEnum.run_harden.value, force_full=force_full
-    )
-    run_analysis(workspace=workspace, step=step, subflow=sub_flow)
-    return True
+        with _record_native_failure(sub_flow, EccSubFlowEnum.run_harden):
+            export_harden_views(workspace, step, module, items, sta_config)
+        sub_flow.update_step(EccSubFlowEnum.run_harden.value, StateEnum.Success)
+        force_full = not save_harden_layout(workspace, step, module, reuse_inputs=reuse_inputs)
+        if force_full and os.environ.get("ECC_REPLAY_SHARED_GEOMETRY") == "1":
+            # Harden exports views without changing the physical database.
+            capture_native(module, force_full=True)
+        capture_native(
+            module, final=True, subflow=EccSubFlowEnum.run_harden.value, force_full=force_full
+        )
+        run_analysis(workspace=workspace, step=step, subflow=sub_flow)
+        return True
 
 
 def run_sta(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None) -> bool:
     def execute() -> bool:
-        module = get_eda_instance(workspace=workspace, step=step, ecc_module=ecc_module)
-        if module is None:
-            return False
-        try:
-            return run_prepared_sta(workspace, step, module)
-        finally:
-            if ecc_module is None:
-                module.close()
+        with _analysis_module(workspace, step, ecc_module) as module:
+            return module is not None and run_prepared_sta(workspace, step, module)
 
     return run_sta_attempt(step, execute, workspace=workspace)

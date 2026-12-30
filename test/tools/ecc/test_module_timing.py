@@ -62,3 +62,30 @@ def test_timing_publishes_reports_and_structured_data_separately(tmp_path, modes
     assert {p.name for p in features.glob("*")} == (
         {"qor_summary.json"} if "structured" in modes else set()
     )
+
+
+def test_disabling_sdf_on_rerun_replaces_stale_timing_outputs(tmp_path):
+    native = Mock()
+    module = EccDbModule(native)
+    work, report, feature = (tmp_path / name for name in ("work", "report", "feature"))
+
+    def run_sta(_config, options):
+        timing = work / "timing_reporter"
+        timing.mkdir(parents=True, exist_ok=True)
+        (timing / "qor_summary.rpt").write_text("current")
+        (timing / "qor_summary.json").write_text("{}")
+        if options["output_sdf"]:
+            sdf = work / "sdf_writer"
+            sdf.mkdir()
+            (sdf / "chip.sdf").write_text("sdf")
+
+    native.run_sta.side_effect = run_sta
+    paths = dict(work_dir=work, report_dir=report, feature_dir=feature)
+    module.run_timing(**paths)
+    assert (report / "chip.sdf.gz").is_file()
+    (report / "chip.sdf").touch()
+    (report / "qor_summary.rpt").write_text("stale")
+    module.run_timing(**paths, output_sdf=False)
+    assert [c.args[1]["output_sdf"] for c in native.run_sta.call_args_list] == [1, 0]
+    assert {p.name: p.read_text() for p in report.iterdir()} == {"qor_summary.rpt": "current"}
+    assert {p.name: p.read_text() for p in feature.iterdir()} == {"qor_summary.json": "{}"}

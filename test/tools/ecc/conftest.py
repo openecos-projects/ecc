@@ -97,3 +97,64 @@ def native_geometry(monkeypatch, thumbnail_renderer):
     module.save_data.side_effect = lambda path, **_: path.write_bytes(b"EDB")
     monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **_kwargs: module)
     return module, layout
+
+
+@pytest.fixture
+def model_export(tmp_path, monkeypatch):
+    from chipcompiler.tools.ecc import harden
+    from chipcompiler.tools.ecc.builder import build_step, build_step_space
+
+    config = tmp_path / "config/sta_ecc.json"
+    config.parent.mkdir()
+    config.write_text("{}")
+    workspace = Workspace(
+        directory=tmp_path,
+        design=OriginDesign(name="project", top_module="core"),
+        pdk=PDK(mapping_file=tmp_path / "layers.map"),
+    )
+    step = build_step(workspace, "harden", input_def=None, input_verilog=None)
+    build_step_space(step)
+    items: list[dict] = [
+        {
+            "corner": "TYP",
+            "temperature": 25,
+            "rcx_corner": "TYPICAL",
+            "liberty_files": [str(tmp_path / "tt.lib")],
+            "spef_file": str(tmp_path / "tt.spef"),
+        },
+        {
+            "corner": "MIN",
+            "temperature": -40,
+            "rcx_corner": "Cbest",
+            "liberty_files": [str(tmp_path / "ff.lib")],
+            "spef_file": str(tmp_path / "cbest.spef"),
+        },
+    ]
+    # An attribute-list spec keeps the mock out of the native capability check.
+    native = Mock(spec=dir(EccDbModule))
+    native.save_data.side_effect = lambda path, **_: path.write_bytes(b"EDB")
+
+    for item in items:
+        for path in [*item["liberty_files"], item["spef_file"]]:
+            Path(path).touch()
+        (tmp_path / f"{item['corner']}_{item['rcx_corner']}.tcl").touch()
+
+    def write_model(**kwargs):
+        for key in ("output_lib_path", "output_min_lib_path"):
+            path = kwargs[key]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                json.dumps(
+                    {"libraries": kwargs["lib_paths"], "spef": kwargs["spef_path"], "mode": key}
+                )
+            )
+
+    native.write_timing_model.side_effect = write_model
+    monkeypatch.setattr(ecc_runner, "EccSubFlow", Mock())
+    monkeypatch.setattr(ecc_runner, "collect_sta_signoff_items", lambda *_: items)
+    monkeypatch.setattr(ecc_runner, "get_eda_instance", lambda **_: native)
+    monkeypatch.setattr(ecc_runner, "run_analysis", Mock())
+    monkeypatch.setattr(
+        harden, "step_tcl_path", lambda _ws, _step, *, corner, rc: tmp_path / f"{corner}_{rc}.tcl"
+    )
+    return workspace, step, items, native

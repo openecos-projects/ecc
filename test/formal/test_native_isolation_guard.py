@@ -32,14 +32,7 @@ _ALLOWLIST = {
         "init_db_engine_for_workspace_step",
     ): "worker-side workspace DB helper",
     ("chipcompiler.tools.ecc.runner", "create_db_engine"): "worker design and snapshot load",
-    (
-        "chipcompiler.tools.ecc.execution.parallel",
-        "_export_timing_summary",
-    ): "isolated STA timing summary",
-    (
-        "chipcompiler.tools.ecc.execution.parallel",
-        "_publish_layout",
-    ): "isolated STA layout publication",
+    ("chipcompiler.tools.ecc.eccdb_module", "open_binary_netlist"): "worker partial bundle load",
     (
         "chipcompiler.tools.ecc.execution.parallel",
         "run_parallel_sta.execute",

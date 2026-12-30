@@ -27,9 +27,10 @@ from chipcompiler.data.workspace.timing_constraints import generate_timing_scrip
 from chipcompiler.engine.flow.runner import EngineFlow
 from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.tools.ecc.checklist import EccRcxChecklist
+from chipcompiler.tools.ecc.execution import parallel
 from test.tools.ecc.fakes import FakeLogger, FakeSubFlow
 from test.tools.ecc.power_fakes import FakePowerModule
-from test.tools.ecc.sta_requests import sta_step_with_request
+from test.tools.ecc.sta_requests import sta_config, sta_step_with_request
 
 
 class FakeSynthesisStaModule(FakePowerModule):
@@ -51,13 +52,10 @@ class FakeSynthesisStaModule(FakePowerModule):
     def run_timing(self, **kwargs):
         self.calls.append(("run_timing", kwargs))
 
-    def feature_sammry(self, json_path):
-        json_path.write_text(json.dumps({"Instances": {"iopads": {"num": 0}}}))
-        return True
 
-
+@pytest.mark.parametrize(("configured", "override"), [(True, None), (False, None), (True, False)])
 def test_run_sta_without_spef_reads_netlist_and_writes_to_step_report_and_feature(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, configured, override
 ):
     netlist = tmp_path / "output" / "gcd.v"
     techlef = tmp_path / "pdk" / "tech.lef"
@@ -80,6 +78,9 @@ def test_run_sta_without_spef_reads_netlist_and_writes_to_step_report_and_featur
         },
         logger=logger,
     )
+    config = workspace.config["sta"]
+    config.parent.mkdir()
+    config.write_text(json.dumps(sta_config(output_sdf=configured)))
     workspace.parameters.data.update(SdcInputs.from_file(sdc).parameters())
     generate_timing_scripts(workspace)
     step = EccStep(
@@ -93,7 +94,9 @@ def test_run_sta_without_spef_reads_netlist_and_writes_to_step_report_and_featur
     module = FakeSynthesisStaModule()
     monkeypatch.setattr(ecc_runner, "ECCToolsModule", lambda: module)
 
-    assert ecc_runner.run_sta_without_spef(workspace, step, estimate_power=True) is True
+    assert ecc_runner.run_sta_without_spef(
+        workspace, step, output_sdf=override, estimate_power=True
+    )
 
     assert step.feature.dir is not None
     assert step.report.dir is not None
@@ -109,6 +112,7 @@ def test_run_sta_without_spef_reads_netlist_and_writes_to_step_report_and_featur
         ("init_techlef", techlef),
         ("init_lefs", [lef]),
         ("read_verilog", {"verilog": netlist, "top_module": "gcd"}),
+        ("feature_sammry", step.data.dir / "timing_context.json"),
         (
             "run_timing",
             {
@@ -118,7 +122,7 @@ def test_run_sta_without_spef_reads_netlist_and_writes_to_step_report_and_featur
                 "feature_dir": step.feature.dir / "post_synthesis",
                 "lib_paths": [liberty],
                 "sdc_path": workspace.directory / "origin/pre_CTS/TYP_25_TYPICAL.tcl",
-                "output_sdf": True,
+                "output_sdf": configured if override is None else override,
                 "max_paths": 1000,
                 "corner": "post_synthesis",
             },
@@ -130,6 +134,8 @@ def test_run_sta_without_spef_reads_netlist_and_writes_to_step_report_and_featur
                 "lib_paths": [str(liberty)],
                 "sdc_path": workspace.directory / "origin/pre_CTS/TYP_25_TYPICAL.tcl",
                 "spef_path": "",
+                "replay_geometry_dir": "",
+                "reuse_liberty": False,
             },
         ),
         ("run_pw",),
@@ -201,9 +207,10 @@ def test_run_sta_without_spef_removes_stale_power_report_on_failure(tmp_path):
 
 
 @pytest.mark.parametrize("generated_sdc", [False, True])
+@pytest.mark.parametrize("output_sdf", [True, False])
 @pytest.mark.parametrize("io_cell_count", [0, 1])
 def test_run_sta_uses_matched_report_and_feature_corner_directories(
-    tmp_path, monkeypatch, generated_sdc, io_cell_count
+    tmp_path, monkeypatch, generated_sdc, io_cell_count, output_sdf
 ):
     config_dir = tmp_path / "config"
     config_dir.mkdir()
@@ -236,6 +243,7 @@ def test_run_sta_uses_matched_report_and_feature_corner_directories(
                     },
                     {"corner": "MIN", "temperature": -40, "path": [str(min_lib)]},
                 ],
+                "output_sdf": output_sdf,
                 "signoff": [{"MAX": ["RCworst"], "MIN": ["Cbest"]}],
             }
         ),
@@ -312,7 +320,8 @@ def test_run_sta_uses_matched_report_and_feature_corner_directories(
             / ("MAX_125_RCworst.tcl" if generated_sdc else "gcd.sdc.ecc.tcl"),
             "spef_path": str(spef_root / "gcd_RCworst_125C.spef"),
             "output_modes": ("report", "structured"),
-            "output_sdf": True,
+            "output_sdf": output_sdf,
+            "reuse_liberty": True,
             "max_paths": 500,
             "corner": "MAX_125/RCworst",
         },
@@ -328,7 +337,8 @@ def test_run_sta_uses_matched_report_and_feature_corner_directories(
             / ("MIN_m40_Cbest.tcl" if generated_sdc else "gcd.sdc.ecc.tcl"),
             "spef_path": str(spef_root / "gcd_Cbest_m40C.spef"),
             "output_modes": ("report", "structured"),
-            "output_sdf": True,
+            "output_sdf": output_sdf,
+            "reuse_liberty": True,
             "max_paths": 500,
             "corner": "MIN_m40/Cbest",
         },
@@ -380,10 +390,13 @@ def test_sta_scenario_facts_follow_completed_corners_and_survive_flow_save(tmp_p
     db.write_text(json.dumps({"Instances": {"iopads": {"num": 0}}}))
     step = EccStep(
         name="sta",
+        data=EccData(steps={StepEnum.STA.value: root / "work"}),
         report=EccReport(dir=root / "report"),
         feature=EccFeature(dir=root / "feature", db=db, step=feature),
     )
     local = root / "origin/post_CTS/MAX_125_RCworst.tcl"
+    local.parent.mkdir(parents=True)
+    local.touch()
     paths = {"MAX": local, "MIN": source}
     items = [
         dict(
@@ -392,20 +405,19 @@ def test_sta_scenario_facts_follow_completed_corners_and_survive_flow_save(tmp_p
         for corner, temp, rc in [("MAX", 125, "RCworst"), ("MIN", -40, "Cbest")]
     ]
     monkeypatch.setattr(ecc_runner, "EccSubFlow", FakeSubFlow)
-    monkeypatch.setattr(ecc_runner, "collect_sta_signoff_items", lambda *_: items)
     monkeypatch.setattr(ecc_runner, "_workspace_sta_config_path", lambda _: "sta.json")
-    monkeypatch.setattr(ecc_runner, "step_tcl_path", lambda *args, corner, rc: paths[corner])
+    monkeypatch.setattr(parallel, "step_tcl_path", lambda *args, corner, rc: paths[corner])
     monkeypatch.setattr(ecc_runner, "save_data", lambda **kwargs: True)
     monkeypatch.setattr(ecc_runner, "run_analysis", lambda **kwargs: None)
     flow = EngineFlow(workspace)
     timing = {"availability": "available"}
 
     def check_run(expected):
-        execute = Mock()
-        assert ecc_runner.run_prepared_sta(workspace, step, Mock(), execute)
-        assert {c.kwargs["corner"]: c.kwargs["sdc_path"] for c in execute.call_args_list} == {
-            corner: root / path for corner, path in expected.items()
-        }
+        module = Mock()
+        assert ecc_runner.run_prepared_sta(workspace, step, module, items)
+        assert {
+            c.kwargs["corner"]: c.kwargs["sdc_path"] for c in module.run_timing.call_args_list
+        } == {corner: root / path for corner, path in expected.items()}
         assert json.loads(feature.read_text())["constraints"]["scenarios"] == expected
         assert flow.save_step_flow_facts(step, StateEnum.Success, 1, 2, timing)
         assert json.loads(feature.read_text())["constraints"] == {

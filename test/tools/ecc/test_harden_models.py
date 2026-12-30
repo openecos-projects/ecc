@@ -6,66 +6,11 @@ from unittest.mock import Mock
 
 import pytest
 
-from chipcompiler.data import PDK, OriginDesign, StateEnum, StepEnum, Workspace
+from chipcompiler.data.types import StateEnum, StepEnum
 from chipcompiler.diagnostics.core.model import StepDiagnosticError
 from chipcompiler.tools.ecc import gds_merge, harden, runner
-from chipcompiler.tools.ecc.builder import build_step, build_step_space
-from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 from chipcompiler.tools.ecc.signoff_checklist import _step_artifact_items
 from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
-
-
-@pytest.fixture
-def model_export(tmp_path, monkeypatch):
-    config = tmp_path / "config/sta_ecc.json"
-    config.parent.mkdir()
-    config.write_text("{}")
-    workspace = Workspace(
-        directory=tmp_path,
-        design=OriginDesign(name="project", top_module="core"),
-        pdk=PDK(mapping_file=tmp_path / "layers.map"),
-    )
-    step = build_step(workspace, StepEnum.HARDEN.value, input_def=None, input_verilog=None)
-    build_step_space(step)
-    items = [
-        {
-            "corner": "TYP",
-            "temperature": 25,
-            "rcx_corner": "TYPICAL",
-            "liberty_files": ["tt.lib"],
-            "spef_file": "tt.spef",
-        },
-        {
-            "corner": "MIN",
-            "temperature": -40,
-            "rcx_corner": "Cbest",
-            "liberty_files": ["ff.lib"],
-            "spef_file": "cbest.spef",
-        },
-    ]
-    # An attribute-list spec keeps the mock out of the native capability check.
-    native = Mock(spec=dir(EccDbModule))
-    native.save_data.side_effect = lambda path, **_: path.write_bytes(b"EDB")
-
-    def write_model(**kwargs):
-        for key in ("output_lib_path", "output_min_lib_path"):
-            path = kwargs[key]
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(
-                json.dumps(
-                    {"libraries": kwargs["lib_paths"], "spef": kwargs["spef_path"], "mode": key}
-                )
-            )
-
-    native.write_timing_model.side_effect = write_model
-    monkeypatch.setattr(runner, "EccSubFlow", Mock())
-    monkeypatch.setattr(runner, "collect_sta_signoff_items", lambda *_: items)
-    monkeypatch.setattr(runner, "get_eda_instance", lambda **_: native)
-    monkeypatch.setattr(runner, "run_analysis", Mock())
-    monkeypatch.setattr(
-        harden, "step_tcl_path", lambda _ws, _step, *, corner, rc: tmp_path / f"{corner}_{rc}.tcl"
-    )
-    return workspace, step, items, native
 
 
 def test_harden_extracts_each_scenario_and_keeps_typical_entry(model_export):
@@ -91,6 +36,7 @@ def test_harden_extracts_each_scenario_and_keeps_typical_entry(model_export):
             "sdc_path": sdc,
             "spef_path": item["spef_file"],
             "design_name": "core",
+            "reuse_liberty": True,
         }
         expected.append(
             {
@@ -488,11 +434,14 @@ def test_missing_or_corrupt_gds_merge_metadata_warns_through_public_checklist_re
     assert rebuilt_items["quality.harden.gds_merge"]["state"] == "warning"
 
 
-def test_narrowed_rerun_removes_unselected_models(model_export):
-    workspace, step, items, _native = model_export
+def test_narrowed_rerun_removes_unselected_models(model_export, monkeypatch):
+    workspace, step, items, native = model_export
     assert runner.run_harden(workspace, step)
     items.pop()
+    native.write_timing_model.reset_mock()
+    monkeypatch.setattr(harden, "corner_workers", lambda _: 2)
     assert runner.run_harden(workspace, step)
+    native.write_timing_model.assert_called_once()
     root = Path(step.output.lib).parent / "timing_models"
     assert sorted(path.relative_to(root).as_posix() for path in root.rglob("*.lib")) == [
         "TYP_25/TYPICAL/core.lib",
