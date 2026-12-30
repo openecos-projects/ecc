@@ -2,6 +2,7 @@
 
 import glob
 import shutil
+import stat
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,6 +21,14 @@ from chipcompiler.tools.ecc.sta_artifacts import read_sta_published_corners
 from chipcompiler.utility import file_digest
 
 StepSource = Callable[[str], tuple[Path, str | None, bool]]
+
+
+def _regular_file_size(path: Path) -> int | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return st.st_size if stat.S_ISREG(st.st_mode) else None
 
 
 @dataclass
@@ -55,15 +64,18 @@ class PackageFiles:
         destination: str,
         *,
         required: bool = False,
+        ignore_missing: bool = False,
         content: str | None = None,
         source_workspace_id: str | None = None,
         inherited: bool = False,
     ) -> None:
         if content is not None:
-            missing = not content
+            size = len(content.encode())
         else:
-            missing = source is None or not source.is_file() or source.stat().st_size <= 0
-        if missing:
+            size = _regular_file_size(source) if source is not None else None
+        if size is None or size <= 0:
+            if ignore_missing and not required:
+                return
             self.issues.append(
                 SignoffPackageIssue(
                     kind="resource",
@@ -89,24 +101,17 @@ class PackageFiles:
                 shutil.copy2(source, target)
             else:
                 target.write_text(content, encoding="utf-8")
-            size_bytes = target.stat().st_size
+            size = target.stat().st_size
             digest = file_digest(target)
             sha256 = digest[0] if digest else None
-        elif content is not None:
-            size_bytes = len(content.encode())
-            sha256 = None
-        elif source is not None:
-            size_bytes = source.stat().st_size
-            sha256 = None
         else:
-            size_bytes = 0
             sha256 = None
         entry = {
             "role": role,
             "required": required,
             "source": (self._source_path(source) if source is not None else destination),
             "destination": destination,
-            "size_bytes": size_bytes,
+            "size_bytes": size,
             "sha256": sha256,
         }
         if source_workspace_id:
@@ -130,7 +135,7 @@ class PackageFiles:
         published = (
             read_sta_published_corners(source_dir.parent / "feature") if sta_reports else None
         )
-        for source in sorted(path for path in source_dir.rglob("*") if path.is_file()):
+        for source in sorted(source_dir.rglob("*")):
             relative = source.relative_to(source_dir)
             if sta_reports and source.name.endswith((".sdf", ".sdf.gz")):
                 continue
@@ -145,6 +150,7 @@ class PackageFiles:
                 source=source,
                 destination=f"{destination_dir}/{relative.as_posix()}",
                 required=False,
+                ignore_missing=True,
                 source_workspace_id=source_workspace_id,
                 inherited=inherited,
             )
@@ -158,20 +164,17 @@ class PackageFiles:
         for pattern in patterns:
             for path_text in sorted(glob.glob(str(workspace_dir / pattern), recursive=True)):
                 source = Path(path_text)
-                if not source.is_file():
-                    continue
                 destination = f"debug/{source.relative_to(workspace_dir).as_posix()}"
                 self.add_file(
                     role="debug",
                     source=source,
                     destination=destination,
                     required=False,
+                    ignore_missing=True,
                 )
         output_db_dirs = sorted(workspace_dir.glob("*_ecc/output/*_db"))
         output_view_dirs = sorted(workspace_dir.glob("*_ecc/output/*_view"))
         for source in output_db_dirs + output_view_dirs:
-            if not source.is_dir():
-                continue
             self.copy_tree_files(
                 source_dir=source,
                 destination_dir=f"debug/{source.relative_to(workspace_dir).as_posix()}",
@@ -179,11 +182,6 @@ class PackageFiles:
             )
 
     def collect_configs(self, config_dir: Path) -> None:
-        required_configs = {
-            "db_ecc.json",
-            "rcx_ecc.json",
-            "sta_ecc.json",
-        }
         if not config_dir.is_dir():
             self.issues.append(
                 SignoffPackageIssue(
@@ -195,27 +193,28 @@ class PackageFiles:
                     destination="config directory",
                 )
             )
-        else:
-            for config_file in sorted(path for path in config_dir.rglob("*") if path.is_file()):
-                rel = config_file.relative_to(config_dir).as_posix()
-                self.add_file(
-                    role=f"config.{config_file.stem}",
-                    source=config_file,
-                    destination=f"config/{rel}",
-                    required=config_file.name in required_configs,
-                )
-            for config_name in sorted(required_configs):
-                if not (config_dir / config_name).is_file():
-                    self.issues.append(
-                        SignoffPackageIssue(
-                            kind="resource",
-                            label=f"Config {config_name}",
-                            location=f"config/{config_name}",
-                            reason="Required file is missing or empty",
-                            required=True,
-                            destination=f"config/{config_name}",
-                        )
-                    )
+            return
+
+        required_configs = ("db_ecc.json", "rcx_ecc.json", "sta_ecc.json")
+        for config_name in required_configs:
+            self.add_file(
+                role=f"config.{Path(config_name).stem}",
+                source=config_dir / config_name,
+                destination=f"config/{config_name}",
+                required=True,
+            )
+
+        for config_file in sorted(config_dir.rglob("*")):
+            rel = config_file.relative_to(config_dir).as_posix()
+            if rel in required_configs:
+                continue
+            self.add_file(
+                role=f"config.{config_file.stem}",
+                source=config_file,
+                destination=f"config/{rel}",
+                required=False,
+                ignore_missing=True,
+            )
 
     def collect_design(
         self,
