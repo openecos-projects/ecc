@@ -35,6 +35,24 @@ def isolated_runtime(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path / "path/bin"))
 
 
+@pytest.fixture(params=[False, True], ids=["source", "frozen"])
+def parent_env(request, tmp_path, monkeypatch, isolated_runtime):
+    if request.param:
+        monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path / "bundle"), raising=False)
+    return {
+        "LD_LIBRARY_PATH": "/injected",
+        "LD_LIBRARY_PATH_ORIG": "/external",
+        "LD_PRELOAD": "/external/lib.so",
+        "DYLD_LIBRARY_PATH": "/external",
+        "DYLD_INSERT_LIBRARIES": "/external/lib.dylib",
+        "PYTHONPATH": "/external/python",
+        "PYTHONHOME": "/external",
+        "ECOS_TOOL_RESULT_PATH": "parent.json",
+        "ECOS_TOOL_RESULT_DIR_FD": "42",
+        "ECOS_TOOL_RESULT_FILENAME": "old.json",
+    }
+
+
 @pytest.fixture
 def binary(tmp_path, monkeypatch, isolated_runtime):
     path = tmp_path / "install/bin/ecc-placeopt"

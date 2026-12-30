@@ -112,11 +112,9 @@ def test_probe_follows_runtime_presence_and_manifest_version(tool, installed_bin
     )
 
 
-def test_prepare_isolates_child_environment(tool, request_data, monkeypatch, tmp_path):
-    monkeypatch.setenv("_MEIPASS", str(tmp_path))
-    monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", "/external")
-    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "bundled"))
-    monkeypatch.setenv("ECOS_TOOL_RESULT_PATH", "parent.json")
+def test_prepare_isolates_child_environment(tool, request_data, monkeypatch, parent_env):
+    for key, value in parent_env.items():
+        monkeypatch.setenv(key, value)
     prepared = tool.prepare(
         {**request_data, "threads": 4, "env": {"CUSTOM": "yes"}},
         {"upstream_generation_ids": {"floorplan": "gen1"}},
@@ -130,12 +128,8 @@ def test_prepare_isolates_child_environment(tool, request_data, monkeypatch, tmp
     assert (spec.capability, spec.backend, spec.threads) == ("placement.global@1", "gpu", 4)
     assert spec.upstream_generation_ids == {"floorplan": "gen1"}
     assert not spec.inherit_env
-    assert {
-        "CUSTOM": "yes",
-        "ECOS_BACKEND": "gpu",
-        "LD_LIBRARY_PATH": "/external",
-    }.items() <= spec.env.items()
-    assert not {"PYTHONPATH", "ECOS_TOOL_RESULT_PATH", "LD_LIBRARY_PATH_ORIG"} & spec.env.keys()
+    assert {"CUSTOM": "yes", "ECOS_BACKEND": "gpu"}.items() <= spec.env.items()
+    assert not parent_env.keys() & spec.env.keys()
 
 
 @pytest.mark.parametrize(

@@ -65,30 +65,11 @@ def test_bundle_binary_is_never_selected(tmp_path, monkeypatch, source, method):
     assert utility.find_placeopt_binary() == outside
 
 
-def test_sanitized_env_restores_loader_and_removes_bundle_and_parent_channels(
-    tmp_path, monkeypatch
-):
-    bundle = tmp_path / "bundle"
-    monkeypatch.setattr(sys, "_MEIPASS", str(bundle), raising=False)
-    clean = str(tmp_path / "bundle-other")
-    mixed = os.pathsep.join((str(bundle / "libs"), clean, str(bundle)))
-    base = {
-        "LD_LIBRARY_PATH": "/injected",
-        "LD_LIBRARY_PATH_ORIG": mixed,
-        "DYLD_LIBRARY_PATH": mixed,
-        "PYTHONPATH": mixed,
-        "PYTHONHOME": str(bundle),
-        "ECOS_TOOL_RESULT_PATH": "parent",
-        "ECOS_TOOL_RESULT_DIR_FD": "42",
-        "ECOS_TOOL_RESULT_FILENAME": "old.json",
-    }
-    assert utility.sanitized_subprocess_env(base, {"CUSTOM": "keep"}) == {
-        "LD_LIBRARY_PATH": clean,
-        "DYLD_LIBRARY_PATH": clean,
-        "PYTHONPATH": clean,
-        "CUSTOM": "keep",
-    }
-    assert base["LD_LIBRARY_PATH_ORIG"] == mixed
+def test_sanitized_env_strips_loader_python_and_parent_channels(parent_env):
+    base = {**parent_env, "PATH": "/bin"}
+    extra = {"CUSTOM": "keep", "LD_PRELOAD": "/override.so"}
+    assert utility.sanitized_subprocess_env(base, extra) == {"PATH": "/bin", "CUSTOM": "keep"}
+    assert base == {**parent_env, "PATH": "/bin"}
 
 
 def test_manifest_takes_precedence_over_version_probe(installed_binary, monkeypatch):

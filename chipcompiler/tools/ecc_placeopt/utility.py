@@ -69,18 +69,20 @@ def sanitized_subprocess_env(
     base_env: Mapping[str, str] | None = None, extra_env: Mapping[str, str] | None = None
 ) -> dict[str, str]:
     env = dict(os.environ if base_env is None else base_env)
-    if "LD_LIBRARY_PATH_ORIG" in env:
-        env["LD_LIBRARY_PATH"] = env.pop("LD_LIBRARY_PATH_ORIG")
     env.update(extra_env or {})
-    for key in ("ECOS_TOOL_RESULT_PATH", "ECOS_TOOL_RESULT_DIR_FD", "ECOS_TOOL_RESULT_FILENAME"):
+    for key in (
+        "LD_LIBRARY_PATH",
+        "LD_LIBRARY_PATH_ORIG",
+        "LD_PRELOAD",
+        "DYLD_LIBRARY_PATH",
+        "DYLD_INSERT_LIBRARIES",
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "ECOS_TOOL_RESULT_PATH",
+        "ECOS_TOOL_RESULT_DIR_FD",
+        "ECOS_TOOL_RESULT_FILENAME",
+    ):
         env.pop(key, None)
-    bundle = _bundle(env)
-    if bundle:
-        for key in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "PYTHONPATH", "PYTHONHOME"):
-            paths = env.pop(key, "").split(os.pathsep)
-            clean = [p for p in paths if p and not Path(p).resolve().is_relative_to(bundle)]
-            if clean:
-                env[key] = os.pathsep.join(clean)
     return env
 
 
