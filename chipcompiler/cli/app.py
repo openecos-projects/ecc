@@ -109,7 +109,19 @@ def capabilities_cmd(
             f"ECC capabilities ({len(payload['tools'])} tools, {len(payload['flows'])} flows)"
         )
         for tool in payload["tools"]:
-            typer.echo(f"  - {tool['tool_id']} ({tool['kind']}): {', '.join(tool['capabilities'])}")
+            ownership = tool.get("ownership") or tool.get("kind") or "unknown"
+            provides = tool.get("provides")
+            if isinstance(provides, list) and provides:
+                caps = [
+                    f"{entry['capability']}@{entry['major']}"
+                    if "major" in entry
+                    else str(entry["capability"])
+                    for entry in provides
+                    if isinstance(entry, Mapping) and "capability" in entry
+                ]
+            else:
+                caps = tool.get("capabilities") or ()
+            typer.echo(f"  - {tool['tool_id']} ({ownership}): {', '.join(caps)}")
 
 
 def repro_cmd(
