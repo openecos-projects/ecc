@@ -1,7 +1,6 @@
 #!/usr/bin/env python
 """Derive a fresh-identity Workspace copy from an existing Workspace."""
 
-import shutil
 import tempfile
 from collections.abc import Callable
 from contextlib import AbstractContextManager, contextmanager, nullcontext
@@ -15,6 +14,7 @@ from chipcompiler.data.workspace.config_manifest import (
     unmodified_derived_configs,
 )
 from chipcompiler.data.workspace.provenance import bounded_origin
+from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.engine.snapshot.store import (
     SNAPSHOT_FILENAME,
     STALE_SNAPSHOT_FILENAME,
@@ -47,6 +47,7 @@ from chipcompiler.engine.workspace.provenance import (
     write_upstream_provenance,
 )
 from chipcompiler.project.runtime_processes import is_run_history_file
+from chipcompiler.storage.artifacts.handshake import copy_verified_generation_outputs
 from chipcompiler.storage.generation.nfs import PINS_DIR_NAME
 from chipcompiler.utility.path import path_is_within
 
@@ -157,6 +158,7 @@ def publish_copied_workspace(
             prior_provenance=prior_provenance,
         )
         outputs = validate_retained_lineage(source, records, plan, prior_provenance)
+        output_dirs = {link.step_directory for link in outputs.values()}
         staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.staging-", dir=target.parent))
         staging.rmdir()
         try:
@@ -165,7 +167,7 @@ def publish_copied_workspace(
                 directory = Path(path)
                 if directory == source:
                     return [".agent", *plan.skip_dirs]
-                if directory.parent == source and directory.name in outputs:
+                if directory.parent == source and directory.name in output_dirs:
                     return ["output"]
                 if directory.parent == source and directory.name in plan.reset_dirs:
                     return [
@@ -208,11 +210,16 @@ def publish_copied_workspace(
                 hardlink_top_dirs=plan.hardlink_dirs,
                 ignore=ignore_source_history,
             )
-            for directory, verified in outputs.items():
-                for relative, artifact in verified.items():
-                    destination = staging / directory / relative
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(artifact, destination)
+            for name, link in outputs.items():
+                try:
+                    copy_verified_generation_outputs(
+                        source / link.step_directory, staging / link.step_directory, name, link
+                    )
+                except (WorkspaceError, OSError, ValueError) as exc:
+                    raise WorkspaceLifecycleError(
+                        "workspace_invalid",
+                        f"Cannot verify retained generation for step {name}: {exc}",
+                    ) from exc
             home = staging / "home"
             for name in (
                 STALE_SNAPSHOT_FILENAME,

@@ -8,22 +8,27 @@ from typing import Any
 
 import pytest
 
+import chipcompiler.engine.workspace.derive as derive
 import chipcompiler.engine.workspace.derive_range as derive_range
 from chipcompiler.cli import main as cli_main
 from chipcompiler.data import Workspace, load_workspace
 from chipcompiler.data.flow.topology import build_flow_topology
+from chipcompiler.data.handshake.codec import load_request
+from chipcompiler.data.handshake.messages import UpstreamResponse
 from chipcompiler.data.signoff.lineage import response_paths
 from chipcompiler.data.step.projection import results_digest
+from chipcompiler.data.types import AnalysisData
 from chipcompiler.data.workspace.provenance import read_upstream_provenance
+from chipcompiler.engine.step.input_bindings import _authoritative_request_upstream
 from chipcompiler.engine.workspace.derive import derive_workspace
 from chipcompiler.engine.workspace.derive_plan import plan_derive
 from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
 from chipcompiler.engine.workspace.reset import build_flow_for_workspace
-from chipcompiler.storage.artifacts.handshake import write_response
+from chipcompiler.storage.artifacts.handshake import write_request, write_response
 from chipcompiler.storage.artifacts.readiness import parasitics_source, power_source
 from chipcompiler.storage.artifacts.request import build_step_request
 from chipcompiler.storage.artifacts.response import build_step_response
-from chipcompiler.storage.generation.store import GenerationStore
+from chipcompiler.storage.generation.store import ArtifactResolver, GenerationStore
 from chipcompiler.storage.ledger.writer import save_ledger
 from test.cli.project import test_managed_workspace_fork_cli
 from test.flow_fixture import step_fields
@@ -137,11 +142,12 @@ def committed_source(completed_source):
 def commit_steps(workspace, steps):
     source = workspace.directory
     records = workspace.flow.steps()
-    by_dir = {row["directory"]: row["name"] for row in records}
     for record, step in zip(records, steps, strict=True):
         name = record["name"]
         attempt = f"committed-{name}"
         request = build_step_request(source, records, step, attempt_id=attempt, layout_image=False)
+        write_request(request)
+        request = load_request(step.directory)
         if name == "rcx":
             (step.output.dir / "gcd_TYPICAL_25C.spef").write_text("*SPEF")
         if name == "power_analysis":
@@ -157,12 +163,7 @@ def commit_steps(workspace, steps):
             shutil.copyfile(path, target)
         write_response(step.directory, response)
         write_response(staging, response)
-        links = [*request.upstream.values(), request.design_source]
-        upstream = {
-            by_dir[link.step_directory]: link.attempt_id
-            for link in links
-            if link and link.attempt_id
-        }
+        upstream = _authoritative_request_upstream(workspace, request)
         head = store.commit_generation(attempt, upstream_generation_ids=upstream).head
         record.update(
             state="Success", active_generation_id=attempt, manifest_sha256=head.manifest_sha256
@@ -248,6 +249,35 @@ def test_bounded_handoff_uses_only_committed_design_and_golden(committed_source,
     } == expected
 
 
+@pytest.mark.parametrize("start", ["sta", "emir"])
+def test_bounded_request_and_manifest_bind_retained_providers(committed_source, start):
+    project, source, records = committed_source
+    child = project / "bounded"
+    workspace = derive_workspace(source, child, reset_from_step=start, through_step=start)
+    steps = build_flow_for_workspace(workspace).workspace_steps
+    commit_steps(workspace, steps)
+    request = load_request(steps[0].directory)
+    providers = {AnalysisData.PARASITICS: "rcx"}
+    if start == "emir":
+        providers[AnalysisData.POWER] = "power_analysis"
+    rows = {row["name"]: row for row in records}
+    assert request.upstream == {
+        item: UpstreamResponse(
+            rows[name]["directory"],
+            rows[name]["active_generation_id"],
+            rows[name]["manifest_sha256"],
+            require_committed=True,
+        )
+        for item, name in providers.items()
+    }
+    store = GenerationStore(request.directory, start)
+    head = store.read_head()
+    assert head is not None
+    assert ArtifactResolver(store).verify_head_manifest(head).upstream_generation_ids == {
+        name: rows[name]["active_generation_id"] for name in providers.values()
+    }
+
+
 @pytest.mark.parametrize(
     ("provider", "start", "filename"),
     [
@@ -307,6 +337,26 @@ def test_bounded_fork_rejects_corrupted_committed_output(committed_source, name,
     with pytest.raises(WorkspaceLifecycleError, match="Cannot verify"):
         derive_workspace(source, project / "invalid", reset_from_step=start, through_step=start)
     assert not (project / "invalid").exists()
+
+
+def test_bounded_fork_rejects_output_replaced_before_handoff_copy(committed_source, monkeypatch):
+    project, source, records = committed_source
+    row = next(r for r in records if r["name"] == "rcx")
+    generation = source / row["directory"] / ".generations" / row["active_generation_id"]
+    sealed = generation / "output/gcd_TYPICAL_25C.spef"
+    copy_tree = derive.copy_workspace_tree
+
+    def replace_after_tree_copy(*args, **kwargs):
+        copy_tree(*args, **kwargs)
+        sealed.chmod(0o644)
+        sealed.write_bytes(b"*FAKE")
+
+    monkeypatch.setattr(derive, "copy_workspace_tree", replace_after_tree_copy)
+    child = project / "invalid"
+    with pytest.raises(WorkspaceLifecycleError, match="checksum mismatch"):
+        derive_workspace(source, child, reset_from_step="sta", through_step="sta")
+    assert not child.exists()
+    assert not list(project.glob(".invalid.staging-*"))
 
 
 def complete_bounded(source, parent, start, end):

@@ -9,7 +9,7 @@ from chipcompiler.data.signoff.evidence import accepted_attempt_id, inherited_la
 from chipcompiler.data.signoff.lineage import inherited_directory
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import StateEnum, StepEnum
-from chipcompiler.data.workspace.derive import DerivePlan
+from chipcompiler.data.workspace.derive import RETAINED_ANALYSIS_PROVIDERS, DerivePlan
 from chipcompiler.data.workspace.errors import WorkspaceLifecycleError
 from chipcompiler.data.workspace.provenance import (
     UPSTREAM_PROVENANCE_FILENAME as UPSTREAM_PROVENANCE_FILENAME,
@@ -26,11 +26,7 @@ from chipcompiler.data.workspace.provenance import (
 from chipcompiler.data.workspace.provenance import (
     write_upstream_provenance as write_upstream_provenance,
 )
-from chipcompiler.diagnostics.core.model import WorkspaceError
-from chipcompiler.storage.artifacts.handshake import (
-    load_verified_response,
-    verified_generation_outputs,
-)
+from chipcompiler.storage.artifacts.handshake import load_verified_response
 from chipcompiler.storage.artifacts.request import generation_bound, retained_provider_link
 from chipcompiler.utility import file_digest
 
@@ -43,8 +39,8 @@ _LAYOUT_INTEGRITY_ROLES = (
 
 def validate_retained_lineage(
     source: Path, steps: Sequence[Mapping[str, Any]], plan: DerivePlan, prior: dict[str, Any] | None
-) -> dict[str, dict[Path, Path]]:
-    """Check retained proofs and resolve bounded outputs before copying any mirrors."""
+) -> dict[str, UpstreamResponse]:
+    """Check retained proofs and select the generations to verify while copying."""
     if not plan.hardlink_dirs.difference({"origin"}):
         return {}
     if prior is None and upstream_provenance_path(source).exists():
@@ -86,8 +82,7 @@ def validate_retained_lineage(
                 "workspace_invalid", f"Cannot verify retained generation for step {name}"
             )
         if plan.mode == "bounded":
-            link = UpstreamResponse(directory, attempt, manifest, require_committed=True)
-            outputs[directory] = _verified_outputs(source, name, link)
+            outputs[name] = UpstreamResponse(directory, attempt, manifest, require_committed=True)
         elif (
             load_verified_response(
                 source / directory,
@@ -105,22 +100,13 @@ def validate_retained_lineage(
 
     # A previous bounded fork may already have removed the provider's ledger row.
     directories = StepDirectories.from_records(source, steps)
-    for name in (StepEnum.RCX.value, StepEnum.POWER_ANALYSIS.value):
+    for name in RETAINED_ANALYSIS_PROVIDERS.values():
         directory = directories.name(name)
         if name not in directories.by_step and directory in plan.retained_dirs:
             link = retained_provider_link(source / directory, name)
             if link is not None:
-                outputs[directory] = _verified_outputs(source, name, link)
+                outputs[name] = link
     return outputs
-
-
-def _verified_outputs(source: Path, name: str, link: UpstreamResponse) -> dict[Path, Path]:
-    try:
-        return verified_generation_outputs(source / link.step_directory, name, link)
-    except (WorkspaceError, OSError, ValueError) as exc:
-        raise WorkspaceLifecycleError(
-            "workspace_invalid", f"Cannot verify retained generation for step {name}: {exc}"
-        ) from exc
 
 
 def _relative_text(workspace_dir: Path, path: Path | None) -> str | None:

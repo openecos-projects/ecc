@@ -5,7 +5,9 @@ import hashlib
 import math
 import os
 import stat
+from io import BytesIO
 from pathlib import Path
+from typing import BinaryIO
 
 from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.storage.generation.lock import (
@@ -275,18 +277,18 @@ def verify_generation_head_and_manifest(
     return gen_dir, manifest
 
 
-def _verify_artifact_fd(
+def verify_artifact_entry_file(
     gen_dir: Path,
     generation_id: str,
     entry: ArtifactEntry,
     *,
-    collect_bytes: bool,
+    sink: BinaryIO | None = None,
     require_sealed_inode: bool = False,
-) -> tuple[Path, bytes]:
+) -> Path:
     """Open, ``fstat``, and stream-hash *entry* through ONE ``O_NOFOLLOW`` descriptor.
 
-    Buffers file contents ONLY when ``collect_bytes=True`` (e.g., handshake ``rsp.json``);
-    digest-only verification streams in constant memory (R11-11).
+    The optional sink receives exactly the hashed chunks. Its contents are
+    usable only after verification succeeds.
     """
     normalized = normalize_artifact_relpath(entry.relative_path)
     parts = normalized.split("/")
@@ -343,7 +345,6 @@ def _verify_artifact_fd(
                 f"'{generation_id}'.",
                 category="concurrency",
             )
-        chunks: list[bytes] = []
         hasher = hashlib.sha256()
         total = 0
         while chunk := os.read(fd, 1024 * 1024):
@@ -351,12 +352,12 @@ def _verify_artifact_fd(
             if total > entry.size_bytes:
                 break
             hasher.update(chunk)
-            if collect_bytes:
-                chunks.append(chunk)
+            if sink is not None and sink.write(chunk) != len(chunk):
+                raise OSError("short write while copying artifact")
     except OSError as exc:
         raise WorkspaceError(
             "artifact.corrupt_or_stale",
-            f"Artifact '{entry.relative_path}' could not be read: {exc}",
+            f"Artifact '{entry.relative_path}' verification I/O failed: {exc}",
             category="concurrency",
         ) from exc
     finally:
@@ -379,7 +380,7 @@ def _verify_artifact_fd(
             f"Artifact path escapes generation root: {entry.relative_path}",
             category="auth_security",
         )
-    return target, (b"".join(chunks) if collect_bytes else b"")
+    return target
 
 
 def read_verified_artifact_bytes(
@@ -390,22 +391,6 @@ def read_verified_artifact_bytes(
     """Open, read, and hash *entry* through ONE ``O_NOFOLLOW`` descriptor, returning verified
     bytes.
     """
-    return _verify_artifact_fd(gen_dir, generation_id, entry, collect_bytes=True)
-
-
-def verify_artifact_entry_file(
-    gen_dir: Path,
-    generation_id: str,
-    entry: ArtifactEntry,
-    *,
-    require_sealed_inode: bool = False,
-) -> Path:
-    """Verify no symlinks, containment inside *gen_dir*, exact size, and SHA-256 in O(1) memory."""
-    target, _ = _verify_artifact_fd(
-        gen_dir,
-        generation_id,
-        entry,
-        collect_bytes=False,
-        require_sealed_inode=require_sealed_inode,
-    )
-    return target
+    buffer = BytesIO()
+    path = verify_artifact_entry_file(gen_dir, generation_id, entry, sink=buffer)
+    return path, buffer.getvalue()

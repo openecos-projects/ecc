@@ -281,10 +281,10 @@ def clear_response(step_directory: Path) -> None:
     (step_directory / RSP_FILE).unlink(missing_ok=True)
 
 
-def verified_generation_outputs(
-    step_directory: Path, name: str, link: UpstreamResponse
-) -> dict[Path, Path]:
-    """Map published output names to checked, sealed files under the caller's workspace lock."""
+def copy_verified_generation_outputs(
+    step_directory: Path, target_step_directory: Path, name: str, link: UpstreamResponse
+) -> None:
+    """Stream the accepted generation's outputs into the unpublished workspace."""
     head = read_generation_head(step_directory, expected_step_id=name)
     if (
         head is None
@@ -302,10 +302,14 @@ def verified_generation_outputs(
     ):
         raise ValueError(f"Cannot verify committed response for {name}")
     generation, manifest = verify_generation_head_and_manifest(step_directory, head)
-    return {
-        Path(entry.relative_path): verify_artifact_entry_file(
-            generation, head.active_generation_id, entry
-        )
-        for entry in manifest.files
-        if entry.relative_path.startswith("output/")
-    }
+    for entry in manifest.files:
+        if not entry.relative_path.startswith("output/"):
+            continue
+        destination = target_step_directory / entry.relative_path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with destination.open("xb") as sink:
+            try:
+                verify_artifact_entry_file(generation, head.active_generation_id, entry, sink=sink)
+            except WorkspaceError:
+                destination.unlink()
+                raise

@@ -18,8 +18,9 @@ from chipcompiler.data.handshake.messages import (
     StepRequest,
     UpstreamResponse,
 )
-from chipcompiler.data.step.names import recorded_step_directory
+from chipcompiler.data.step import StepDirectories, recorded_step_directory
 from chipcompiler.data.types import DesignData, StateEnum, StepEnum, flow_step_policy
+from chipcompiler.data.workspace.derive import RETAINED_ANALYSIS_PROVIDERS
 from chipcompiler.data.workspace.layout import EccOutput
 from chipcompiler.data.workspace.layout import WorkspaceStepBase as WorkspaceStep
 from chipcompiler.data.workspace.provenance import bounded_origin, read_upstream_provenance
@@ -87,8 +88,8 @@ def upstream_responses(
     """The upstream step that provided each design data item step *index* needs.
 
     For each item the step requires or uses, the latest earlier step that
-    provides it (for ``LEGAL``, the latest legalizing step). Items no earlier
-    step provides are declared by the project and are left out.
+    provides it (for ``LEGAL``, the latest legalizing step). A bounded fork
+    also binds retained analysis generations omitted from its ledger.
     """
     earlier = records[:index]
     policy = flow_step_policy(
@@ -96,7 +97,8 @@ def upstream_responses(
         tool=str(records[index].get("tool", "") or "") or None,
     )
     upstream: dict[DesignData, UpstreamResponse] = {}
-    for item in sorted(policy.requires | policy.uses):
+    needed = policy.requires | policy.uses
+    for item in sorted(needed):
         provider = next(
             (
                 record
@@ -111,6 +113,16 @@ def upstream_responses(
         )
         if provider is not None:
             upstream[item] = _link(workspace_directory, provider)
+
+    missing = needed - upstream.keys()
+    if missing.intersection(RETAINED_ANALYSIS_PROVIDERS):
+        directories = StepDirectories.from_records(workspace_directory, records)
+        for item, name in RETAINED_ANALYSIS_PROVIDERS.items():
+            if item not in missing or name in directories.by_step:
+                continue
+            link = retained_provider_link(directories.path(name), name)
+            if link is not None:
+                upstream[item] = link
     return MappingProxyType(upstream)
 
 

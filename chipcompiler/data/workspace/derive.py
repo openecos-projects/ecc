@@ -24,9 +24,12 @@ from chipcompiler.data.workspace.range import bounded_indices
 _Mode = Literal["full_reset", "continuation", "bounded"]
 # Unlike design inputs and the golden netlist frozen in origin/, these inputs
 # are read directly from their producer's directory at execution time.
-_PROVIDERS: dict[DesignData, str] = {
+RETAINED_ANALYSIS_PROVIDERS: dict[AnalysisData, str] = {
     AnalysisData.PARASITICS: StepEnum.RCX.value,
     AnalysisData.POWER: StepEnum.POWER_ANALYSIS.value,
+}
+_PROVIDERS: dict[DesignData, str] = {
+    **RETAINED_ANALYSIS_PROVIDERS,
     DesignState.PDN: StepEnum.POST_FLOORPLAN.value,
 }
 
