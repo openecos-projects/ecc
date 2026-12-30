@@ -204,10 +204,10 @@ def test_workspace_sta_output_sdf_round_trip(
         return plain_records(capsys.readouterr().out)[0]
 
     assert param("show")["value"] == "true"
-    assert param("set", "false")["from_step"] == "placement"
+    assert param("set", "false")["from_step"] == "sta"
     assert json.loads(config.read_text()) == {**baseline, "output_sdf": False}
     assert param("show")["value"] == "false"
-    assert param("unset")["from_step"] == "placement"
+    assert param("unset")["from_step"] == "sta"
     assert json.loads(config.read_text()) == baseline
     assert param("show")["value"] == "true"
 
