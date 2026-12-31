@@ -103,11 +103,12 @@ def discard_capture(root, attempt: str) -> None:
     try:
         attempts = root / "attempts"
         directory = attempts / attempt
-        capture = directory / "capture"
-        if any(path.is_symlink() for path in (root, attempts, directory, capture)):
+        if any(path.is_symlink() for path in (root, attempts, directory)):
             return
-        if capture.is_dir():
-            shutil.rmtree(within(attempts, capture))
+        for name in ("capture", "input_geometry", "input_geometry.tmp"):
+            path = directory / name
+            if not path.is_symlink() and path.is_dir():
+                shutil.rmtree(within(attempts, path))
     except (OSError, ValueError):
         logger.warning("Cannot remove raw Replay capture for %s", attempt, exc_info=True)
 

@@ -5,7 +5,10 @@ import shutil
 from dataclasses import replace
 from pathlib import Path
 
+from chipcompiler.data.artifacts.names import GEOMETRY_MANIFEST_FILENAME
 from chipcompiler.data.types import SkippableStepEnum, StepEnum, inserted_step_kind
+from chipcompiler.replay.artifacts import manifest_object_count
+from chipcompiler.replay.identity import Identities, canonical_instance
 from chipcompiler.replay.samples import LoadedSample, load_samples
 from chipcompiler.replay.storage import atomic_json, sanitize_floats, update_pointer
 
@@ -20,6 +23,38 @@ UNCHANGED_LAYOUT = {
     StepEnum.LVS,
     StepEnum.DRC,
 }
+
+
+def _reference_frame(directory, frame, ref, results, touched, deleted, restored):
+    """Write a seek anchor without interpreting the empty envelope as a deletion."""
+    is_input = ref == "input"
+    bundle = "input_geometry" if is_input else "shared_geometry"
+    if not results.get(bundle):
+        raise ValueError(f"Replay {ref} reference requires {bundle}")
+    root = directory / "input_geometry" if is_input else directory.parents[2]
+    sequence = frame["sequence"]
+    atomic_json(
+        directory / frame["path"],
+        {
+            "sequence": sequence,
+            "base_revision": sequence - 1,
+            "checkpoint": True,
+            "base_checkpoint": None,
+            "upsert": {},
+            "translate": {},
+            "remove": [],
+            "touched": sorted({canonical_instance(k) for k in touched}),
+            "deleted": {canonical_instance(k): v for k, v in deleted.items()},
+            "restored": sorted({canonical_instance(k) for k in restored}),
+        },
+    )
+    return {
+        **frame,
+        "geometry_ref": ref,
+        "encoding": "json+geometry_ref",
+        "object_count": manifest_object_count(root / GEOMETRY_MANIFEST_FILENAME),
+        "checkpoint": True,
+    }
 
 
 def publish(
@@ -44,7 +79,7 @@ def publish(
         write_frame_with_size,
     )
     from chipcompiler.replay.logic import collect_logical
-    from chipcompiler.replay.transitions import apply_transition
+    from chipcompiler.replay.transitions import InputBase, apply_transition
 
     collect_logical(directory)
     capture_dir = directory / "capture"
@@ -109,27 +144,67 @@ def publish(
     objects, touched, frames, subflows = {}, set(), [], []
     baseline, deleted = {}, {}
     changes_by_kind = {}
-    from chipcompiler.replay.identity import Identities
-
+    input_base = None
     identities = Identities()
     checkpoint_bytes, chain_bytes, chain_frames = 0, 0, 0
     prev_touched, prev_deleted, prev_restored = set(), {}, set()
     for sequence, loaded in enumerate(samples):
+        ref = loaded.geometry_reference(sequence, len(samples) - 1)
         incoming, remove_keys = loaded.consume()
         sample = loaded.meta
-        elapsed_ns = sample["elapsed_ns"]
+        subflow = sample["subflow"]
+        if subflow not in subflows:
+            subflows.append(subflow)
+        relative = f"subflows/{subflows.index(subflow):03d}/frames/{sequence:06d}.json"
+        metrics = sample.get("metrics")
+        iteration = sample.get("iteration")
+        if iteration is None and isinstance(metrics, dict):
+            iteration = metrics.get("iteration")
+        frame = {
+            "sequence": sequence,
+            "source_sequence": sample["sequence"],
+            "producer": sample.get("producer", tool),
+            "scope": sample.get("scope", "full"),
+            "elapsed_ns": sample["elapsed_ns"],
+            "phase": sample["phase"],
+            "subflow": subflow,
+            "state_domain": sample["state_domain"],
+            "path": relative,
+            "iteration": sanitize_floats(iteration),
+            "logical": sanitize_floats(sample.get("logical")),
+            "metrics": sanitize_floats(metrics if isinstance(metrics, dict) else {}),
+        }
+        previous = frames[-1] if frames else None
+        if ref is not None:
+            frame["clip_kind"], frame["clip_seconds"] = classify_clip(
+                previous, sample, objects, {}, []
+            )
+            frames.append(
+                _reference_frame(
+                    directory, frame, ref, results or {}, touched, deleted, prev_restored
+                )
+            )
+            input_base = InputBase() if ref == "input" else None
+            continue
+
+        scope = sample.get("scope")
+        independent = input_base is not None and scope in {None, "full"}
+        if independent:
+            input_base = None
         transition = apply_transition(
             objects,
             incoming,
-            scope=sample.get("scope"),
+            scope=scope,
             remove_keys=remove_keys,
             identities=identities,
+            input_base=input_base,
         )
         del incoming, remove_keys
         upsert, removed = transition.upsert, transition.removed
+        replace_routing = transition.replace_routing
         if sequence:
             changed_kinds = {v["kind"] for v in upsert.values()} | {
-                objects[k]["kind"] for k in removed
+                objects[k]["kind"] for k in removed if k in objects
             }
             for kind in changed_kinds:
                 changes_by_kind[kind] = changes_by_kind.get(kind, 0) + 1
@@ -154,16 +229,12 @@ def publish(
                     )
                 )
             )
-            touched.update(k for k in removed if objects[k]["kind"] in {"instance", "macro"})
-        deleted.update({key: objects[key] for key in removed if key in touched})
-        clip_kind, clip_seconds = classify_clip(
-            frames[-1] if frames else None, sample, objects, upsert, removed
-        )
-        subflow = sample["subflow"]
-        if subflow not in subflows:
-            subflows.append(subflow)
-        folder = f"subflows/{subflows.index(subflow):03d}/frames"
-        checkpoint = sequence in {0, len(samples) - 1} or chain_frames >= 32
+            touched.update(
+                k for k in removed if k in objects and objects[k]["kind"] in {"instance", "macro"}
+            )
+        deleted.update({key: objects[key] for key in removed if key in touched and key in objects})
+        clip_kind, clip_seconds = classify_clip(previous, sample, objects, upsert, removed)
+        checkpoint = independent or sequence in {0, len(samples) - 1} or chain_frames >= 32
         compact_upsert, translated = {}, {}
         if not checkpoint:
             compact_upsert, translated = translations(objects, upsert)
@@ -199,11 +270,14 @@ def publish(
             }
             state = {"incremental_state": True, **{k: v for k, v in additions.items() if v}}
         prev_touched, prev_deleted, prev_restored = touched.copy(), deleted.copy(), restored
-        relative = f"{folder}/{sequence:06d}.json"
         checkpoint_objects = current
         checkpoint_removed = []
         base_checkpoint = None
-        if checkpoint and sequence:
+        if checkpoint and input_base is not None:
+            base_checkpoint = 0
+            checkpoint_removed = sorted(input_base.removed)
+            replace_routing = input_base.routing_replaced
+        elif checkpoint and sequence and baseline:
             changed_from_input = {
                 k: v for k, v in current.items() if (b := baseline.get(k)) is not v and b != v
             }
@@ -230,34 +304,21 @@ def publish(
                 "upsert": checkpoint_objects if checkpoint else compact_upsert,
                 "translate": {} if checkpoint else translated,
                 "remove": checkpoint_removed if checkpoint else removed,
+                **({"replace_scope": "routing"} if replace_routing else {}),
                 **state,
             },
         )
         if checkpoint:
             checkpoint_bytes = frame_size
-        metrics = sample.get("metrics")
-        iteration = sample.get("iteration")
-        if iteration is None and isinstance(metrics, dict):
-            iteration = metrics.get("iteration")
         frames.append(
             {
-                "sequence": sequence,
+                **frame,
                 "clip_kind": clip_kind,
                 "clip_seconds": clip_seconds,
-                "source_sequence": sample["sequence"],
-                "producer": sample.get("producer", tool),
-                "scope": sample.get("scope", "full"),
-                "elapsed_ns": elapsed_ns,
-                "phase": sample["phase"],
-                "subflow": subflow,
-                "state_domain": sample["state_domain"],
                 "path": relative,
                 "encoding": encoding,
-                "object_count": len(current),
+                "object_count": None if input_base is not None else len(current),
                 "checkpoint": checkpoint,
-                "iteration": sanitize_floats(iteration),
-                "logical": sanitize_floats(sample.get("logical")),
-                "metrics": sanitize_floats(metrics if isinstance(metrics, dict) else {}),
             }
         )
         objects = current

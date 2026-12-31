@@ -22,6 +22,7 @@ class CaptureDatabase(Protocol):
 
 
 OpenDatabase = Callable[[Workspace, WorkspaceStep], CaptureDatabase | None]
+InputGeometryResolver = Callable[[Workspace, WorkspaceStep], Path | None]
 SpefReader = Callable[[Path], list[Path]]
 
 
@@ -36,4 +37,5 @@ NativeProvider = Callable[[], NativeCapture]
 
 # The package entry point binds these lazily for direct Python callers.
 default_native: NativeProvider
+default_input_geometry: InputGeometryResolver
 default_spefs: SpefReader

@@ -274,7 +274,7 @@ _REPLAY_SCHEMA = ParamSchema(
     type="bool",
     default=True,
     applies="all",
-    description="Capture offline layout Replay data for supported steps on the next execution",
+    description="Capture layout Replay for supported steps (requires geometry.snapshot=true)",
     maps_to={"replay": "enabled"},
     example="false",
     output_only=True,

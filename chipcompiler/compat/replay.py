@@ -11,6 +11,12 @@ def _native() -> operations.NativeCapture:
     return native_capture()
 
 
+def _input_geometry(workspace, step) -> Path | None:
+    from chipcompiler.tools.replay import resolve_input_geometry
+
+    return resolve_input_geometry(workspace, step)
+
+
 def _spefs(directory: Path) -> list[Path]:
     from chipcompiler.storage.artifacts.spef import published_spefs
 
@@ -18,4 +24,5 @@ def _spefs(directory: Path) -> list[Path]:
 
 
 operations.default_native = _native
+operations.default_input_geometry = _input_geometry
 operations.default_spefs = _spefs

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from chipcompiler.data import EccStep, Workspace
 from chipcompiler.replay import capture as replay
 from chipcompiler.tools.ecc import metrics, runner
+from test.geometry_fixture import write_manifest
 
 
 def test_terminal_capture_reloads_committed_geometry_without_routing(monkeypatch, tmp_path):
@@ -16,6 +17,8 @@ def test_terminal_capture_reloads_committed_geometry_without_routing(monkeypatch
     step = EccStep(name="placement", tool="placeopt")
     step.output.def_ = tmp_path / "placed.def"
     step.output.verilog = tmp_path / "placed.v"
+    # A previous non-terminal run may have left a snapshot alongside the saved DEF.
+    step.output.geometry_manifest = write_manifest(tmp_path / "output/geometry")
     step.feature.db = feature = tmp_path / "place.db.json"
     step.analysis.qor_metrics = qor = tmp_path / "qor_metrics.json"
     originals = {feature: "original feature", qor: "original QoR"}

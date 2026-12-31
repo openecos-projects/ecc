@@ -324,7 +324,7 @@ def run_multicorner_power_analysis(
 
     data_root = Path(step.data.dir) if step.data.dir else Path(power_data_dir).parent
     pw_corners_root = data_root / "pw_corners"
-    # Replay owns its spatial power evidence even when layout snapshots are disabled.
+    # Stage nominal Replay evidence separately from the published layout snapshot.
     geometry_dir = step.output.dir / "geometry" if step.output.dir else step.output.geometry
     replay_geometry_dir = (
         str(Path(power_data_dir) / "power_geometry")

@@ -81,18 +81,24 @@ def execution(tmp_path):
     return workspace, step
 
 
-def test_disabled_rerun_invalidates_old_attempt(execution, monkeypatch):
+@pytest.mark.parametrize("snapshot,record", [(True, False), (False, True)])
+@pytest.mark.parametrize("existing", [True, False])
+def test_disabled_rerun_invalidates_old_attempt(execution, monkeypatch, snapshot, record, existing):
     workspace, step = execution
-    workspace.parameters.data["replay"] = {"enabled": False}
+    workspace.parameters.data.update(geometry={"snapshot": snapshot}, replay={"enabled": record})
     root = step.output.geometry / "replay"
-    atomic_json(root / "manifest.json", {"status": "complete", "attempt_id": "old"})
+    if existing:
+        atomic_json(root / "manifest.json", {"status": "complete", "attempt_id": "old"})
     monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", "/inherited")
     monkeypatch.setenv("ECC_REPLAY_EXTERNAL", "external")
     with capture_step(workspace, step) as outcome:
         assert not any(key.startswith("ECC_REPLAY_") for key in os.environ)
         os.environ["ECC_REPLAY_NEW"] = "tool"
         outcome["ok"] = True
-    assert json.loads((root / "manifest.json").read_text())["status"] == "stale"
+    if existing:
+        assert json.loads((root / "manifest.json").read_text())["status"] == "stale"
+    else:
+        assert not root.exists()
     assert os.environ["ECC_REPLAY_CAPTURE_DIR"] == "/inherited"
     assert os.environ["ECC_REPLAY_EXTERNAL"] == "external"
     assert "ECC_REPLAY_NEW" not in os.environ
@@ -150,6 +156,10 @@ def test_settings_default_to_enabled_and_require_a_boolean(execution):
     assert read_settings(workspace) is True
     workspace.parameters.data["replay"] = {"enabled": False}
     assert read_settings(workspace) is False
+    workspace.parameters.data["geometry"] = {"snapshot": False}
+    workspace.parameters.data["replay"] = {"enabled": True}
+    assert read_settings(workspace) is False
+    assert workspace.parameters.data["replay"] == {"enabled": True}
     workspace.parameters.data["replay"] = {"enabled": "false"}
     with pytest.raises(ValueError, match="boolean"):
         read_settings(workspace)

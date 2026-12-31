@@ -8,14 +8,17 @@ from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
-from chipcompiler.data.types import inserted_step_kind
+from chipcompiler.data.artifacts.names import GEOMETRY_MANIFEST_FILENAME
+from chipcompiler.data.types import StepEnum, inserted_step_kind
 from chipcompiler.replay import operations
+from chipcompiler.replay.artifacts import freeze_input_geometry
 from chipcompiler.replay.publish import UNCHANGED_LAYOUT, publish
 from chipcompiler.replay.settings import SUPPORTED as SUPPORTED
 from chipcompiler.replay.settings import read_settings as read_settings
 from chipcompiler.replay.storage import atomic_json, read_pointer, replay_root, update_pointer
 from chipcompiler.utility.file import write_bytes_atomic
 
+INPUT_GEOMETRY_REF_STEPS = frozenset({StepEnum.ROUTING, StepEnum.FILLER})
 ENV_KEYS = (
     "ECC_REPLAY_CAPTURE_DIR",
     "ECC_REPLAY_SHARED_GEOMETRY",
@@ -92,12 +95,30 @@ def capture_subflow(name: str, state: str) -> None:
         logger.warning("Cannot capture Replay subflow timing", exc_info=True)
 
 
+def _write_endpoint(
+    envelope: Path, payload: dict, *, final: bool = False, subflow: str | None = None
+) -> None:
+    atomic_json(
+        envelope,
+        {
+            "sequence": 0,
+            "elapsed_ns": time.monotonic_ns() - int(os.environ["ECC_REPLAY_START_NS"]),
+            "phase": "committed_database" if final else "input_database",
+            "subflow": subflow or ("save data" if final else "load data"),
+            "state_domain": "native_committed" if final else "native_input",
+            "objects": {},
+            **payload,
+        },
+    )
+
+
 def capture_native(
     ecc_module: operations.CaptureDatabase,
     *,
     final: bool = False,
     subflow: str | None = None,
     force_full: bool = False,
+    final_geometry_manifest: Path | None = None,
 ) -> None:
     """Capture the actual loaded/committed database, including no-op macro steps."""
     directory = os.environ.get("ECC_REPLAY_CAPTURE_DIR")
@@ -107,8 +128,17 @@ def capture_native(
     try:
         shared = not force_full and os.environ.get("ECC_REPLAY_SHARED_GEOMETRY") == "1"
         envelope = path / ("native-final.json" if final else "native-input.json")
+        manifest = (
+            final_geometry_manifest
+            if final
+            else path.parent / "input_geometry" / GEOMETRY_MANIFEST_FILENAME
+        )
         if shared:
             payload = {"scope": "shared_geometry"}
+        elif not force_full and manifest is not None and manifest.is_file():
+            if not final and envelope.is_file():
+                return  # Already recorded when the input bundle was frozen.
+            payload = {"scope": "geometry_ref", "geometry_ref": "final" if final else "input"}
         else:
             raw = ecc_module.ecc.replay_geometry()
             if not isinstance(raw, str):
@@ -117,18 +147,7 @@ def capture_native(
             target = envelope.with_suffix(".objects.raw")
             write_bytes_atomic(target, raw.encode("utf-8"))
             payload = {"objects_file": target.name, "has_objects": raw.strip() != "{}"}
-        atomic_json(
-            envelope,
-            {
-                "sequence": 0,
-                "elapsed_ns": time.monotonic_ns() - int(os.environ["ECC_REPLAY_START_NS"]),
-                "phase": "committed_database" if final else "input_database",
-                "subflow": subflow or ("save data" if final else "load data"),
-                "state_domain": "native_committed" if final else "native_input",
-                "objects": {},
-                **payload,
-            },
-        )
+        _write_endpoint(envelope, payload, final=final, subflow=subflow)
     except Exception as error:
         logger.warning("Replay database capture failed: %s", error)
         # A failed terminal sample must never publish an earlier algorithm frame.
@@ -199,6 +218,7 @@ def capture_step(
     attempt_id: str | None = None,
     managed_by_parent: bool = False,
     native: operations.NativeProvider | None = None,
+    resolve_input_geometry: operations.InputGeometryResolver | None = None,
     published_spefs: operations.SpefReader | None = None,
 ):
     """Freeze Replay settings per execution and clear inherited capture state for every tool."""
@@ -248,6 +268,19 @@ def capture_step(
                 )
                 if shared_geometry_expected:
                     os.environ["ECC_REPLAY_SHARED_GEOMETRY"] = "1"
+                elif step_kind in INPUT_GEOMETRY_REF_STEPS:
+                    resolver = resolve_input_geometry or operations.default_input_geometry
+                    try:
+                        source = resolver(workspace, step)
+                        if source is not None:
+                            freeze_input_geometry(source, capture.parent / "input_geometry")
+                            # External routers only reload the final database in this worker.
+                            _write_endpoint(
+                                capture / "native-input.json",
+                                {"scope": "geometry_ref", "geometry_ref": "input"},
+                            )
+                    except (OSError, ValueError, RuntimeError) as error:
+                        logger.warning("Using native Replay input for %s: %s", step.name, error)
                 from chipcompiler.replay.log import LogCapture
 
                 log_capture = LogCapture.start(workspace, step, capture.parent, started)

@@ -75,6 +75,28 @@ class LoadedSample:
             has_objects=has_objects,
         )
 
+    def geometry_reference(self, sequence: int, last: int) -> str | None:
+        """Only empty, native endpoint envelopes can stand in for a complete scene."""
+        ref = self.meta.get("geometry_ref")
+        if self.meta.get("scope") != "geometry_ref" and ref is None:
+            return None
+        if (
+            self.meta.get("scope") != "geometry_ref"
+            or self.has_objects
+            or self.remove
+            or self.deferred_path is not None
+            or not (
+                (ref == "input" and sequence == 0 and self.meta["state_domain"] == "native_input")
+                or (
+                    ref == "final"
+                    and sequence == last
+                    and self.meta["state_domain"] == "native_committed"
+                )
+            )
+        ):
+            raise ValueError("Invalid Replay geometry reference")
+        return ref
+
     def consume(self) -> tuple[dict, list]:
         """Return authoritative data without retaining large scenes in the sorted list."""
         path = self.deferred_path

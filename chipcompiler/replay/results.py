@@ -4,7 +4,7 @@ import logging
 import shutil
 from pathlib import Path
 
-from chipcompiler.data.artifacts.names import GEOMETRY_MANIFEST_PATH
+from chipcompiler.data.artifacts.names import GEOMETRY_MANIFEST_FILENAME, GEOMETRY_MANIFEST_PATH
 from chipcompiler.data.types import SkippableStepEnum, StepEnum, inserted_step_kind
 from chipcompiler.replay.analysis import collect_analysis
 from chipcompiler.replay.artifacts import reference_geometry
@@ -82,6 +82,9 @@ def collect_results(
         unavailable=unavailable,
     )
     result: dict[str, object] = {"result_metrics": metrics, "unavailable": unavailable}
+    input_manifest = directory / "input_geometry" / GEOMETRY_MANIFEST_FILENAME
+    if input_manifest.is_file():
+        result.update(reference_geometry(input_manifest, key="input_geometry"))
     if workspace_dir:
         geometry_manifest = getattr(getattr(step, "output", None), "geometry_manifest", None)
         output_dir = getattr(getattr(step, "output", None), "dir", None)

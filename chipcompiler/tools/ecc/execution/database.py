@@ -1,6 +1,8 @@
 #!/usr/bin/env python
+import stat
 from copy import deepcopy
 from dataclasses import replace
+from pathlib import Path
 
 from chipcompiler.data.flow.controls import skip_display_plots_requested
 from chipcompiler.data.types import StepEnum
@@ -68,6 +70,19 @@ def _save_geometry_snapshot(
     return True
 
 
+def _snapshot_revision(manifest: Path | None) -> tuple[int, int, int] | None:
+    """A successful no-op must not bind Replay to a previous attempt's manifest."""
+    if manifest is None:
+        return None
+    try:
+        info = manifest.stat(follow_symlinks=False)
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    return info.st_ino, info.st_mtime_ns, info.st_ctime_ns
+
+
 def save_data(
     workspace: Workspace,
     step: EccStep,
@@ -94,14 +109,21 @@ def save_data(
             return False
     from chipcompiler.replay.capture import capture_native
 
-    capture_native(ecc_module, final=True)
-    if not _save_geometry_snapshot(
+    manifest = step.output.geometry_manifest
+    before = _snapshot_revision(manifest)
+    saved = _save_geometry_snapshot(
         workspace,
         step,
         ecc_module,
         clock_tree_graph=clock_tree_graph,
         skip_clock_tree=skip_clock_tree,
-    ):
+    )
+    after = _snapshot_revision(manifest) if saved else None
+    if after is not None and after != before and not headless_requested():
+        capture_native(ecc_module, final=True, final_geometry_manifest=manifest)
+    else:
+        capture_native(ecc_module, final=True)
+    if not saved:
         return False
     # View JSON serialization is intentionally skipped. The GUI reads the
     # geometry snapshot generated above instead.

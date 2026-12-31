@@ -186,15 +186,16 @@ def test_power_replay_publication(tmp_path, monkeypatch, snapshot, replay, displ
     monkeypatch.setattr(eda, "_run_step", run)
     assert eda.run_step(case.workspace, step)
     paths = [c[1]["replay_geometry_dir"] for c in case.module.calls if c[0] == "init_pw"]
-    assert paths == [str(spatial) if replay else "", "", "", "", ""]
+    enabled = snapshot and replay
+    assert paths == [str(spatial) if enabled else "", "", "", "", ""]
     assert not (geometry / "power").exists()
     assert (step.output.dir / "power.tsv.gz").is_file()
-    assert (spatial / "instance_power_geometry.tsv").is_file() is replay
+    assert (spatial / "instance_power_geometry.tsv").is_file() is enabled
     assert (geometry / "display").exists() is (display == "valid")
-    assert geometry.exists() is (replay or snapshot)
+    assert geometry.exists() is snapshot
     root = geometry / "replay"
-    assert root.exists() is replay
-    if replay:
+    assert root.exists() is enabled
+    if enabled:
         pointer = read_json(root / "manifest.json")
         assert pointer["status"] == "complete"
         attempt = (root / pointer["manifest"]).parent

@@ -22,6 +22,12 @@ ORIENTATIONS = {
 }
 
 
+def canonical_instance(key: str) -> str:
+    """Snapshot instances have names, not producer-local lifetime suffixes."""
+    name, sep, birth = key.rpartition("#birth:")
+    return name if sep and birth.isdecimal() else key
+
+
 class Identities:
     def __init__(self):
         self.active = {}

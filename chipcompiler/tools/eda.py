@@ -227,7 +227,7 @@ def run_step_with_capture(
     from chipcompiler.replay.diagnostics import CHECKS
     from chipcompiler.runtime.spi.tool import StepReport
     from chipcompiler.storage.artifacts.spef import published_spefs
-    from chipcompiler.tools.replay import native_capture
+    from chipcompiler.tools.replay import native_capture, resolve_input_geometry
 
     from . import geometry_display
 
@@ -244,6 +244,7 @@ def run_step_with_capture(
         attempt_id=replay_attempt,
         managed_by_parent=replay_managed,
         native=native_capture,
+        resolve_input_geometry=resolve_input_geometry,
         published_spefs=published_spefs,
     ) as outcome:
         raw_res = run_tool(workspace, step, ecc_module)

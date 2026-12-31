@@ -20,6 +20,15 @@ def geometry_snapshot_requested(workspace) -> bool:
     return workspace_param_value(workspace, schema) is True
 
 
+def replay_requested(workspace) -> bool:
+    """Preserve the Replay preference while snapshots are disabled."""
+    data = workspace.parameters.data.get("replay", {})
+    enabled = data.get("enabled", True) if isinstance(data, dict) else None
+    if type(enabled) is not bool:
+        raise ValueError("replay.enabled must be a boolean")
+    return enabled and geometry_snapshot_requested(workspace)
+
+
 def skip_display_plots_requested(workspace) -> bool:
     """Return whether the workspace suppresses display-only outputs."""
     from chipcompiler.data.parameter_schema import lookup_schema
@@ -62,10 +71,14 @@ def project_flow_options(workspace) -> bool:
     options = data.get(OPTIONS_KEY)
     options = {} if not isinstance(options, dict) else deepcopy(options)
     geometry = options.get(GEOMETRY_KEY)
-    geometry = {} if not isinstance(geometry, dict) else deepcopy(geometry)
+    geometry = {} if not isinstance(geometry, dict) else geometry
     geometry[SNAPSHOT_KEY] = geometry_snapshot_requested(workspace)
     geometry[CLOCK_TREE_KEY] = clock_tree_requested(workspace)
     options[GEOMETRY_KEY] = geometry
+    replay = options.get("replay")
+    replay = {} if not isinstance(replay, dict) else replay
+    replay["enabled"] = replay_requested(workspace)
+    options["replay"] = replay
     changed = data.get(OPTIONS_KEY) != options
     data[OPTIONS_KEY] = options
 

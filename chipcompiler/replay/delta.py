@@ -84,6 +84,8 @@ def write_frame_with_size(directory, relative, payload):
         isinstance(payload, dict)
         and isinstance(payload.get("upsert"), dict)
         and "sequence" in payload
+        # The binary wire format cannot represent scope replacement.
+        and "replace_scope" not in payload
         and len(payload["upsert"]) + len(payload.get("remove", ()))
         >= int(os.getenv("ECC_REPLAY_BINARY_MIN_OBJECTS", BINARY_MIN_OBJECTS))
     ):
@@ -161,6 +163,11 @@ def classify_clip(previous, frame, objects, upsert, removed):
     """Match chip-viewer's clip plan using the semantic diff before encoding it."""
     if previous is None and frame["state_domain"] == "native_input":
         return "hold", 0.35
+    if frame.get("geometry_ref") == "final":
+        # Endpoint-only recordings still need a playable process clip.
+        if previous is None or previous["state_domain"] == "native_input":
+            return "reveal", 0.5
+        return "hold", 0.0
     boundary = previous is None or any(previous[k] != frame[k] for k in ("phase", "subflow"))
     motion_domain = (
         frame["phase"] == "pre_optimizer_step"
