@@ -420,7 +420,7 @@ wheels = [
 
 [[package]]
 name = "ecc"
-version = "0.2.0a1"
+version = "0.2.0a2"
 source = { editable = "." }
 dependencies = [
     { name = "ecc-tools-bin" },
@@ -503,7 +503,7 @@ dev = [
 
 [[package]]
 name = "ecc-tools-bin"
-version = "0.2.0a1"
+version = "0.2.0a2"
 source = { editable = "chipcompiler/thirdparty/ecc-tools" }
 dependencies = [
     { name = "matplotlib" },

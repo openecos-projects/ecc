@@ -7,18 +7,16 @@ version = "2026-10-14"
 sha256 = "a6ccc6b96b2d985336a1061c78b2fd2bdd73e0f68690da17db88e00457881a11"
 
 [placeopt]
-# Provisional run_id/sha256 placeholders: backfill immediately after the first
-# remote release.yml run publishes the cpu-opensta archive on GitHub.
 repo = "openecos-projects/ecc-placeopt"
 workflow = "release.yml"
-run_id = 1
-git_commit = "b252a2ce25a9bacbdfd2bec48a23c39e9f041aaf"
-ecc_tools_commit = "ca03b83f6959a8f70ab00fd153795ef9b5c4e71f"
+run_id = 52934562861
+git_commit = "5a7fdf8dc486e2c7db63c345a15ef9d2d6bb06c1"
+ecc_tools_commit = "8943f3ce322df7d9dae92a1d0fd24baef5d59b24"
 profile = "cpu-opensta"
 artifact = "ecc-placeopt-linux-x86_64-cpu"
-archive = "ecc-placeopt-v0.1.0-linux-x86_64-cpu.tar.gz"
+archive = "ecc-placeopt-v0.2.0-alpha.2.1-linux-x86_64-cpu.tar.gz"
 root_marker = "bin/ecc-placeopt"
-sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+sha256 = "8725a555853cc681c33513dc0429f1fa5efe116345700a0d40789f38eaad9b04"
 
 [kepler-formal]
 repo = "openecos-projects/kepler-formal"
@@ -36,5 +34,5 @@ git_commit = "c8af27462417697b366abfd0d438295e0a8517e6"
 
 [e2e-designs]
 repo = "openecos-projects/ecc-ci-designs"
-git_commit = "e8e5040f68efe03b3a362b79b832b90c86e18154"
-sha256 = "34dd72138a411447009d4258f684349ce807a49cb9118bbb086b34a6d501fbcc"
+git_commit = "e4d3e0cdea5c0ff0df1e988820ebc8177f2e3774"
+sha256 = "161c0d4b842053c7fa909654b69dc81c1d54ee1cc226c2435e2629a1f4977dde"

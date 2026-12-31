@@ -4,7 +4,7 @@ requires = [ "uv-build>=0.8.5" ]
 
 [project]
 name = "ecc"
-version = "0.2.0-alpha.1"
+version = "0.2.0-alpha.2"
 readme = "README.md"
 authors = [
   { name = "Emin", email = "me@emin.chat" },
@@ -20,7 +20,7 @@ classifiers = [
   "Programming Language :: Python :: 3.14",
 ]
 dependencies = [
-  "ecc-tools-bin==0.2.0a1",
+  "ecc-tools-bin==0.2.0a2",
   "fastapi>=0.109",
   "klayout>=0.30.2",
   "matplotlib>=3.4",
