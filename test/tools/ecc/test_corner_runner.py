@@ -194,7 +194,7 @@ def _worker_budget(_module, _job):
 
 @pytest.mark.parametrize(
     "headroom, workers, initial_memory_mb, expected_workers, expected_threads",
-    [(12400, 4, 0, 2, 2), (12400, 4, 2200, 1, 4), (55000, 5, 0, 5, 1)],
+    [(12400, 4, 0, 2, 2), (12400, 4, 2200, 1, 4), (55000, 5, 0, 5, 1), (55000, 10, 0, 5, 2)],
 )
 def test_liberty_memory_limits_workers_and_redistributes_threads(
     tmp_path,
@@ -221,17 +221,47 @@ def test_liberty_memory_limits_workers_and_redistributes_threads(
     assert {threads for _, threads in results} == {expected_threads}
 
 
-@pytest.mark.parametrize("headroom, expected", [(0, 1), (2048, 2), (100000, 3)])
-def test_memory_headroom_limits_dispatch(tmp_path, monkeypatch, headroom, expected, pool, capsys):
-    monkeypatch.setattr(corner_runner, "memory_headroom_mb", lambda: headroom)
+@pytest.mark.parametrize("workers, keys", [(1, "AA"), (4, "A")])
+def test_serial_pool_skips_headroom_probe(tmp_path, pool, monkeypatch, workers, keys):
+    monkeypatch.setenv(corner_runner.ENV_THREADS, "4")
+    with patch.object(corner_runner, "memory_headroom_mb", return_value=100000) as probe:
+        results = pool(_SPEC, _worker_budget, _jobs(tmp_path, keys), workers, lambda: None)
+    probe.assert_not_called()
+    assert {threads for _, threads in results} == {4}
+
+
+@pytest.mark.parametrize(
+    "initial_headroom, live_headroom, expected_workers, expected_threads",
+    [
+        (0, 0, 1, 6),
+        (1024, 100000, 1, 6),
+        (2048, 100000, 2, 3),
+        (100000, 2048, 2, 2),
+        (100000, 100000, 3, 2),
+    ],
+)
+def test_memory_headroom_limits_dispatch(
+    tmp_path,
+    monkeypatch,
+    initial_headroom,
+    live_headroom,
+    expected_workers,
+    expected_threads,
+    pool,
+    capsys,
+):
+    readings = iter([initial_headroom])
+    monkeypatch.setattr(corner_runner, "memory_headroom_mb", lambda: next(readings, live_headroom))
+    monkeypatch.setenv(corner_runner.ENV_THREADS, "6")
     maximum = 0
 
     def check():
         nonlocal maximum
         maximum = max(maximum, len(multiprocessing.active_children()))
 
-    pool(_SPEC, _record, _jobs(tmp_path, "AAAAA"), 3, check)
-    assert maximum == expected
+    results = pool(_SPEC, _worker_budget, _jobs(tmp_path, "AAAAA"), 3, check)
+    assert maximum == expected_workers
+    assert {threads for _, threads in results} == {expected_threads}
     assert len(list(tmp_path.glob("*.log"))) == 5
     assert [line.split()[2] for line in capsys.readouterr().out.splitlines()] == [
         f"{n}/5" for n in range(6)

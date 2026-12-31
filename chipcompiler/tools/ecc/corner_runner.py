@@ -421,12 +421,12 @@ def run_corner_pool(
         initial_memory_mb + liberty_mb,
         get_process_rss_mb(os.getpid()) * 2,
     )
-    headroom = memory_headroom_mb()
-    planned_workers = max(1, workers)
-    if headroom > 0:
-        planned_workers = min(planned_workers, max(1, int(headroom // estimated_memory)))
-    else:
-        planned_workers = 1
+    planned_workers = min(max(1, workers), max(1, total))
+    if planned_workers > 1:
+        headroom = memory_headroom_mb()
+        planned_workers = (
+            min(planned_workers, max(1, int(headroom // estimated_memory))) if headroom > 0 else 1
+        )
     threads = max(1, thread_budget() // planned_workers) if planned_workers > 1 else None
 
     def busy() -> list[_Worker[T]]:
@@ -508,7 +508,7 @@ def run_corner_pool(
                 rss = [w.rss_mb() for w in active]
                 if rss:
                     estimated_memory = max(estimated_memory, max(rss) * 1.5)
-                while pending and len(active) < max(1, workers):
+                while pending and len(active) < planned_workers:
                     reserved = sum(max(0, estimated_memory - used) for used in rss)
                     if active and memory_headroom_mb() < estimated_memory + reserved:
                         break
