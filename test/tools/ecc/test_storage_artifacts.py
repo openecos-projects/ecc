@@ -194,7 +194,13 @@ def test_execution_config_gates_gzip_and_preserves_process_paths(tmp_path, suppo
         "compress_spef": True,
         "output": "work",
         "mapping_file": "layers.map",
-        "corners": [{"process_file": "tech.itf", "captab_file": "signoff.captab"}],
+        "corners": [
+            {
+                "process_file": "tech.itf",
+                "captab_file": "signoff.captab",
+                "spef_file": "./TYP.spef",
+            }
+        ],
     }
     assert json_write(path, original)
     scratch = tmp_path / "work"
@@ -214,3 +220,22 @@ def test_execution_config_gates_gzip_and_preserves_process_paths(tmp_path, suppo
         expected["compress_spef"] = True
     assert json_read_strict(result) == expected
     assert json_read_strict(path) == original
+
+    if not supported:
+        plain = tmp_path / "plain_rcx.json"
+        plain_original = {
+            "output": "work",
+            "mapping_file": "layers.map",
+            "corners": [
+                {
+                    "process_file": "tech.itf",
+                    "captab_file": "signoff.captab",
+                    "spef_file": "./TYP.spef",
+                }
+            ],
+        }
+        assert json_write(plain, plain_original)
+        plain_result = execution_rcx_config(plain, scratch, compress=False)
+        assert plain_result == scratch / "rcx_config.json"
+        assert json_read_strict(plain_result) == expected
+        assert json_read_strict(plain) == plain_original
