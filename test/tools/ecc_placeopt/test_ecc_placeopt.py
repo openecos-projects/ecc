@@ -419,5 +419,7 @@ def test_real_binary_smoke_if_configured():
     probe = env_probe.probe_ecc_placeopt()
     assert probe.status == env_probe.PASS
     assert probe.required is True
-    assert "v0.1.0" in probe.detail
-    assert tool_versions.placeopt_version().startswith("0.1.")
+    version = tool_versions.placeopt_version()
+    assert version != tool_versions.NOT_INSTALLED
+    assert version.split(".")[0].isdigit()
+    assert f"v{version}" in probe.detail
