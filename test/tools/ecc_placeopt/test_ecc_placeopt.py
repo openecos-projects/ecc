@@ -53,10 +53,23 @@ def test_binary_discovery_precedence(tmp_path, monkeypatch):
     (root_dir / "lib" / "ecc-placeopt").mkdir(parents=True)
     monkeypatch.setenv("LD_LIBRARY_PATH", "/some/host/lib")
     monkeypatch.setenv("LD_PRELOAD", "/some/preload.so")
+    monkeypatch.setenv("ECOS_ATTEMPT_ID", "att-123")
+    monkeypatch.setenv("ECOS_TOOL_RESULT_PATH", "/tmp/result.json")
+    monkeypatch.setenv("ECOS_CRASH_PIPE_FD", "9")
+    monkeypatch.delenv("ECOS_TOOL_RESULT_DIR_FD", raising=False)
     cmd, env = get_placeopt_runtime()
     assert cmd == [str(root_bin.resolve())]
     assert "LD_LIBRARY_PATH" not in env
     assert "LD_PRELOAD" not in env
+    assert "ECOS_ATTEMPT_ID" not in env
+    assert "ECOS_TOOL_RESULT_PATH" not in env
+    assert "ECOS_CRASH_PIPE_FD" not in env
+
+    # Preserve SPI v1 env vars when ECOS_TOOL_RESULT_DIR_FD is explicitly wired.
+    monkeypatch.setenv("ECOS_TOOL_RESULT_DIR_FD", "11")
+    _, spi_env = get_placeopt_runtime()
+    assert spi_env.get("ECOS_ATTEMPT_ID") == "att-123"
+    assert spi_env.get("ECOS_TOOL_RESULT_DIR_FD") == "11"
 
 
 def test_parse_placeopt_version():

@@ -128,12 +128,19 @@ def get_placeopt_runtime() -> tuple[list[str], dict[str, str]]:
 
     Strips loader overrides when invoking a self-contained bundled release tree
     so host/sidecar ``LD_LIBRARY_PATH`` entries cannot shadow bundled libraries.
+    Also strips inherited ``ECOS_ATTEMPT_ID`` when ``ECOS_TOOL_RESULT_DIR_FD``
+    is absent so ``ecc-placeopt`` >= 0.2.0 does not require an unconfigured
+    SPI v1 managed result-directory FD.
     """
     command = get_placeopt_command()
     env = os.environ.copy()
     if command and _has_bundled_runtime(Path(command[0])):
         env.pop("LD_LIBRARY_PATH", None)
         env.pop("LD_PRELOAD", None)
+    if not env.get("ECOS_TOOL_RESULT_DIR_FD"):
+        env.pop("ECOS_ATTEMPT_ID", None)
+        env.pop("ECOS_TOOL_RESULT_PATH", None)
+        env.pop("ECOS_CRASH_PIPE_FD", None)
     return command, env
 
 
