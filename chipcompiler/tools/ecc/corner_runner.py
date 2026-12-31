@@ -121,6 +121,19 @@ def memory_headroom_mb():
     return max(0, status.available_mb - max(1024, status.total_mb * 0.1))
 
 
+def _liberty_memory_mb(jobs: Sequence[CornerTask]) -> float:
+    """Estimate per-worker RSS before the largest corner's Liberty files are parsed."""
+    largest_bytes = 0
+    for job in jobs:
+        corner_bytes = 0
+        for path in dict.fromkeys(job.liberty_key):
+            with suppress(OSError):
+                corner_bytes += os.path.getsize(path)
+        largest_bytes = max(largest_bytes, corner_bytes)
+    # Allow 18x the raw text for LibertyCache, native timing/power tables and headroom.
+    return largest_bytes / 1024**2 * 18.0
+
+
 def get_process_tree_rss_mb(pid: int) -> float:
     pending = [pid]
     seen = set()
@@ -402,8 +415,19 @@ def run_corner_pool(
     results: dict[int, R] = {}
     total = len(jobs)
     last_progress = None
-    threads = max(1, thread_budget() // workers) if workers > 1 else None
-    estimated_memory = max(1024, initial_memory_mb, get_process_rss_mb(os.getpid()) * 2)
+    liberty_mb = _liberty_memory_mb(jobs)
+    estimated_memory = max(
+        1024.0,
+        initial_memory_mb + liberty_mb,
+        get_process_rss_mb(os.getpid()) * 2,
+    )
+    headroom = memory_headroom_mb()
+    planned_workers = max(1, workers)
+    if headroom > 0:
+        planned_workers = min(planned_workers, max(1, int(headroom // estimated_memory)))
+    else:
+        planned_workers = 1
+    threads = max(1, thread_budget() // planned_workers) if planned_workers > 1 else None
 
     def busy() -> list[_Worker[T]]:
         return [w for w in active if w.state is _State.BUSY]

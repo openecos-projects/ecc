@@ -4,7 +4,7 @@ import multiprocessing
 import os
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -176,6 +176,49 @@ def test_spawn_claims_unowned_group_then_steals_from_busy_worker(tmp_path, pool)
     assert results[3][2] == 1
     assert results[4][1:] == (results[3][1], 2)
     assert results[1][1:] == (results[3][1], 3)
+
+
+def test_liberty_memory_uses_largest_corner_and_counts_each_path_once(tmp_path):
+    first, second = tmp_path / "first.lib", tmp_path / "second.lib"
+    first.write_bytes(b"a" * 1024)
+    second.write_bytes(b"b" * 512)
+    large, small = _jobs(tmp_path, [str(first), str(second)])
+    paths = (str(first), str(tmp_path / "missing.lib"), str(second), str(first))
+    jobs = [replace(large, liberty_key=paths), small]
+    assert corner_runner._liberty_memory_mb(jobs) == 1536 / 1024**2 * 18.0
+
+
+def _worker_budget(_module, _job):
+    return os.getpid(), corner_runner.thread_budget()
+
+
+@pytest.mark.parametrize(
+    "headroom, workers, initial_memory_mb, expected_workers, expected_threads",
+    [(12400, 4, 0, 2, 2), (12400, 4, 2200, 1, 4), (55000, 5, 0, 5, 1)],
+)
+def test_liberty_memory_limits_workers_and_redistributes_threads(
+    tmp_path,
+    pool,
+    monkeypatch,
+    headroom,
+    workers,
+    initial_memory_mb,
+    expected_workers,
+    expected_threads,
+):
+    library = tmp_path / "corner.lib"
+    with library.open("wb") as stream:
+        stream.truncate(int(232.4 * 1024**2))
+    jobs = _jobs(tmp_path, [str(library)] * 5)
+    monkeypatch.setenv(corner_runner.ENV_THREADS, str(workers))
+    monkeypatch.setattr(corner_runner, "memory_headroom_mb", lambda: headroom)
+
+    results = pool(
+        _SPEC, _worker_budget, jobs, workers, lambda: None, initial_memory_mb=initial_memory_mb
+    )
+
+    assert len({pid for pid, _ in results}) == expected_workers
+    assert {threads for _, threads in results} == {expected_threads}
 
 
 @pytest.mark.parametrize("headroom, expected", [(0, 1), (2048, 2), (100000, 3)])
