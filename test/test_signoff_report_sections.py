@@ -1,3 +1,5 @@
+import pytest
+
 from chipcompiler.engine.signoff.report import (
     DesignReportData,
     StepMetricStore,
@@ -7,6 +9,7 @@ from chipcompiler.engine.signoff.report import (
     parse_qor_summary_rpt,
     parse_runtime_seconds,
 )
+from chipcompiler.engine.signoff.report_data import ParsedQorSummaryMetrics
 from chipcompiler.engine.signoff.report_text import format_text_report
 from test.flow_fixture import step_fields
 
@@ -54,6 +57,44 @@ class TestParsers:
         assert parsed.nvp == 3.0
         assert parsed.frequency_mhz == 450.0
         assert parsed.hold_wns == 0.05
+
+    def test_parse_qor_summary_rpt_without_single_cycle_frequency(self):
+        parsed = parse_qor_summary_rpt("Summary 3.682 0.0 0 ~ 0.514 0.0 0\n")
+        assert parsed == ParsedQorSummaryMetrics(
+            wns=3.682,
+            tns=0.0,
+            nvp=0,
+            frequency_mhz=None,
+            hold_wns=0.514,
+            hold_tns=0.0,
+            hold_nvp=0,
+        )
+
+    def test_parse_qor_summary_prefers_summary_over_clk(self):
+        clk = "clk 1.0 0 0 ~ +0.2 0 0\n"
+        summary = "Summary 1.0 0 0 ~ -0.3 -0.3 1\n"
+        assert parse_qor_summary_rpt(clk + summary) == ParsedQorSummaryMetrics(
+            1.0, 0, 0, None, -0.3, -0.3, 1
+        )
+        assert parse_qor_summary_rpt(clk) == ParsedQorSummaryMetrics(1.0, 0, 0, None, 0.2, 0, 0)
+
+    @pytest.mark.parametrize(
+        "summary",
+        [
+            "Summary 1.0 0 0",
+            "Summary 1.0 0 0 ~ bad 0 0",
+            "Summary inf 0 0 ~ 0.2 0 0",
+            "Summary nan 0 0 ~ 0.2 0 0",
+            "Summary 1 0 0 ~ 0.2 0 inf",
+            "Summary 1 0 0 0MHz 0.2 0 0",
+            "Summary 1 0 0 -1MHz 0.2 0 0",
+            "Summary 1 0 0 infMHz 0.2 0 0",
+            "Summary 1 0 0 nanMHz 0.2 0 0",
+        ],
+    )
+    def test_parse_qor_summary_does_not_use_clk_for_malformed_summary(self, summary):
+        clk = "clk 1.0 0 0 ~ +0.2 0 0\n"
+        assert parse_qor_summary_rpt(clk + summary) == ParsedQorSummaryMetrics()
 
     def test_parse_qor_summary_rpt_garbage(self):
         assert parse_qor_summary_rpt("nothing here").wns is None
@@ -152,6 +193,46 @@ class TestExtractDesignReportData:
         # Missing setup keeps the 0.20 guard (1.0ns): 5.0 + 0.25 + 1.0 = 6.25ns.
         assert data.timing.suggested_frequency_mhz == 160.0
         assert data.timing.suggested_period_ns == 6.25
+
+    @pytest.mark.parametrize("source", ["step_metrics", "step_summaries"])
+    def test_unavailable_sta_frequency_prevents_fmax_derivation(self, source):
+        feature = {"signoff_metrics": {"frequency": {"status": "unavailable"}}}
+        sta = {"sta": feature} if source == "step_metrics" else feature
+        inputs = self._inputs(**{source: {"sta": {"setup_wns": 3.682, **sta}}})
+        data = extract_design_report_data(inputs)
+        assert data.timing.fmax_mhz is None
+        row = next(
+            line for line in format_text_report(data).splitlines() if "Achieved Fmax" in line
+        )
+        assert "N/A" in row
+
+    def test_unavailable_sta_frequency_overrides_routing_fmax(self):
+        inputs = self._inputs(
+            step_metrics={
+                "sta": {"signoff_metrics": {"frequency": {"status": "unavailable"}}},
+                "routing": {"fmax": 321.0},
+            }
+        )
+        data = extract_design_report_data(inputs)
+        assert data.timing.fmax_mhz is None
+        row = next(
+            line for line in format_text_report(data).splitlines() if "Achieved Fmax" in line
+        )
+        assert "N/A" in row
+
+    @pytest.mark.parametrize("with_status", [True, False])
+    def test_null_corner_frequencies_prevent_fmax_derivation(self, with_status):
+        feature = {"signoff_metrics": {"frequency": {"status": "unavailable"}}}
+        inputs = self._inputs(
+            step_metrics={"sta": {"sta": feature}} if with_status else {},
+            sta_corner_reports={
+                "MAX_125/RCworst": {"summary": {"setup": {"wns": 3.682, "frequency_mhz": None}}},
+                "MIN_m40/Cbest": {"summary": {"setup": {"wns": 3.9, "frequency_mhz": None}}},
+            },
+        )
+        data = extract_design_report_data(inputs)
+        assert data.timing.setup_wns_ns == 3.682
+        assert data.timing.fmax_mhz is None
 
     def test_suggested_frequency_is_absent_inside_the_guard_band(self):
         data = extract_design_report_data(

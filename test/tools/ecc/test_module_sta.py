@@ -339,7 +339,8 @@ def test_ecc_metrics_extract_sta_multi_corner_summary(tmp_path):
     ]
 
 
-def test_ecc_metrics_marks_missing_configured_sta_corner(tmp_path):
+@pytest.mark.parametrize("frequency", [750, None])
+def test_ecc_metrics_marks_missing_configured_sta_corner(tmp_path, frequency):
     workspace = Workspace(
         directory=tmp_path,
         design=OriginDesign(name="gcd", top_module="gcd"),
@@ -374,7 +375,7 @@ def test_ecc_metrics_marks_missing_configured_sta_corner(tmp_path):
             {
                 "path_groups": [],
                 "summary": {
-                    "setup": {"wns": 0.1, "tns": 0.0, "nvp": 0, "frequency_mhz": 750},
+                    "setup": {"wns": 0.1, "tns": 0.0, "nvp": 0, "frequency_mhz": frequency},
                     "hold": {"wns": 0.1, "tns": 0.0, "nvp": 0},
                 },
                 "design_statistics": {},
@@ -389,6 +390,9 @@ def test_ecc_metrics_marks_missing_configured_sta_corner(tmp_path):
     assert metrics.data["sta_corner_count"] == 1
     assert metrics.data["sta_expected_corner_count"] == 2
     assert metrics.data["sta_missing_corner_count"] == 1
+    assert step.feature.step is not None
+    feature = json.loads(step.feature.step.read_text(encoding="utf-8"))["sta"]
+    assert feature["signoff_metrics"]["frequency"]["status"] == "incomplete"
     assert step.analysis.qor_summary is not None
     summary = json.loads(step.analysis.qor_summary.read_text(encoding="utf-8"))
     assert summary["quality_status"] == "incomplete"
@@ -399,7 +403,8 @@ def test_ecc_metrics_marks_missing_configured_sta_corner(tmp_path):
     }
 
 
-def test_ecc_metrics_classifies_configured_sta_pvt_rc_corners(tmp_path):
+@pytest.mark.parametrize(("max_mhz", "min_mhz"), [(700, 800), (None, None)])
+def test_ecc_metrics_classifies_configured_sta_pvt_rc_corners(tmp_path, max_mhz, min_mhz):
     workspace = Workspace(
         directory=tmp_path,
         design=OriginDesign(name="gcd", top_module="gcd"),
@@ -437,12 +442,12 @@ def test_ecc_metrics_classifies_configured_sta_pvt_rc_corners(tmp_path):
     for corner, setup, hold in (
         (
             "MAX_125/RCworst",
-            {"wns": 0.04, "tns": 0.0, "nvp": 0, "frequency_mhz": 700},
+            {"wns": 0.04, "tns": 0.0, "nvp": 0, "frequency_mhz": max_mhz},
             {"wns": 0.1, "tns": 0.0, "nvp": 0},
         ),
         (
             "MIN_m40/RCbest",
-            {"wns": 0.2, "tns": 0.0, "nvp": 0, "frequency_mhz": 800},
+            {"wns": 0.2, "tns": 0.0, "nvp": 0, "frequency_mhz": min_mhz},
             {"wns": 0.03, "tns": 0.0, "nvp": 0},
         ),
     ):
@@ -495,6 +500,25 @@ def test_ecc_metrics_classifies_configured_sta_pvt_rc_corners(tmp_path):
         record["id"]: record
         for record in json.loads(step.analysis.qor_metrics.read_text(encoding="utf-8"))["metrics"]
     }
+    if max_mhz is None and min_mhz is None:
+        assert "sta_frequency_mhz" not in records
+        assert signoff["frequency"] == {
+            "status": "unavailable",
+            "minimum_mhz": None,
+            "corner": None,
+        }
+    assert (
+        records["sta_corner_count"]["value"] == records["sta_expected_corner_count"]["value"] == 2
+    )
+    assert records["sta_missing_corner_count"]["value"] == 0
+    assert records["sta_setup_wns"]["value"] == 0.04
+    assert records["sta_hold_wns"]["value"] == 0.03
+    assert signoff["drv"] == {
+        "status": "pass",
+        "max_transition_violation_count": 0,
+        "max_capacitance_violation_count": 0,
+        "max_fanout_violation_count": 0,
+    }
     assert records["sta_setup_wns"]["analysis_group"] == "sta_setup_closure"
     assert records["sta_setup_wns"]["corner_context"] == {
         "configured_role": "MAX",
@@ -511,6 +535,8 @@ def test_ecc_metrics_classifies_configured_sta_pvt_rc_corners(tmp_path):
     }
     assert step.analysis.qor_summary is not None
     summary = json.loads(step.analysis.qor_summary.read_text(encoding="utf-8"))
+    assert summary["analysis_status"] == "valid"
+    assert summary["missing_metrics"] == []
     assert summary["quality_status"] == "pass"
     assert {gate["id"]: gate["state"] for gate in summary["gates"]} == {
         "qor.sta.setup_closed": "pass",

@@ -6,6 +6,7 @@ import stat
 
 import pytest
 
+from chipcompiler.data.handshake.messages import DesignFiles, ResponseStatus, StepResponse
 from chipcompiler.engine import create_workspace_from_spec
 from chipcompiler.engine.snapshot.store import (
     create_engineering_snapshot,
@@ -17,12 +18,30 @@ from chipcompiler.engine.workspace.reset import (
     prepare_steps_for_rerun,
     reset_workspace_flow,
 )
+from chipcompiler.storage.artifacts.handshake import write_response
 from chipcompiler.storage.generation.store import GenerationStore
 from test.engine.workspace_fixture import workspace_spec_fixture
 
 
-def _publish(store: GenerationStore, attempt_id: str) -> None:
+def _publish(store: GenerationStore, attempt_id: str, *, tool: str = "yosys") -> None:
     staging = store.prepare_staging(attempt_id)
+    (staging / "output").mkdir()
+    (staging / "output/shared.bin").write_bytes(b"committed")
+    write_response(
+        staging,
+        StepResponse(
+            step=store.step_id,
+            tool=tool,
+            attempt_id=attempt_id,
+            status=ResponseStatus.SUCCESS,
+            design=DesignFiles(),
+            design_states=frozenset(),
+            outputs={},
+            design_source=None,
+            upstream={},
+            warnings=frozenset(),
+        ),
+    )
     pointer = staging / "commit-pointer.json"
     pointer.write_text(json.dumps({"attempt_id": attempt_id}))
     generation = store.commit_generation(attempt_id).generation_dir
@@ -84,8 +103,12 @@ def test_reset_completed_flow_with_sealed_and_frozen_attempts(completed_flow, re
 def test_reset_child_preserves_source_and_shared_inodes(completed_flow, tmp_path):
     flow, store = completed_flow
     source = flow.workspace.directory
+    report = store.step_dir / "report/shared.bin"
+    report.write_bytes(b"report")
+    report.chmod(0o444)
+    pointer = store.generations_root / "first/commit-pointer.json"
     artifact = store.step_dir / "output" / "shared.bin"
-    artifact.write_bytes(b"upstream")
+    artifact.write_bytes(b"mutable mirror")
     artifact.chmod(0o444)
 
     def source_evidence():
@@ -96,6 +119,7 @@ def test_reset_child_preserves_source_and_shared_inodes(completed_flow, tmp_path
                 path.read_bytes() if path.is_file() else None,
             )
             for path in [
+                report,
                 artifact,
                 *store.generations_root.rglob("*"),
                 *store.staging_root.rglob("*"),
@@ -106,14 +130,23 @@ def test_reset_child_preserves_source_and_shared_inodes(completed_flow, tmp_path
     with store.pin_active_generation("source-reader"):
         before = source_evidence()
         derive_workspace(source, child, reset_from_step="pre_floorplan")
-        assert (child / artifact.relative_to(source)).samefile(artifact)
-        assert (
-            child / store.generations_root.relative_to(source) / "first/commit-pointer.json"
-        ).is_file()
+        child_report = child / report.relative_to(source)
+        assert child_report.samefile(report)
+        assert (child / artifact.relative_to(source)).read_bytes() == b"committed"
+        child_pointer = child / pointer.relative_to(source)
+        assert not child_pointer.samefile(pointer)
+        assert child_pointer.read_bytes() == pointer.read_bytes()
+
+        # Derive isolates sealed generations. Exercise reset with an extra link to the source.
+        shared_pointer = child_report.with_name(pointer.name)
+        shared_pointer.hardlink_to(pointer)
+        assert shared_pointer.samefile(pointer)
 
         # An embedded link to the source store must only be unlinked.
         (child / store.step_dir.name / "source").symlink_to(store.generations_root)
         _assert_reset(reset_workspace_flow(child, 1))
+        assert not (child / store.step_dir.name / "source").is_symlink()
+        assert not (child / store.step_dir.name / "source").exists()
         assert source_evidence() == before
 
 
@@ -139,7 +172,9 @@ def test_interrupted_cleanup_retries_without_completed_ledger_entries(completed_
     flow, store = completed_flow
     root = flow.workspace.directory
     second = flow.workspace.flow.steps()[1]
-    _publish(GenerationStore(root / second["directory"], second["name"]), "second")
+    _publish(
+        GenerationStore(root / second["directory"], second["name"]), "second", tool=second["tool"]
+    )
     assert flow.save()
     unlink = os.unlink
     removed = []

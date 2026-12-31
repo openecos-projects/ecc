@@ -120,7 +120,6 @@ QOR_EXPECTED_METRICS_BY_STEP = {
         "sta_setup_tns",
         "sta_hold_wns",
         "sta_hold_tns",
-        "sta_frequency_mhz",
         "sta_corner_count",
         "sta_expected_corner_count",
         "sta_missing_corner_count",

@@ -74,7 +74,7 @@ def _sta_group_status(coverage_status: str, first_value, second_value, violation
 
 def _sta_frequency_status(coverage_status: str, frequency) -> str:
     if frequency is None:
-        return "unavailable" if coverage_status == "unavailable" else "incomplete"
+        return "incomplete" if coverage_status == "incomplete" else "unavailable"
     return "pass" if coverage_status == "pass" else "incomplete"
 
 
