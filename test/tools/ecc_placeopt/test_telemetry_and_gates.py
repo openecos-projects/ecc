@@ -226,14 +226,14 @@ def test_placeopt_metrics_persist_as_trends(workspace, make_step, name, stage):
     if existing:
         values["cts_buffer_count"] = 17
     assert {key: record["value"] for key, record in records.items()} == values
-    timing_scope = "placeopt_pre_dr" if name == "routing" else "placeopt_optimization"
+    timing_scope = f"{name}_placeopt_pre_dr" if name == "routing" else f"{name}_placeopt"
     for metric_id, (value, display_name) in expected.items():
         overflow = metric_id == "placeopt_gr_overflow"
         assert records[metric_id] == {
             "id": metric_id,
             "display_name": display_name,
             "value": value,
-            "scope": "placeopt_optimization" if overflow else timing_scope,
+            "scope": f"{name}_placeopt" if overflow else timing_scope,
             "unit": "count" if overflow else "ns",
             "category": "routability_physical" if overflow else "timing",
             "confidence": "medium",
@@ -249,6 +249,23 @@ def test_placeopt_metrics_persist_as_trends(workspace, make_step, name, stage):
                 "selector": f"/placeopt/{metric_id}",
             },
         }
+
+
+@pytest.mark.parametrize("name", ["trial A", "trial_A", "trial_a"])
+def test_placeopt_scopes_preserve_custom_step_names(workspace, make_step, monkeypatch, name):
+    step = make_step(name)
+    monkeypatch.setattr(ecc_metrics, "build_step_metrics", Mock(return_value=StepMetrics(data={})))
+    analysis = step.directory / "analysis"
+    row = {"stage": "detailed_route", "dr_mode": "fresh", "setup_wns_ps": -250, "gr_overflow": 0}
+    (analysis / "telemetry.json").write_text(json.dumps({"stages": [row]}))
+
+    assert metrics.build_step_metrics(workspace, step) is not None
+
+    qor = json.loads((analysis / "qor_metrics.json").read_text())
+    assert {record["id"]: record["scope"] for record in qor["metrics"]} == {
+        "placeopt_gr_overflow": f"{name}_placeopt",
+        "placeopt_pre_dr_setup_wns_ns": f"{name}_placeopt_pre_dr",
+    }
 
 
 @pytest.mark.parametrize(

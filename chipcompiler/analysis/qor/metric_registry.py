@@ -99,6 +99,12 @@ METRIC_VALID_RANGE = {
 }
 
 
+def placeopt_metric_scope(step_name: str, *, pre_dr: bool = False) -> str:
+    """Canonical step-qualified scope for PlaceOpt telemetry metrics."""
+    suffix = "_placeopt_pre_dr" if pre_dr else "_placeopt"
+    return f"{step_name}{suffix}"
+
+
 def metric_range_violation(metric_id, value):
     """Return a short reason when ``value`` is outside the id's valid range."""
     bounds = METRIC_VALID_RANGE.get(metric_id)

@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from chipcompiler.analysis.qor.evidence import feature_data
+from chipcompiler.analysis.qor.metric_registry import placeopt_metric_scope
 from chipcompiler.data.artifacts.names import STA_QOR_SUMMARY_FILENAME
 from chipcompiler.data.step import StepMetrics
 from chipcompiler.data.types import StepEnum
@@ -74,11 +75,7 @@ def _normalise_feature_paths(step: WorkspaceStep, value):
 
 def _metric_scope_and_roles(step: WorkspaceStep, metric_id: str) -> tuple[str, str, str]:
     if metric_id.startswith("placeopt_"):
-        scope = (
-            "placeopt_pre_dr"
-            if metric_id.startswith("placeopt_pre_dr_")
-            else "placeopt_optimization"
-        )
+        scope = placeopt_metric_scope(step.name, pre_dr=metric_id.startswith("placeopt_pre_dr_"))
         return scope, "trend", "secondary"
 
     scope = step.name.lower().replace(" ", "_")

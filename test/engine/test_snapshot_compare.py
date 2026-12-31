@@ -164,6 +164,111 @@ def test_duplicate_metric_identity_is_rejected():
         compare_snapshots(_snapshot([_metric(), _metric()]), _snapshot())
 
 
+def _placeopt_snapshot(*, legacy: bool, offset: int, steps=("placement", "cts", "routing")):
+    snapshot = _snapshot()
+    snapshot["flow"]["steps"] = [{"name": step, "tool": "placeopt"} for step in steps]
+    for step in steps:
+        timing = "placeopt_pre_dr" if step == "routing" else "placeopt"
+        ids = ["placeopt_gr_overflow"] + [
+            f"{timing}_{check}_{measure}_ns"
+            for check in ("setup", "hold")
+            for measure in ("wns", "tns")
+        ]
+        for metric_id in ids:
+            pre_dr = metric_id.startswith("placeopt_pre_dr_")
+            scope = "placeopt_pre_dr" if pre_dr else "placeopt_optimization"
+            if not legacy:
+                scope = f"{step}_placeopt_pre_dr" if pre_dr else f"{step}_placeopt"
+            snapshot["metrics"].append(
+                _metric(
+                    metric_id,
+                    offset + len(snapshot["metrics"]),
+                    scope=scope,
+                    analysis_group="placeopt_optimization",
+                    unit="ns" if metric_id.endswith("_ns") else "count",
+                    direction="trend_only",
+                    source={"path": f"feature/{step}.step.json"},
+                )
+            )
+    return snapshot
+
+
+@pytest.mark.parametrize("legacy_baseline", [False, True])
+@pytest.mark.parametrize("legacy_current", [False, True])
+def test_placeopt_metrics_match_by_step_without_mutation(legacy_baseline, legacy_current):
+    baseline = _placeopt_snapshot(legacy=legacy_baseline, offset=0)
+    current = _placeopt_snapshot(legacy=legacy_current, offset=10)
+    current["metrics"].reverse()
+    original = deepcopy((baseline, current))
+
+    rows = compare_snapshots(baseline, current)["metrics"]
+
+    assert (baseline, current) == original
+    assert sorted((row["baseline"], row["scope"], row["delta"]) for row in rows) == [
+        (i, scope, 10)
+        for i, scope in enumerate(
+            ["placement_placeopt"] * 5
+            + ["cts_placeopt"] * 5
+            + ["routing_placeopt"]
+            + ["routing_placeopt_pre_dr"] * 4
+        )
+    ]
+
+
+def test_custom_placeopt_steps_match_legacy_scopes_without_collisions():
+    steps = ("trial A", "trial_A", "trial_a")
+    baseline = _placeopt_snapshot(legacy=True, offset=0, steps=steps)
+    current = _placeopt_snapshot(legacy=False, offset=10, steps=steps)
+
+    rows = compare_snapshots(baseline, current)["metrics"]
+
+    assert sorted((row["baseline"], row["scope"], row["delta"]) for row in rows) == [
+        (i, scope, 10)
+        for i, scope in enumerate(
+            ["trial A_placeopt"] * 5 + ["trial_A_placeopt"] * 5 + ["trial_a_placeopt"] * 5
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("feature/placement.step.json", "feature/placement.step.json"),
+        (None, None),
+        ("analysis/placement.step.json", "analysis/cts.step.json"),
+        ("feature/../placement.step.json", "feature/../cts.step.json"),
+        ("feature/a..b.step.json", "feature/c..d.step.json"),
+        ("feature/placement.step.json", None),
+        ("feature/placement.step.json", "feature/../placement.step.json"),
+        ("feature/placement.step.json", "feature/bad..name.step.json"),
+        ("feature/placement.step.json", "analysis/cts.step.json"),
+        ("feature/   .step.json", "feature/placement.step.json"),
+        ("feature/a\\b.step.json", "feature/placement.step.json"),
+        ("feature/a\nb.step.json", "feature/placement.step.json"),
+    ],
+)
+def test_ambiguous_legacy_placeopt_duplicates_are_rejected(first, second):
+    metrics = [
+        _metric(
+            "placeopt_gr_overflow",
+            scope="placeopt_optimization",
+            analysis_group="placeopt_optimization",
+            source={"path": path} if path else {},
+        )
+        for path in (first, second)
+    ]
+    with pytest.raises(SnapshotComparisonError, match="duplicate record identity"):
+        compare_snapshots(_snapshot(metrics), _snapshot())
+
+
+def test_legacy_placeopt_record_colliding_with_qualified_scope_is_rejected():
+    snapshot = _placeopt_snapshot(legacy=True, offset=0)
+    snapshot["metrics"].append({**snapshot["metrics"][0], "scope": "placement_placeopt"})
+
+    with pytest.raises(SnapshotComparisonError, match="duplicate record identity"):
+        compare_snapshots(_snapshot(), snapshot)
+
+
 def test_missing_analysis_identity_is_not_silently_compared():
     metric = _metric()
     del metric["scope"]

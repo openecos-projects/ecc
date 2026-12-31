@@ -433,37 +433,58 @@ def test_workspace_param_list_honors_step_filter(
     assert record["value_literal"] == "0.2"
 
 
-def test_workspace_param_list_rejects_unknown_step(
-    capsys, create_cli_project, monkeypatch, plain_records
+@pytest.mark.parametrize("mode", [[], ["--plain"], ["--json"]])
+@pytest.mark.parametrize("options", [[], ["--all"]])
+def test_workspace_param_list_floorplan_alias(
+    capsys, create_cli_project, monkeypatch, mode, options
 ):
     project_dir = create_cli_project()
-    workspace_dir = Path(project_dir) / "baseline"
     _write_manifest(project_dir)
-    workspace = _workspace(workspace_dir)
+    workspace = _workspace(Path(project_dir) / "baseline")
+    workspace.flow.data["steps"].insert(1, {"name": "pre_floorplan", "tool": "ecc"})
+    config = workspace.directory / "floorplan_ecc.json"
+    config.write_text(json.dumps(_load_default_floorplan_config(workspace.pdk)))
+    workspace.config["floorplan"] = config
     monkeypatch.setattr(
         "chipcompiler.storage.workspace.load_workspace", lambda _path, **_kwargs: workspace
     )
+    args = ["param", "list", "--workspace", "baseline", "--project", project_dir, *mode, *options]
 
-    rc = cli_main.run(
-        [
-            "param",
-            "list",
-            "--workspace",
-            "baseline",
-            "--step",
-            "cts",
-            "--project",
-            project_dir,
-            "--plain",
-        ]
+    assert cli_main.run([*args, "--step", "pre_floorplan"]) == 0
+    expected = capsys.readouterr()
+    if options:
+        assert "floorplan.core_util" in expected.out
+    elif mode == ["--plain"]:
+        assert "step_id=pre_floorplan" in expected.out
+    assert cli_main.run([*args, "--step", "floorplan"]) == 0
+    assert capsys.readouterr() == expected
+
+
+@pytest.mark.parametrize("mode", [[], ["--plain"], ["--json"]])
+@pytest.mark.parametrize("options", [[], ["--all"]])
+@pytest.mark.parametrize("step", ["bogus", "cts", "floorplan"])
+def test_workspace_param_list_rejects_unknown_step(
+    capsys, create_cli_project, monkeypatch, plain_records, mode, options, step
+):
+    project_dir = create_cli_project()
+    _write_manifest(project_dir)
+    workspace = _workspace(Path(project_dir) / "baseline")
+    monkeypatch.setattr(
+        "chipcompiler.storage.workspace.load_workspace", lambda _path, **_kwargs: workspace
     )
+    args = ["param", "list", "--workspace", "baseline", "--project", project_dir, *mode, *options]
 
-    assert rc == 1
-    assert plain_records(capsys.readouterr().err)[0] == {
-        "kind": "error",
-        "error": "unknown_step",
-        "step": "cts",
-    }
+    assert cli_main.run([*args, "--step", step]) == 1
+
+    captured = capsys.readouterr()
+    expected = [{"kind": "error", "error": "unknown_step", "step": step}]
+    if mode == ["--plain"]:
+        assert plain_records(captured.err) == expected
+    elif mode == ["--json"]:
+        assert json.loads(captured.out) == expected
+    else:
+        assert "unknown_step" in captured.out
+        assert f"step: {step}" in captured.out
 
 
 def test_workspace_param_list_matches_first_step_configuration(
