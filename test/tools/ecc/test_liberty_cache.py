@@ -23,6 +23,7 @@ def module():
     wrapper.ecc = Mock()
     wrapper.ecc.lib_init.return_value = True
     wrapper.ecc.init_pw.return_value = True
+    wrapper.ecc.init_sta.return_value = True
     yield wrapper
     invalidate_liberty_cache(wrapper.ecc)
 

@@ -215,6 +215,7 @@ def _spawn_harden_worker(*args):
     module = ECCToolsModule.__new__(ECCToolsModule)
     native = module.ecc = Mock()
     native.spef_init.return_value = True
+    native.init_sta.return_value = True
 
     def extract():
         work = native.db_init.call_args.kwargs["output_path"]
@@ -622,6 +623,7 @@ def test_harden_fallback_freezes_full_scene_as_both_input_and_output(
     monkeypatch.setenv("ECC_REPLAY_SHARED_GEOMETRY", "1")
     scene = {"inst:a": {"kind": "instance", "bbox": [10, 0, 20, 10]}}
     native.ecc = Mock()
+    native.ecc.init_sta.return_value = True
     native.ecc.replay_geometry.return_value = json.dumps(scene)
     native.geometry_snapshot_save.return_value = False
     capture_native(native)

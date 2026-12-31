@@ -50,6 +50,7 @@ def _ecc_py():
     missing = [
         name
         for name in (
+            "set_sdc_trace_enabled",
             "sdc_trace_json",
             "sdc_model_json",
             "sta_slack",
@@ -135,7 +136,14 @@ def micro_design(tmp_path_factory):
         finally:
             ecc_py.destroy_sta()
 
-    return evaluate, measure
+    # Tracing is off by default (ecc-tools#488) and Job A reads the trace
+    # document, so it has to be on before the first init_sta and off again once
+    # the module is done.
+    ecc_py.set_sdc_trace_enabled(True)
+    try:
+        yield evaluate, measure
+    finally:
+        ecc_py.set_sdc_trace_enabled(False)
 
 
 @pytest.mark.parametrize("case", MATRIX, ids=lambda case: case.name)
