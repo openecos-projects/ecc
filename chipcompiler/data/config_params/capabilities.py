@@ -12,8 +12,9 @@ from chipcompiler.data.parameter_schema import lookup_schema
 from chipcompiler.data.parameter_targets import MISSING
 from chipcompiler.data.workspace.config_overrides import CONFIG_OVERRIDES_KEY
 
-from . import irt, sizer_native
+from . import irt, placeopt_native
 from .common import ParamSchema
+from .placeopt_options import PLACEOPT_OPTIONS
 from .scope import is_step_scoped, split_step_key
 from .sizer import is_model_input
 
@@ -62,26 +63,29 @@ def workspace_outline(active: object, parameters: Mapping) -> bool | None:
     return is_fixed_outline(active, size=size, explicit=node)
 
 
+_OPTIMIZATION_FLAGS = {
+    option.json_path: option.cli_flag
+    for option in PLACEOPT_OPTIONS
+    if option.config_key == "optimization"
+}
+
+
 def native_source(schema: ParamSchema) -> tuple[str, str | None]:
-    """The routing table is exhaustive. Only audited Hold options are known for Sizer."""
+    """The routing table is exhaustive. Audited PlaceOpt CLI controls are tracked."""
     target = schema.config_target
-    if (
-        target is not None
-        and target.config_key == "sizer"
-        and len(target.json_path) == 2
-        and target.json_path[0] == "hold_stage"
-        and target.json_path[1] in sizer_native.HOLD_OPTIONS
-    ):
-        return "supported", sizer_native.SOURCE_VERSION
-    if (
-        target is None
-        or target.config_key != "routing"
-        or len(target.json_path) != 2
-        or target.json_path[0] != "RT"
-    ):
+    if target is None:
         return "unknown", None
-    status = "supported" if target.json_path[1] in irt.JSON_OPTIONS else "unsupported"
-    return status, irt.SOURCE_VERSION
+    path = target.json_path
+    if target.config_key == "optimization" and len(path) == 2:
+        if path[0] == "cts_legalization":
+            return "unsupported", placeopt_native.SOURCE_VERSION
+        flag = _OPTIMIZATION_FLAGS.get(path)
+        if flag in placeopt_native.CLI_OPTIONS:
+            return "supported", placeopt_native.SOURCE_VERSION
+    if target.config_key == "routing" and len(path) == 2 and path[0] == "RT":
+        status = "supported" if path[1] in irt.JSON_OPTIONS else "unsupported"
+        return status, irt.SOURCE_VERSION
+    return "unknown", None
 
 
 def native_support(schema: ParamSchema) -> str:

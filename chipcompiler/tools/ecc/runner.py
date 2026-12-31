@@ -6,7 +6,7 @@ from pathlib import Path
 from chipcompiler.data.artifacts.names import POST_SYNTHESIS_STA_CORNER
 from chipcompiler.data.artifacts.names import temperature_token as temperature_token
 from chipcompiler.data.pdk.profiles import require_installed_liberty
-from chipcompiler.data.types import StateEnum, StepEnum
+from chipcompiler.data.types import StateEnum, StepEnum, retired_step_migration_hint
 from chipcompiler.data.workspace.layout import EccStep
 from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.tools.ecc.checklist import EccChecklist
@@ -277,7 +277,15 @@ def run_parallel_sta(
     )
 
 
-def run_step(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None) -> bool:
+def run_step(
+    workspace: Workspace,
+    step: EccStep,
+    ecc_module: ECCToolsModule | None = None,
+    *,
+    placeopt: floorplan.MacroPlacer | None = None,
+) -> bool:
+    if hint := retired_step_migration_hint(step.name):
+        raise ValueError(hint)
     if not is_eda_exist():
         return False
 
@@ -286,7 +294,7 @@ def run_step(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | N
         case StepEnum.PRE_FLOORPLAN.value:
             state = run_pre_floorplan(workspace=workspace, step=step, ecc_module=ecc_module)
         case StepEnum.MACRO_PLACEMENT.value:
-            state = run_macro_placement(workspace=workspace, step=step, ecc_module=ecc_module)
+            state = run_macro_placement(workspace, step, ecc_module, placeopt=placeopt)
         case StepEnum.POST_FLOORPLAN.value:
             state = run_post_floorplan(workspace=workspace, step=step, ecc_module=ecc_module)
         case StepEnum.CTS.value:
@@ -406,12 +414,17 @@ def run_pre_floorplan(
 
 
 def run_macro_placement(
-    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None
+    workspace: Workspace,
+    step: EccStep,
+    ecc_module: ECCToolsModule | None = None,
+    *,
+    placeopt: floorplan.MacroPlacer | None = None,
 ) -> bool:
     return floorplan.run_macro_placement(
         workspace,
         step,
         ecc_module,
+        placeopt=placeopt,
         ops=_operations(),
     )
 

@@ -11,7 +11,7 @@ from ..pdk.profile_catalog import validate_ics55_cell_paths
 from .config import workspace_config_path as workspace_config_toml_path
 from .models import Workspace
 from .paths import build_workspace_config_paths
-from .provenance import read_upstream_provenance
+from .provenance import bounded_origin, read_upstream_provenance
 
 
 def _origin_input(
@@ -126,17 +126,12 @@ def read_workspace(workspace_dir: Path, *, read_only: bool) -> Workspace | None:
     if goldens:
         workspace.design.golden_verilog = goldens[0]
     provenance = read_upstream_provenance(workspace_dir)
-    entry_inputs = provenance.get("entry_inputs", {}) if isinstance(provenance, dict) else {}
+    handoff = bounded_origin(provenance) if provenance else None
+    entry_inputs = handoff.get("entry_inputs", {}) if handoff else {}
     verilog_entry = entry_inputs.get("verilog", {}) if isinstance(entry_inputs, dict) else {}
     bound = verilog_entry.get("path") if isinstance(verilog_entry, dict) else None
     entry = workspace_dir / bound if isinstance(bound, str) else None
-    if (
-        isinstance(provenance, dict)
-        and provenance.get("mode") == "bounded"
-        and entry is not None
-        and entry.parent == origin_dir
-        and entry.is_file()
-    ):
+    if entry is not None and entry.parent == origin_dir and entry.is_file():
         workspace.design.origin_verilog = entry
     else:
         workspace.design.origin_verilog = _origin_input(

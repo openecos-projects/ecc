@@ -5,8 +5,8 @@ from chipcompiler.engine.snapshot.store import create_engineering_snapshot
 from test.flow_fixture import step_fields
 
 
-def test_snapshot_resolves_canonical_sizer_step_directory(tmp_path):
-    step_dir = tmp_path / "timing_optimization_sizer"
+def test_snapshot_resolves_canonical_placeopt_step_directory(tmp_path):
+    step_dir = tmp_path / "routing_placeopt"
     analysis = step_dir / "analysis"
     output = step_dir / "output"
     report = step_dir / "report"
@@ -20,9 +20,9 @@ def test_snapshot_resolves_canonical_sizer_step_directory(tmp_path):
         "unit": "count",
         "category": "area_cost",
         "direction": "trend_only",
-        "scope": "timing_optimization",
+        "scope": "routing",
         "corner": None,
-        "analysis_group": "timing optimization_metrics",
+        "analysis_group": "routing_metrics",
         "rating": {"gate": False, "score": False, "trend": True},
         "project_role": "trend",
         "step_role": "primary",
@@ -47,10 +47,10 @@ def test_snapshot_resolves_canonical_sizer_step_directory(tmp_path):
     (analysis / "qor_hotspots.json").write_text(
         json.dumps({"schema_version": 3, "hotspots": []}), encoding="utf-8"
     )
-    (output / "gcd_timing_optimization.png").write_bytes(b"layout")
-    (report / "timing_optimization.db.rpt").write_text("report", encoding="utf-8")
+    (output / "gcd_routing.png").write_bytes(b"layout")
+    (report / "routing.db.rpt").write_text("report", encoding="utf-8")
     (step_dir / "subflow.json").write_text(
-        json.dumps({"schema_version": 3, "steps": [{"name": "run sizer", "state": "Success"}]}),
+        json.dumps({"schema_version": 3, "steps": [{"name": "run placeopt", "state": "Success"}]}),
         encoding="utf-8",
     )
     workspace = SimpleNamespace(
@@ -61,10 +61,10 @@ def test_snapshot_resolves_canonical_sizer_step_directory(tmp_path):
                 "schema_version": 3,
                 "steps": [
                     {
-                        "name": "timing_optimization",
-                        "tool": "sizer",
+                        "name": "routing",
+                        "tool": "placeopt",
                         "state": "Success",
-                        **step_fields("timing_optimization", "sizer"),
+                        **step_fields("routing", "placeopt"),
                     }
                 ],
             }
@@ -76,13 +76,9 @@ def test_snapshot_resolves_canonical_sizer_step_directory(tmp_path):
 
     assert snapshot["metrics"] == [metric]
     artifacts = {artifact["kind"]: artifact for artifact in snapshot["artifacts"]}
-    assert artifacts["qor_metrics"]["reference"] == (
-        "timing_optimization_sizer/analysis/qor_metrics.json"
-    )
+    assert artifacts["qor_metrics"]["reference"] == ("routing_placeopt/analysis/qor_metrics.json")
     assert artifacts["qor_metrics"]["availability"] == "available"
     assert artifacts["layout_image"]["availability"] == "available"
-    assert artifacts["layout_image"]["reference"] == (
-        "timing_optimization_sizer/output/gcd_timing_optimization.png"
-    )
+    assert artifacts["layout_image"]["reference"] == ("routing_placeopt/output/gcd_routing.png")
     reports = [artifact for artifact in snapshot["artifacts"] if artifact["kind"] == "report_text"]
     assert reports[0]["availability"] == "available"

@@ -11,7 +11,6 @@ from functools import cache
 from chipcompiler.data.config_params.capabilities import native_support, recommendation_allowed
 from chipcompiler.data.config_params.scope import (
     STEP_PARAMS_KEY,
-    STEP_SCOPED_CONFIG,
     ParameterStepError,
     check_parameter_step,
     is_step_scoped,
@@ -133,7 +132,7 @@ def _placement(catalog: Catalog, changes: Sequence[Change]) -> tuple[dict, str |
     if not any(change.item.scope == StepEnum.PLACEMENT.value for change in changes):
         return {}, None
     resolve = catalog.ws.placement_resolver
-    base = catalog.configs.get(STEP_SCOPED_CONFIG)
+    base = catalog.configs.get("placeopt")
     if resolve is None or not base:
         return {}, "unavailable_profile"
     try:
@@ -203,7 +202,7 @@ def _parse(catalog: Catalog, overrides: Sequence[str]) -> tuple[list[Change], li
     if not errors:
         edits = rc_edits((change.item.schema, change.value) for change in changes if change.changed)
         try:
-            validate_rc_edits(catalog.configs.get("sizer"), edits, require_active=True)
+            validate_rc_edits(catalog.configs.get("optimization"), edits, require_active=True)
         except SizerEditError as exc:
             errors.append({"key": exc.key, "code": exc.code})
     return changes, errors
@@ -339,8 +338,8 @@ def _projected_prefixes(
             continue
         if item.scope == placement:
             continue
-        if not item.scope and any(
-            target.config_key == STEP_SCOPED_CONFIG for target in item.schema.config_targets
+        if not is_step_scoped(item.schema) and any(
+            target.config_key == "placeopt" for target in item.schema.config_targets
         ):
             # A global assignment can be masked by a placement override.
             blocked.add(placement)

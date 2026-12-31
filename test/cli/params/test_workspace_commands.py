@@ -23,12 +23,13 @@ class _Flow:
 def _workspace(workspace_dir):
     parameters_path = workspace_dir / "home" / "params.toml"
     parameters_path.parent.mkdir(parents=True)
-    dreamplace_config = workspace_dir / "dreamplace_ecc.json"
-    dreamplace_config.write_text('{"target_density": 0.2}')
+    placeopt_config = workspace_dir / "placement.json"
+    placeopt_config.write_text('{"target_density": 0.2}')
     db_config = workspace_dir / "db_ecc.json"
     db_config.write_text('{"INPUT": {"thread_number": 4, "spef_path": "", "vcd_path": ""}}')
     return SimpleNamespace(
         directory=workspace_dir,
+        pending_config_resets={},
         pdk=PDK(name="ics55", version="v2"),
         parameters=Parameters(
             path=parameters_path,
@@ -39,7 +40,7 @@ def _workspace(workspace_dir):
                 "clock": "clk",
             },
         ),
-        config={"dreamplace": dreamplace_config, "db": db_config},
+        config={"placeopt": placeopt_config, "db": db_config},
         flow=SimpleNamespace(
             path=parameters_path.parent / "flow.json",
             data={
@@ -56,21 +57,21 @@ def _workspace(workspace_dir):
                     },
                     {
                         "name": "placement",
-                        "tool": "dreamplace",
+                        "tool": "placeopt",
                         "state": "Success",
                         "runtime": "",
                         "peak memory (mb)": 0,
                         "category": "PNR",
-                        "directory": "placement_dreamplace",
+                        "directory": "placement_placeopt",
                     },
                     {
                         "name": "routing",
-                        "tool": "ecc",
+                        "tool": "placeopt",
                         "state": "Success",
                         "runtime": "",
                         "peak memory (mb)": 0,
                         "category": "PNR",
-                        "directory": "routing_ecc",
+                        "directory": "routing_placeopt",
                     },
                 ],
             },

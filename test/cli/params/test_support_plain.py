@@ -12,7 +12,7 @@ from chipcompiler.cli.core.types import CommandContext, OutputMode
 from chipcompiler.data.workspace.models import Flow, Workspace
 from chipcompiler.data.workspace.paths import workspace_config_paths
 from test.analysis.quality.parameters import conftest as evidence
-from test.analysis.quality.parameters.test_consumption import _commit
+from test.analysis.quality.parameters.test_consumption import _commit_irt
 from test.cli.project import test_managed_workspace_fork_cli
 
 completed_source = test_managed_workspace_fork_cli.completed_source
@@ -102,12 +102,12 @@ def test_workspace_all_and_scoped_lists_preserve_values_and_flow(
 
 
 @pytest.mark.parametrize(("issue", "expected"), [("", "observed"), ("checksum", "unknown")])
-def test_receipt_is_bound_to_the_current_value_and_generation(
+def test_irt_receipt_is_bound_to_the_current_value_and_generation(
     parameter_workspace, plain_records, issue, expected
 ):
     key = "route.RT.-thread_number"
-    evidence_ws = parameter_workspace(explicit={key: "6"})
-    _commit(evidence_ws, issue)
+    evidence_ws = parameter_workspace(extra_steps={"routing": "ecc"}, explicit={key: "6"})
+    _commit_irt(evidence_ws, issue)
     root = evidence_ws.path
     route = workspace_config_paths(root)["routing"]
     workspace = Workspace(

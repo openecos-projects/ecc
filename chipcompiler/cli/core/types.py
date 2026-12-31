@@ -30,6 +30,12 @@ class CommandContext:
     # True when invoked with ``--no-wait`` so downstream project/manifest reads never block.
     no_wait: bool = False
 
+    @property
+    def config_read_error(self) -> str | None:
+        if self.config is not None and self.config._toml_error:
+            return f"invalid ecc.toml: {self.config._toml_error}"
+        return self.config_error
+
 
 @dataclass(frozen=True)
 class CommandResult:

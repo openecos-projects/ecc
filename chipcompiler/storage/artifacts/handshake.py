@@ -19,6 +19,7 @@ from chipcompiler.data.handshake.messages import (
     StepResponse,
     UpstreamResponse,
 )
+from chipcompiler.data.signoff.lineage import original_outputs, response_paths
 from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.storage.artifacts.lineage import local_response
 from chipcompiler.storage.generation.verify import (
@@ -279,3 +280,41 @@ def resolve_verified_upstream_artifact(
 def clear_response(step_directory: Path) -> None:
     """Remove a previous response so a crashed run cannot leave it behind."""
     (step_directory / RSP_FILE).unlink(missing_ok=True)
+
+
+def verify_generation_outputs(
+    step_directory: Path, name: str, link: UpstreamResponse, *, copy_to: Path | None = None
+) -> None:
+    """Verify the accepted outputs, optionally streaming them into a staged workspace."""
+    head = read_generation_head(step_directory, expected_step_id=name)
+    if (
+        head is None
+        or head.active_generation_id != link.attempt_id
+        or head.manifest_sha256 != link.manifest_sha256
+    ):
+        raise ValueError(f"Cannot verify committed head for {name}")
+    response = load_verified_response(
+        step_directory,
+        expected_step=name,
+        expected_attempt_id=link.attempt_id,
+        expected_manifest_sha256=link.manifest_sha256,
+        require_success=True,
+        require_committed=True,
+    )
+    if response is None or not original_outputs(response_paths(response), step_directory):
+        raise ValueError(f"Cannot verify committed response for {name}")
+    generation, manifest = verify_generation_head_and_manifest(step_directory, head)
+    for entry in manifest.files:
+        if not entry.relative_path.startswith("output/"):
+            continue
+        if copy_to is None:
+            verify_artifact_entry_file(generation, head.active_generation_id, entry)
+            continue
+        destination = copy_to / entry.relative_path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with destination.open("xb") as sink:
+            try:
+                verify_artifact_entry_file(generation, head.active_generation_id, entry, sink=sink)
+            except WorkspaceError:
+                destination.unlink()
+                raise

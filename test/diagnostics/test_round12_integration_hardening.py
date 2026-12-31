@@ -1,7 +1,5 @@
 """Round-12 native filesystem, race, provenance, rollback, and arbitration hardening tests."""
 
-from __future__ import annotations
-
 import json
 import shutil
 import sys
@@ -15,7 +13,7 @@ import pytest
 from chipcompiler.data import EccStep, OriginDesign, StateEnum, Workspace
 from chipcompiler.data.flow.build import build_dynamic_flow_data
 from chipcompiler.data.flow.document import FlowDocument
-from chipcompiler.data.flow.ledger import save_ledger
+from chipcompiler.data.flow.ledger import invalidate_step_and_suffix, save_ledger
 from chipcompiler.data.handshake import (
     DesignFiles,
     ResponseStatus,
@@ -46,7 +44,6 @@ from chipcompiler.engine.rerun import run_only, selected_step_names
 from chipcompiler.engine.step.managed import InvocationSpec, ProcessManagedToolRunner
 from chipcompiler.engine.step.process import _attach_d5_arbitration, run_step_worker
 from chipcompiler.engine.storage.generations import GenerationCommitError, GenerationStore
-from chipcompiler.tools.ecc_sizer.subflow import SizerSubFlow
 from chipcompiler.tools.protocol import StepReport
 
 
@@ -372,19 +369,14 @@ def test_r11_04_and_r11_05_caller_rollback_concurrent_head_and_fabricated_pointe
     assert "run_id" not in flow.workspace.flow.data
     monkeypatch.undo()
 
-    # R11-04 #1: Sizer subflow callback returning False rolls back ledger AND in-memory stages!
-    sizer_step = EccStep(name="synthesis", tool="ecc", directory=step_dir)
-    sizer_step.subflow.path = step_dir / "subflow.json"
-    sizer_step.subflow.path.write_text(json.dumps({"steps": [{"name": "old"}]}), encoding="utf-8")
-    sub = SizerSubFlow(flow.workspace, sizer_step)
-    sub.workspace_step.subflow.steps = [{"name": "old"}]
+    # A failed locked commit restores the previous ledger in memory and on disk.
     _steps()[0]["state"] = StateEnum.Success.value
     assert save_ledger(flow.workspace.flow) is True
-    monkeypatch.setattr(sub, "save", lambda: False)
-    with pytest.raises(RuntimeError, match="Failed to persist"):
-        sub.build_sub_flow()
+    assert not invalidate_step_and_suffix(
+        flow.workspace.flow, "synthesis", "ecc", on_locked_commit=lambda: False
+    )
     assert _steps()[0]["state"] == StateEnum.Success.value
-    assert sub.workspace_step.subflow.steps == [{"name": "old"}]
+    assert json.loads(flow.workspace.flow.path.read_text())["steps"] == _steps()
 
     # R11-05 #1: Fabricated complete pointer with NO backing Head rejected on ordinary save_ledger!
     _steps()[0]["active_generation_id"] = "fake_g1"
@@ -430,27 +422,27 @@ def test_r11_06_skipped_dependency_invalidates_downstream_across_all_selectors(t
     ledger = cast(
         "dict[str, Any]",
         build_dynamic_flow_data(
-            {"start_step": "placement", "end_step": "diff_sizing", "skip_steps": []}
+            {"start_step": "placement", "end_step": "routing", "skip_steps": []}
         ),
     )
     pl_rec = next(s for s in ledger["steps"] if s["name"] == "placement")
-    do_rec = next(s for s in ledger["steps"] if s["name"] == "diff_opt")
-    ds_rec = next(s for s in ledger["steps"] if s["name"] == "diff_sizing")
+    cts_rec = next(s for s in ledger["steps"] if s["name"] == "cts")
+    route_rec = next(s for s in ledger["steps"] if s["name"] == "routing")
 
     pl_dir = ws_dir / recorded_step_directory(pl_rec)
-    ds_dir = ws_dir / recorded_step_directory(ds_rec)
+    route_dir = ws_dir / recorded_step_directory(route_rec)
     pl_dir.mkdir(parents=True)
-    ds_dir.mkdir(parents=True)
+    route_dir.mkdir(parents=True)
 
     pl_store = GenerationStore(pl_dir, "placement")
     s1 = pl_store.prepare_staging("pl_1")
     (s1 / "p.def").write_text("P", encoding="utf-8")
     pl_c = pl_store.commit_generation("pl_1")
 
-    ds_store = GenerationStore(ds_dir, "diff_sizing")
-    s2 = ds_store.prepare_staging("ds_1")
+    route_store = GenerationStore(route_dir, "routing")
+    s2 = route_store.prepare_staging("route_1")
     (s2 / "d.def").write_text("D", encoding="utf-8")
-    ds_c = ds_store.commit_generation("ds_1", upstream_generation_ids={"diff_opt": "oldopt"})
+    route_c = route_store.commit_generation("route_1", upstream_generation_ids={"cts": "old_cts"})
 
     pl_rec.update(
         {
@@ -459,17 +451,17 @@ def test_r11_06_skipped_dependency_invalidates_downstream_across_all_selectors(t
             "manifest_sha256": pl_c.head.manifest_sha256,
         }
     )
-    do_rec["state"] = StateEnum.Skipped.value
-    ds_rec.update(
+    cts_rec["state"] = StateEnum.Skipped.value
+    route_rec.update(
         {
             "state": StateEnum.Success.value,
-            "active_generation_id": ds_c.generation_id,
-            "manifest_sha256": ds_c.head.manifest_sha256,
+            "active_generation_id": route_c.generation_id,
+            "manifest_sha256": route_c.head.manifest_sha256,
         }
     )
     (ws_dir / "home" / "flow.json").write_text(json.dumps(ledger), encoding="utf-8")
     (ws_dir / "home" / "params.toml").write_text(
-        'schema_version = 4\n\n[flow]\nstart = "placement"\nend = "diff_sizing"\n',
+        'schema_version = 4\n\n[flow]\nstart = "placement"\nend = "routing"\n',
         encoding="utf-8",
     )
 
@@ -477,9 +469,9 @@ def test_r11_06_skipped_dependency_invalidates_downstream_across_all_selectors(t
     flow = EngineFlow(ws)
     flow.workspace.flow.path = ws_dir / "home" / "flow.json"
     flow.workspace.flow.data = cast("FlowDocument", ledger)
-    assert selected_step_names(flow) == ["diff_sizing"]
-    assert selected_step_names(flow, through="diff_sizing") == ["diff_sizing"]
-    assert selected_step_names(flow, only="diff_sizing") == ["diff_sizing"]
+    assert selected_step_names(flow) == ["routing"]
+    assert selected_step_names(flow, through="routing") == ["routing"]
+    assert selected_step_names(flow, only="routing") == ["routing"]
     assert classify_workspace(ws_dir).outcome == "resume"
 
     called: list[list[str]] = []
@@ -498,10 +490,10 @@ def test_r11_06_skipped_dependency_invalidates_downstream_across_all_selectors(t
     flow.run_steps = (  # type: ignore[method-assign]
         lambda *, steps, **_k: (called.append([s.name for s in steps]), True)[1]
     )
-    res_only = run_only(flow, "diff_sizing")
+    res_only = run_only(flow, "routing")
     assert res_only.ok is True
-    assert res_only.executed == ("diff_sizing",)
-    assert called == [["diff_sizing"]]
+    assert res_only.executed == ("routing",)
+    assert called == [["routing"]]
 
 
 def test_r11_07_r11_08_precommitted_rsp_mismatch_and_malformed_or_nested_stop_evidence(

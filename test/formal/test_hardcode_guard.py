@@ -19,16 +19,11 @@ from pathlib import Path
 
 import chipcompiler
 from chipcompiler.data.step import STEP_DIRECTORIES
-from chipcompiler.data.types import SkippableStepEnum, ToolName
+from chipcompiler.data.types import ToolName
 
 _PACKAGE_ROOT = Path(chipcompiler.__file__).resolve().parent
 
-_STEP_DIRECTORY_LITERALS = frozenset(
-    {
-        *STEP_DIRECTORIES.values(),
-        f"{SkippableStepEnum.TIMING_OPT.value}_{ToolName.SIZER.value}",
-    }
-)
+_STEP_DIRECTORY_LITERALS = frozenset(STEP_DIRECTORIES.values())
 
 _ARTIFACT_OWNERS = {
     "qor_summary.json": {"tools/ecc/builder.py", "tools/yosys/builder.py"},

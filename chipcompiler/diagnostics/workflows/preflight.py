@@ -7,7 +7,6 @@ from pathlib import Path
 
 from chipcompiler.data.flow.plan import PlannedStep
 from chipcompiler.data.flow.policy import FlowInputStepError, is_skipped_record
-from chipcompiler.data.types import ToolName
 from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.diagnostics.core.findings import Checks, finding
 from chipcompiler.diagnostics.core.model import make_action
@@ -46,10 +45,6 @@ def readiness(
     if not names:
         return
     first = names[0]
-    path_problem = run.whitespace_path_problem(None, None, str(path), selected_steps=steps)
-    if path_problem:
-        step = next(s.name for s in steps if s.tool == ToolName.SIZER.value)
-        checks.report("plan", finding("workspace_path_whitespace", path_problem, step=step))
     seen_tools = set()
     for step in steps:
         if step.tool not in seen_tools:

@@ -107,9 +107,10 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         "Target placement density",
         range=(0.1, 1.0),
         example="0.65",
-        config_target=ConfigTarget("dreamplace", ("target_density",)),
+        config_target=ConfigTarget("placeopt", ("target_density",)),
         pdk_variants={"sg13g2": PdkVariant(0.65)},
         fork=True,
+        step_scoped=True,
         quality_topics=("capacity",),
     ),
     ParamSchema(
@@ -122,9 +123,10 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         "Horizontal cell padding in placement site widths",
         range=(0, 64),
         example="2",
-        config_target=ConfigTarget("dreamplace", ("cell_padding_sites",)),
+        config_target=ConfigTarget("placeopt", ("cell_padding_sites",)),
         pdk_variants={"sg13g2": PdkVariant(0)},
         fork=True,
+        step_scoped=True,
         quality_topics=("capacity",),
     ),
     ParamSchema(
@@ -140,7 +142,7 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         config_target=ConfigTarget("routing", ("RT", "-bottom_routing_layer")),
         extra_config_targets=(
             ConfigTarget("db", ("LayerSettings", "routing_layer_1st")),
-            ConfigTarget("dreamplace", ("gpugr_bottom_routing_layer",)),
+            ConfigTarget("placeopt", ("gpugr_bottom_routing_layer",)),
         ),
         pdk_variants={
             "sg13g2": PdkVariant("Metal2", ("Metal1", "Metal2", "Metal3", "Metal4", "Metal5"))
@@ -159,7 +161,7 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         None,
         example="MET5",
         config_target=ConfigTarget("routing", ("RT", "-top_routing_layer")),
-        extra_config_targets=(ConfigTarget("dreamplace", ("gpugr_top_routing_layer",)),),
+        extra_config_targets=(ConfigTarget("placeopt", ("gpugr_top_routing_layer",)),),
         pdk_variants={"sg13g2": PdkVariant("Metal5", ("Metal2", "Metal3", "Metal4", "Metal5"))},
         fork=True,
         quality_topics=("routing",),
@@ -351,7 +353,7 @@ class ResolvedParam:
     default: object
     source: str
     schema: ParamSchema
-    #: The step of a step-scoped (DreamPlace) value; ``None`` for the parameter itself.
+    #: The step of a step-scoped (PlaceOpt) value; ``None`` for the parameter itself.
     step: str | None = None
 
     @property
@@ -435,7 +437,7 @@ def build_backend_overrides(resolved, *, include_defaults: bool = False):
 def build_config_overrides(resolved):
     """The workspace config patch of the explicit *resolved* values.
 
-    Step-scoped (DreamPlace) values never patch the workspace baseline: each
+    Step-scoped (PlaceOpt) values never patch the workspace baseline: each
     step replays its own values (:func:`config_patch` in ``step_config_patch``).
     """
     return config_patch(item for item in resolved if not is_step_scoped(item.schema))
@@ -539,7 +541,7 @@ def parse_toml_params(params_table, pdk: str | None = None):
             except ValueError as exc:
                 errors.append(str(exc))
                 return
-            value_errors = validate_value(parsed, schema, pdk)
+            value_errors = validate_value(parsed, schema, pdk, check_files=False)
             if value_errors:
                 errors.extend(value_errors)
                 return
@@ -553,7 +555,7 @@ def parse_toml_params(params_table, pdk: str | None = None):
 
     for group, value in params_table.items():
         if group == STEP_TABLE and isinstance(value, dict):
-            # [params.step.<step>.<group>] holds step-scoped (DreamPlace) values.
+            # [params.step.<step>.<group>] holds step-scoped (PlaceOpt) values.
             for step, table in value.items():
                 if not isinstance(table, dict):
                     errors.append(f"[params.step.{step}] must be a table")

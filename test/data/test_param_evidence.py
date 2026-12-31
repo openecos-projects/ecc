@@ -15,7 +15,7 @@ from chipcompiler.params import (
     write_step_parameter_evidence,
 )
 from chipcompiler.params.evidence import build_step_parameter_record
-from chipcompiler.tools.ecc_dreamplace import builder as dreamplace_builder
+from chipcompiler.tools.ecc_placeopt import builder as placeopt_builder
 from test.flow_fixture import current_flow_document
 
 
@@ -33,8 +33,8 @@ def _workspace(tmp_path: Path, minimal_ics55_pdk_factory: Any, parameters: dict)
     workspace = load_workspace(str(tmp_path / "workspace"))
     assert workspace is not None
     workspace.flow.data = current_flow_document(
-        {"name": name, "tool": tool, "state": "Unstart"}
-        for name, tool in (("placement", "dreamplace"), ("diff_opt", "dreamplace"), ("cts", "ecc"))
+        {"name": name, "tool": "placeopt", "state": "Unstart"}
+        for name in ("macro_placement", "placement", "cts", "routing")
     )
     return workspace
 
@@ -59,12 +59,12 @@ def test_record_reports_value_default_and_source_per_layer(
     update_workspace_param_value(workspace, schema, 0.5, step="placement")
     assert save_parameter(workspace.parameters)
     refresh_workspace_config(workspace)
-    step = dreamplace_builder.build_step(
+    step = placeopt_builder.build_step(
         workspace, "placement", input_def=tmp_path / "in.def", input_verilog=tmp_path / "in.v"
     )
-    dreamplace_builder.write_step_config(workspace, step)
+    placeopt_builder.write_step_config(workspace, step)
 
-    record = build_step_parameter_record(workspace, "placement", "dreamplace", step.directory)
+    record = build_step_parameter_record(workspace, "placement", "placeopt", step.directory)
 
     assert _record(record, "place.target_density") == {
         "param": "place.target_density",
@@ -74,7 +74,7 @@ def test_record_reports_value_default_and_source_per_layer(
     }
     assert _record(record, "place.cell_padding_sites")["source"] == "cli"
     assert _record(record, "place.stop_overflow")["source"] == "default"
-    assert record["config"]["dreamplace"]["target_density"] == 0.5
+    assert record["config"]["placeopt"]["target_density"] == 0.5
 
 
 def test_record_covers_only_parameters_applicable_to_the_step(
@@ -82,10 +82,15 @@ def test_record_covers_only_parameters_applicable_to_the_step(
 ) -> None:
     workspace = _workspace(tmp_path, minimal_ics55_pdk_factory, default_ics55_parameters)
 
-    record = build_step_parameter_record(workspace, "cts", "ecc")
+    record = build_step_parameter_record(workspace, "cts", "placeopt")
 
     params = {item["param"] for item in record["parameters"]}
-    assert "cts.max_fanout" in params
+    assert {
+        "cts.max_fanout",
+        "legalization.num_threads",
+        "timing_opt.hold_margin",
+        "placeopt.sta_backend",
+    } <= params
     assert "place.target_density" not in params
     assert record["config"]["cts"]["max_fanout"] == "32"
 
@@ -120,16 +125,16 @@ def test_evidence_file_is_written_beside_the_step_files(
     workspace = _workspace(tmp_path, minimal_ics55_pdk_factory, default_ics55_parameters)
     step_directory = tmp_path / "step"
     step_directory.mkdir()
-    step = type("Step", (), {"name": "cts", "tool": "ecc"})()
+    step = type("Step", (), {"name": "cts", "tool": "placeopt"})()
 
     assert write_step_parameter_evidence(workspace, step, step_directory)
 
     written = json.loads((step_directory / EVIDENCE_FILE).read_text(encoding="utf-8"))
-    assert (written["step"], written["tool"]) == ("cts", "ecc")
+    assert (written["step"], written["tool"]) == ("cts", "placeopt")
 
 
 def test_evidence_failure_never_raises(tmp_path) -> None:
-    step = type("Step", (), {"name": "cts", "tool": "ecc"})()
+    step = type("Step", (), {"name": "cts", "tool": "placeopt"})()
 
     assert write_step_parameter_evidence(object(), step, tmp_path) is False
 
@@ -139,43 +144,43 @@ def test_record_lists_only_configs_the_step_consumes(
 ) -> None:
     workspace = _workspace(tmp_path, minimal_ics55_pdk_factory, default_ics55_parameters)
 
-    record = build_step_parameter_record(workspace, "routing", "ecc")
+    record = build_step_parameter_record(workspace, "routing", "placeopt")
 
-    assert set(record["config"]) == {"routing", "db"}
+    assert set(record["config"]) == {"routing", "db", "optimization"}
     assert record["config"]["routing"]["RT.-bottom_routing_layer"] == "MET2"
 
 
 def test_each_step_records_its_own_value_and_source(
     tmp_path, minimal_ics55_pdk_factory, default_ics55_parameters
 ) -> None:
-    schema = lookup_schema("place.timing_sizing_action")
+    schema = lookup_schema("place.random_seed")
     assert schema is not None
     workspace = _workspace(
         tmp_path,
         minimal_ics55_pdk_factory,
         {
             **default_ics55_parameters,
-            "step_params": {"diff_opt": {"place.timing_sizing_action": "quad"}},
-            PARAM_SOURCES_KEY: {"diff_opt:place.timing_sizing_action": "ecc.toml"},
+            "step_params": {"macro_placement": {"place.random_seed": 42}},
+            PARAM_SOURCES_KEY: {"macro_placement:place.random_seed": "ecc.toml"},
         },
     )
-    update_workspace_param_value(workspace, schema, "up", step="placement")
+    update_workspace_param_value(workspace, schema, 17, step="placement")
 
     records = {
-        step: _record(build_step_parameter_record(workspace, step, "dreamplace"), schema.param)
-        for step in ("placement", "diff_opt")
+        step: _record(build_step_parameter_record(workspace, step, "placeopt"), schema.param)
+        for step in ("placement", "macro_placement")
     }
 
     assert records == {
         "placement": {
             "param": schema.param,
-            "value": "up",
+            "value": 17,
             "default": schema.default,
             "source": "workspace",
         },
-        "diff_opt": {
+        "macro_placement": {
             "param": schema.param,
-            "value": "quad",
+            "value": 42,
             "default": schema.default,
             "source": "ecc.toml",
         },

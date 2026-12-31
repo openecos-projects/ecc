@@ -4,7 +4,7 @@ from ..artifacts.names import SYNTHETIC_TECHNOLOGY_NAME
 from .common import config_param
 
 
-def technology_file_problem(value: object) -> str | None:
+def technology_file_problem(value: object, *, check_file: bool = True) -> str | None:
     """Validate the same EMIR input at preflight and immediately before native execution."""
     if not isinstance(value, str) or not value.strip():
         return "EMIR technology file is unset."
@@ -14,7 +14,7 @@ def technology_file_problem(value: object) -> str | None:
         return "EMIR still points to the legacy workspace test file."
     if not path.is_absolute():
         return f"EMIR technology file requires an absolute path, got {value!r}."
-    if not path.is_file():
+    if check_file and not path.is_file():
         return f"EMIR technology file does not exist or is not a file at {value!r}."
     return None
 

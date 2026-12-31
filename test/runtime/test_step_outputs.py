@@ -13,8 +13,9 @@ _STEPS: list[dict[str, str]] = [
     {"name": "pre_floorplan", "tool": "ecc", "state": "Success"},
     {"name": "macro_placement", "tool": "ecc", "state": "Unstart"},
     {"name": "post_floorplan", "tool": "ecc", "state": "Unstart"},
-    {"name": "cts", "tool": "ecc", "state": "Unstart"},
-    {"name": "timing_optimization", "tool": "sizer", "state": "Unstart"},
+    {"name": "placement", "tool": "placeopt", "state": "Unstart"},
+    {"name": "cts", "tool": "placeopt", "state": "Unstart"},
+    {"name": "routing", "tool": "placeopt", "state": "Unstart"},
 ]
 
 
@@ -49,8 +50,9 @@ def test_resolves_every_committed_step_with_builder_owned_paths(tmp_path, disabl
         "pre_floorplan",
         "macro_placement",
         "post_floorplan",
+        "placement",
         "cts",
-        "timing_optimization",
+        "routing",
     ]
     by_step = {entry["step"]: entry for entry in result["steps"]}
     assert by_step["synthesis"]["tool"] == "yosys"
@@ -63,10 +65,10 @@ def test_resolves_every_committed_step_with_builder_owned_paths(tmp_path, disabl
     assert by_step["macro_placement"]["def"]["path"].endswith(
         "macro_placement_ecc/output/gcd_macro_placement.def.gz"
     )
-    assert by_step["cts"]["verilog"]["path"].endswith("cts_ecc/output/gcd_cts.v.gz")
-    assert by_step["timing_optimization"]["def"]["path"].endswith(
-        "timing_optimization_sizer/output/gcd_timing_optimization.def.gz"
-    )
+    for name in ("placement", "cts", "routing"):
+        assert by_step[name]["tool"] == "placeopt"
+        assert by_step[name]["verilog"]["path"].endswith(f"{name}_placeopt/output/gcd_{name}.v.gz")
+        assert by_step[name]["def"]["path"].endswith(f"{name}_placeopt/output/gcd_{name}.def.gz")
     assert by_step["pre_floorplan"]["state"] == "Success"
     assert by_step["cts"]["state"] == "Unstart"
 

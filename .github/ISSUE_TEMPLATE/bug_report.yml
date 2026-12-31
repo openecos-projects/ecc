@@ -92,11 +92,11 @@ body:
     id: toolchain-context
     attributes:
       label: Toolchain, PDK, and dependency context
-      description: Required for flow, EDA integration, or packaging bugs. Include PDK, Yosys, ECC-Tools, DreamPlace, KLayout, workspace/project shape, and relevant config.
+      description: Required for flow, EDA integration, or packaging bugs. Include PDK, Yosys, ECC-Tools, ECC-PlaceOpt, KLayout, workspace/project shape, and relevant config.
       placeholder: |
         PDK:
         ECC-Tools:
-        DreamPlace:
+        ECC-PlaceOpt:
         Yosys/OSS CAD Suite:
         Project/workspace:
         Relevant ecc.toml or config:

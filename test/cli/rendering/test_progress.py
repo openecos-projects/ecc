@@ -399,7 +399,7 @@ class TestRunProgressRenderer:
         r = RunProgressRenderer(buf, width_fn=lambda: 80)
         r.finish_step(
             "placement",
-            "dreamplace",
+            "placeopt",
             "incomplete",
             "0:00:00",
             "",
@@ -407,7 +407,7 @@ class TestRunProgressRenderer:
             success=False,
         )
         output = "".join(buf.written)
-        assert "x placement (dreamplace) incomplete 0:00:00\n" in output
+        assert "x placement (placeopt) incomplete 0:00:00\n" in output
         assert "  log: \n" in output
         assert "  inspect: ecc log placement --errors\n" in output
 
@@ -442,7 +442,7 @@ class TestRunProgressRenderer:
         buf = FakeTTYStderr(isatty_value=True)
         r = RunProgressRenderer(buf, width_fn=lambda: 80)
         r.running("transient log")
-        r.finish_step("placement", "dreamplace", "incomplete", "0:00:00", "", "cmd", success=False)
+        r.finish_step("placement", "placeopt", "incomplete", "0:00:00", "", "cmd", success=False)
         output = "".join(buf.written)
         assert "\r\x1b[K\nx placement" in output
 
@@ -499,7 +499,7 @@ class TestRunProgressRenderer:
     def test_finish_step_non_success_with_color(self):
         buf = FakeTTYStderr(isatty_value=True)
         r = RunProgressRenderer(buf, width_fn=lambda: 80, color=True)
-        r.finish_step("placement", "dreamplace", "incomplete", "0:00:00", "", "cmd", success=False)
+        r.finish_step("placement", "placeopt", "incomplete", "0:00:00", "", "cmd", success=False)
         output = "".join(buf.written)
         assert RED in output
 

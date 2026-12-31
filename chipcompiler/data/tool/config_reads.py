@@ -11,7 +11,7 @@ the fields, so a parameter reruns only the steps that read what it writes.
 from collections.abc import Sequence
 from typing import NamedTuple
 
-from chipcompiler.data.types import SkippableStepEnum, StepEnum, ToolName
+from chipcompiler.data.types import StepEnum, ToolName
 
 
 class ConfigRead(NamedTuple):
@@ -49,42 +49,102 @@ ECC_READS: dict[str, tuple[ConfigRead, ...]] = {
     StepEnum.ROUTING: (ConfigRead("db"), ConfigRead("routing")),
     StepEnum.DRC: (ConfigRead("db"), ConfigRead("drc")),
     StepEnum.ANTENNA_CHECK: (ConfigRead("db"),),
-    StepEnum.LEGALIZATION: (ConfigRead("db"),),
     StepEnum.FILLER: (ConfigRead("db"), ConfigRead("filler")),
     StepEnum.RCX: (ConfigRead("db"), ConfigRead("rcx")),
     StepEnum.STA: (ConfigRead("db"), ConfigRead("rcx"), ConfigRead("sta")),
     StepEnum.EMIR: (ConfigRead("db"), ConfigRead("emir")),
 }
 
-#: The workspace configs each DreamPlace step reads (``ToolModule``). A timing
-#: step hands the whole STA config to DreamPlace's native timer.
-DREAMPLACE_READS: dict[str, tuple[ConfigRead, ...]] = {
-    StepEnum.MACRO_PLACEMENT: (ConfigRead("dreamplace"), ConfigRead("macro_location")),
-    StepEnum.PLACEMENT: (ConfigRead("dreamplace"), ConfigRead("sta")),
-    SkippableStepEnum.DIFF_OPT: (ConfigRead("dreamplace"), ConfigRead("sta")),
-    StepEnum.DIFF_SIZING: (ConfigRead("dreamplace"), ConfigRead("sta")),
-    StepEnum.LEGALIZATION: (ConfigRead("dreamplace"),),
+_PLACEOPT_SHARED_OPT_READS: tuple[ConfigRead, ...] = (
+    ConfigRead("optimization", ("vt_suffixes",)),
+    ConfigRead("optimization", ("setup_stage",)),
+    ConfigRead("optimization", ("hold_stage",)),
+    ConfigRead("optimization", ("max_fanout",)),
+    ConfigRead("optimization", ("max_utilization",)),
+    *(
+        ConfigRead("optimization", ("placeopt", field))
+        for field in (
+            "sta_backend",
+            "auto_captbl",
+            "early_mode",
+            "allow_rc_fallback",
+            "captbl",
+            "early_captbl",
+            "early_res_captbl",
+            "late_temp_c",
+            "early_temp_c",
+            "dont_use",
+            "hold_margin_ns",
+            "max_fanout",
+            "max_utilization",
+        )
+    ),
+)
+
+#: The workspace configs each PlaceOpt unified step reads (``ToolModule``).
+PLACEOPT_READS: dict[str, tuple[ConfigRead, ...]] = {
+    StepEnum.MACRO_PLACEMENT: (
+        ConfigRead("db"),
+        ConfigRead("placeopt"),
+        ConfigRead("macro_location"),
+    ),
+    StepEnum.PLACEMENT: (
+        ConfigRead("db"),
+        ConfigRead("placeopt"),
+        *_PLACEOPT_SHARED_OPT_READS,
+        ConfigRead("optimization", ("placeopt", "phase2_engine")),
+        ConfigRead("optimization", ("placeopt", "phase2_max_cones")),
+        ConfigRead("optimization", ("placeopt", "enable_two_tier_hfn")),
+        ConfigRead("optimization", ("placeopt", "cone_opt_windows")),
+        ConfigRead("optimization", ("placeopt", "cone_opt_area_budget")),
+        ConfigRead("rcx", ("corners",)),
+        ConfigRead("sta"),
+        ConfigRead("routing", ("RT", "-bottom_routing_layer")),
+        ConfigRead("routing", ("RT", "-top_routing_layer")),
+    ),
+    StepEnum.CTS: (
+        ConfigRead("db"),
+        ConfigRead("cts"),
+        *_PLACEOPT_SHARED_OPT_READS,
+        ConfigRead("rcx", ("corners",)),
+        ConfigRead("sta"),
+    ),
+    StepEnum.ROUTING: (
+        ConfigRead("db"),
+        ConfigRead("routing"),
+        *_PLACEOPT_SHARED_OPT_READS,
+        ConfigRead("optimization", ("placeopt", "dr_mode")),
+        ConfigRead("optimization", ("placeopt", "enable_wcl_setup_guard")),
+        ConfigRead("rcx", ("corners",)),
+        ConfigRead("sta"),
+    ),
 }
 
-#: Preplace reads DB, VT suffixes and routing bounds. Timing optimization also
-#: reads STA Liberty, the full Sizer config and DreamPlace's legalization config.
-_PREPLACE_READS = (
-    ConfigRead("db"),
-    ConfigRead("sizer", ("vt_suffixes",)),
-    ConfigRead("routing", ("RT", "-bottom_routing_layer")),
-    ConfigRead("routing", ("RT", "-top_routing_layer")),
-)
-_TIMING_OPT_READS = (
-    ConfigRead("db"),
-    ConfigRead("sizer"),
-    ConfigRead("sta", ("liberty",)),
-    ConfigRead("routing", ("RT", "-bottom_routing_layer")),
-    ConfigRead("routing", ("RT", "-top_routing_layer")),
-    ConfigRead("dreamplace"),
-)
-SIZER_READS: dict[str, tuple[ConfigRead, ...]] = {
-    StepEnum.PREPLACE: _PREPLACE_READS,
-    SkippableStepEnum.TIMING_OPT: _TIMING_OPT_READS,
+#: Read-only fallback config reads for historical workspaces created by legacy tools.
+_LEGACY_READS: dict[str, dict[str, tuple[ConfigRead, ...]]] = {
+    "dreamplace": {
+        StepEnum.MACRO_PLACEMENT: (ConfigRead("dreamplace"), ConfigRead("macro_location")),
+        StepEnum.PLACEMENT: (ConfigRead("dreamplace"), ConfigRead("sta")),
+        "diff_opt": (ConfigRead("dreamplace"), ConfigRead("sta")),
+        "diff_sizing": (ConfigRead("dreamplace"), ConfigRead("sta")),
+        "legalization": (ConfigRead("dreamplace"),),
+    },
+    "sizer": {
+        "preplace": (
+            ConfigRead("db"),
+            ConfigRead("sizer", ("vt_suffixes",)),
+            ConfigRead("routing", ("RT", "-bottom_routing_layer")),
+            ConfigRead("routing", ("RT", "-top_routing_layer")),
+        ),
+        "timing_optimization": (
+            ConfigRead("db"),
+            ConfigRead("sizer"),
+            ConfigRead("sta", ("liberty",)),
+            ConfigRead("routing", ("RT", "-bottom_routing_layer")),
+            ConfigRead("routing", ("RT", "-top_routing_layer")),
+            ConfigRead("dreamplace"),
+        ),
+    },
 }
 
 #: LEC reads no workspace config (``ToolModule``).
@@ -107,8 +167,7 @@ YOSYS_READS: dict[str, tuple[ConfigRead, ...]] = {
 
 _READS: dict[str, dict[str, tuple[ConfigRead, ...]]] = {
     ToolName.ECC: ECC_READS,
-    ToolName.DREAMPLACE: DREAMPLACE_READS,
-    ToolName.SIZER: SIZER_READS,
+    ToolName.PLACEOPT: PLACEOPT_READS,
     ToolName.KEPLER_FORMAL: KEPLER_FORMAL_READS,
     ToolName.KLAYOUT: KLAYOUT_READS,
     ToolName.YOSYS: YOSYS_READS,
@@ -117,7 +176,12 @@ _READS: dict[str, dict[str, tuple[ConfigRead, ...]]] = {
 
 def step_config_reads(step: str, tool: str | None) -> tuple[ConfigRead, ...]:
     """Look up a built-in declaration without importing any tool package."""
-    return _READS.get(tool, {}).get(step, ()) if isinstance(tool, str) else ()
+    if not isinstance(tool, str):
+        return ()
+    reads = _READS.get(tool)
+    if reads is None:
+        reads = _LEGACY_READS.get(tool, {})
+    return reads.get(step, ())
 
 
 def step_config_keys(step: str, tool: str | None) -> tuple[str, ...]:

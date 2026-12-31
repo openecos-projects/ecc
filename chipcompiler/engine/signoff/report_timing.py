@@ -207,6 +207,33 @@ def _timing_targets(q, inputs):
     return None, None
 
 
+def _sta_frequency_unavailable(inputs: dict) -> bool:
+    """Distinguish explicit STA unavailability from legacy reports with no Fmax field."""
+    corner_sources = [JsonObject(inputs.get("sta_corner_reports"))]
+    for source in ("step_metrics", "step_summaries"):
+        stage = JsonObject(inputs.get(source)).get_obj(StepEnum.STA)
+        # Workspace feature files wrap the STA facts under a second "sta" key.
+        for facts in (stage, stage.get_obj("sta")):
+            frequency = facts.get_obj("signoff_metrics").get_obj("frequency")
+            if frequency.get("status") == "unavailable":
+                return True
+        corner_sources.append(stage.get_obj("corners"))
+
+    saw_null = False
+    for corners in corner_sources:
+        for name, payload in corners.items():
+            if name == "POST_SYNTHESIS":
+                continue
+            corner = JsonObject(payload)
+            # JSON summaries nest setup metrics, while parsed text reports use flat keys.
+            for fields in (corner.get_obj("summary").get_obj("setup"), corner):
+                if "frequency_mhz" in fields and fields["frequency_mhz"] is None:
+                    saw_null = True
+                if (fields.get_number("frequency_mhz") or 0) > 0:
+                    return False
+    return saw_null
+
+
 def _extract_timing(q, inputs, corners) -> TimingMetrics:
     target_clock_period_ns, target_frequency_mhz = _timing_targets(q, inputs)
 
@@ -298,27 +325,27 @@ def _extract_timing(q, inputs, corners) -> TimingMetrics:
     _rollup_from_corners(corners, values)
     setup_wns_ns = values["setup_wns_ns"]
 
-    fmax_mhz = q(
-        "Timing",
-        "Achieved Fmax",
-        [StepEnum.STA, StepEnum.ROUTING, StepEnum.CTS],
-        [
-            "sta_frequency_mhz",
-            "frequency_mhz",
-            "fmax",
-            "achieved_frequency",
-            "summary.setup.frequency_mhz",
-            "setup.frequency_mhz",
-            "summary.frequency_mhz",
-        ],
-    )[0]
-    if fmax_mhz is None:
-        if target_clock_period_ns is not None and setup_wns_ns is not None:
-            min_period = target_clock_period_ns - setup_wns_ns
+    sta_fmax_unavailable = _sta_frequency_unavailable(inputs)
+    fmax_mhz = None
+    if not sta_fmax_unavailable:
+        fmax_mhz = q(
+            "Timing",
+            "Achieved Fmax",
+            [StepEnum.STA, StepEnum.ROUTING, StepEnum.CTS],
+            [
+                "sta_frequency_mhz",
+                "frequency_mhz",
+                "fmax",
+                "achieved_frequency",
+                "summary.setup.frequency_mhz",
+                "setup.frequency_mhz",
+                "summary.frequency_mhz",
+            ],
+        )[0]
+        if fmax_mhz is None and target_clock_period_ns is not None:
+            min_period = target_clock_period_ns - (setup_wns_ns or 0)
             if min_period > 0:
                 fmax_mhz = round(1000 / min_period, 2)
-        elif target_clock_period_ns is not None:
-            fmax_mhz = round(1000 / target_clock_period_ns, 2)
 
     # Retarget suggestion: the same over-provision guard band as the
     # sta_suggested_frequency_mhz metric (calibration.suggested_frequency_mhz).

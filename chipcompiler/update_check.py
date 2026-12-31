@@ -13,7 +13,7 @@ from packaging.version import InvalidVersion, Version
 
 DEFAULT_CHANNEL_URLS = (
     "https://openecos-projects.github.io/ecos-installer/v1/channels/nightly.json",
-    "https://ecos-releases.oss-cn-hangzhou.aliyuncs.com/v1/channels/nightly.json",
+    "https://release.openecos.com/v1/channels/nightly.json",
 )
 CHANNEL_URL_ENV = "ECC_UPDATE_CHANNEL_URL"
 RELEASES_URL_ENV = "ECC_UPDATE_RELEASES_URL"

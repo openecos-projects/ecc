@@ -2,7 +2,7 @@
 
 from types import SimpleNamespace
 
-from chipcompiler.params import PARAM_SOURCES_KEY, WORKSPACE_PARAM_OVERRIDES_KEY
+from chipcompiler.params import PARAM_SOURCES_KEY, WORKSPACE_PARAM_OVERRIDES_KEY, lookup_schema
 from chipcompiler.params.evidence import is_untouched_default
 
 DENSITY = "place.target_density"
@@ -24,8 +24,14 @@ def test_a_value_a_layer_set_is_not_a_default_even_when_it_equals_it():
 
     assert not is_untouched_default(created, DENSITY, "placement", 0.4)
     assert not is_untouched_default(edited, DENSITY, "placement", 0.4)
-    # The setting of one step says nothing about another.
-    assert is_untouched_default(created, DENSITY, "legalization", 0.4)
+
+
+def test_a_placement_override_leaves_the_macro_seed_at_its_default():
+    seed = lookup_schema("place.random_seed")
+    assert seed is not None
+    created = _workspace(**{PARAM_SOURCES_KEY: {f"placement:{seed.param}": "cli"}})
+    assert not is_untouched_default(created, seed.param, "placement", seed.default)
+    assert is_untouched_default(created, seed.param, "macro_placement", seed.default)
 
 
 def test_another_value_than_the_default_was_chosen_whatever_the_recorded_source():

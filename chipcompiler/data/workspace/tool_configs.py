@@ -120,9 +120,9 @@ def write_missing_tool_configs(workspace: "Workspace") -> None:
         else:
             shutil.copy2(source, destination)
 
-    for key in ("dreamplace", "sizer"):
+    placeopt_configs_dir = root_dir / "tools" / "ecc_placeopt" / "configs"
+    for key in ("placeopt", "optimization"):
         destination = workspace.config[key]
         if destination.exists():
             continue
-        tool_configs_dir = root_dir / "tools" / f"ecc_{key}" / "configs"
-        json_write(destination, tool_config(tool_configs_dir, destination.name, workspace.pdk))
+        json_write(destination, tool_config(placeopt_configs_dir, destination.name, workspace.pdk))

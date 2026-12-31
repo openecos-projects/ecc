@@ -10,7 +10,7 @@ from chipcompiler.analysis.quality.comparison.provenance import unavailable
 from chipcompiler.analysis.quality.measurements import POWER, measure
 from chipcompiler.analysis.quality.project import Project
 from chipcompiler.analysis.quality.report import Query, quality_report
-from chipcompiler.data.types import SkippableStepEnum, ToolName
+from chipcompiler.data.types import ToolName
 
 
 def measured_step(workspace, step, items):
@@ -59,10 +59,19 @@ def test_active_measurements_from_distinct_stages_have_no_delta(chip_project):
     assert unavailable(early, final)["active_std_cell_area"] == "metric_context_changed"
 
 
-@pytest.mark.parametrize("tool", [ToolName.SIZER.value, "custom"])
-def test_tool_actions_are_descriptive_only(chip_project, tool):
+@pytest.mark.parametrize(
+    ("name", "tool", "prefix"),
+    [
+        ("placement", ToolName.PLACEOPT, "placement"),
+        ("cts", ToolName.PLACEOPT, "cts"),
+        ("routing", ToolName.PLACEOPT, "routing"),
+        ("routing", "custom", None),
+        ("timing_optimization", "sizer", "sizer"),
+        ("timing_optimization", "custom", None),
+    ],
+)
+def test_tool_actions_are_descriptive_only(chip_project, name, tool, prefix):
     root, add = chip_project
-    name = SkippableStepEnum.TIMING_OPT.value
     ws = add(steps=(name,))
     for doc in (
         "home/flow.json",
@@ -86,15 +95,15 @@ def test_tool_actions_are_descriptive_only(chip_project, tool):
     metrics = measure(Project(root).workspace("base"))
     assert metrics.values == (
         {
-            "sizer_added_instances": 6,
-            "sizer_removed_instances": 0,
-            "sizer_changed_masters": 7,
+            f"{prefix}_added_instances": 6,
+            f"{prefix}_removed_instances": 0,
+            f"{prefix}_changed_masters": 7,
         }
-        if tool == ToolName.SIZER
+        if prefix
         else {}
     )
     with pytest.raises(ValueError):
-        parse_goals(["sizer_added_instances"], [])
+        parse_goals([f"{prefix or name}_added_instances"], [])
 
 
 def test_wrong_units_count_and_power_cannot_supply_a_measurement(chip_project):

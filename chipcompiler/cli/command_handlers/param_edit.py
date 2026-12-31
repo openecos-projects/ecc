@@ -149,7 +149,7 @@ def workspace_rows(
     for schema in list_schemas():
         if schema.pdk_target is not None:
             continue
-        # A step-scoped (DreamPlace) parameter gets one row per declared step.
+        # A step-scoped parameter gets one row per declared step.
         scopes = schema.steps if is_step_scoped(schema) else (None,)
         for scope in scopes:
             try:

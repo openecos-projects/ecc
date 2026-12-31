@@ -6,6 +6,7 @@ from chipcompiler.cli import main as cli_main
 from chipcompiler.cli.inspection import env_probe
 from chipcompiler.cli.inspection.env_probe import FAIL, PASS, ProbeResult
 from chipcompiler.cli.inspection.env_probe import probe_environment as real_probe_environment
+from chipcompiler.tools.ecc_placeopt import utility as placeopt
 
 
 def _patch_probes(monkeypatch, results_by_component, *, slang_called=None):
@@ -192,17 +193,17 @@ class TestDoctorCommand:
         assert summary["failed"] == "0"  # optional failure never inflates `failed`
         assert summary["attention"] == "1"
 
-    def test_doctor_sizer_failure_exits_nonzero(
+    def test_doctor_placeopt_failure_exits_nonzero(
         self, tmp_path, capsys, monkeypatch, create_cli_project, plain_records
     ):
         project_dir = create_cli_project()
         monkeypatch.setattr(
             "chipcompiler.cli.inspection.env_probe.ALL_COMPONENTS",
-            ("sizer",),
+            ("placeopt",),
         )
         _patch_probes(
             monkeypatch,
-            {"sizer": ProbeResult("sizer", FAIL, remediation="install sizer")},
+            {"placeopt": ProbeResult("placeopt", FAIL, remediation="install placeopt")},
         )
 
         rc = cli_main.run(["doctor", "--project", project_dir, "--plain"])
@@ -213,28 +214,32 @@ class TestDoctorCommand:
         assert records[0]["failed"] == "1"
         assert records[1]["required"] == "true"
 
-    def test_sizer_probe_is_required(self, monkeypatch):
-        monkeypatch.setattr(
-            "chipcompiler.tools.ecc_sizer.utility.is_sizer_runtime_exist",
-            lambda: False,
+    def test_placeopt_probe_requires_binary(self, monkeypatch):
+        monkeypatch.setattr(placeopt, "find_placeopt_binary", lambda: None)
+        assert env_probe.probe_placeopt() == ProbeResult(
+            "placeopt",
+            FAIL,
+            remediation=(
+                "Install ecc-placeopt or set ECC_PLACEOPT_BINARY / CHIPCOMPILER_ECC_PLACEOPT_ROOT."
+            ),
         )
 
-        result = env_probe.probe_sizer()
-
-        assert result.status == FAIL
-        assert result.required is True
-
-    def test_sizer_probe_requires_binary_and_runtime(self, monkeypatch):
-        monkeypatch.setattr("chipcompiler.tools.ecc_sizer.utility.is_eda_exist", lambda: False)
-        monkeypatch.setattr(
-            "chipcompiler.tools.ecc_sizer.utility.is_sizer_runtime_exist",
-            lambda: True,
+    def test_placeopt_probe_reports_capabilities(self, monkeypatch):
+        binary = Path("/opt/bin/ecc-placeopt")
+        monkeypatch.setattr(placeopt, "find_placeopt_binary", lambda: binary)
+        capabilities = placeopt.PlaceOptCapabilities(
+            version="1.2", profile="cpu", sta_backends=("ista_inc",)
         )
+        monkeypatch.setattr(placeopt, "probe_capabilities", lambda path: capabilities)
 
-        result = env_probe.probe_sizer()
-
-        assert result.status == FAIL
-        assert result.required is True
+        assert env_probe.static_probe("placeopt") == ProbeResult(
+            "placeopt", PASS, detail=str(binary)
+        )
+        assert env_probe.probe_placeopt() == ProbeResult(
+            "placeopt",
+            PASS,
+            detail=f"{binary} version=1.2 profile=cpu sta_backends=ista_inc cuda_enabled=False",
+        )
 
     def test_doctor_without_project_skips_pdk(self, tmp_path, capsys, monkeypatch, plain_records):
         monkeypatch.chdir(tmp_path)
@@ -429,66 +434,30 @@ class TestRunPreflight:
             "chipcompiler.rtl2gds.builder.build_syn_sta_flow",
             lambda: [("synthesis", "yosys", "Unstart")],
         )
-        monkeypatch.setattr(
-            "chipcompiler.rtl2gds.builder.build_rtl2gds_flow",
-            lambda *, skip=(), lec_engine=None, **_: [
-                ("synthesis", "yosys", "Unstart"),
-                ("floorplan", "ecc", "Unstart"),
-                ("placement", "dreamplace", "Unstart"),
-                ("timing_optimization", "sizer", "Unstart"),
-            ],
-        )
-
-        # The mapping derives components from the chain's own tools: a
-        # Yosys-only stub chain needs Yosys, not an unconditional ecc-tools.
         assert env_probe.probe_components_for_preset("syn_sta") == ("yosys",)
         assert env_probe.probe_components_for_preset("rtl2gds") == (
             "ecc-tools",
             "yosys",
-            "dreamplace",
-            "sizer",
+            "placeopt",
+            "kepler-formal",
         )
 
-    def test_preflight_resolves_components_from_filtered_steps(
-        self, tmp_path, create_cli_project, monkeypatch
-    ):
-        """Skipping a step removes its tool from the preflight probe set."""
+    def test_preflight_resolves_components_from_filtered_steps(self, monkeypatch):
         from chipcompiler.cli.command_handlers.project import _preflight_environment
 
-        monkeypatch.setattr(
-            "chipcompiler.rtl2gds.builder.build_rtl2gds_flow",
-            lambda *, skip=(), lec_engine=None, **_: [
-                (step, tool, "Unstart")
-                for step, tool, _state in [
-                    ("synthesis", "yosys", "Unstart"),
-                    ("diff_opt", "dreamplace", "Unstart"),
-                    ("floorplan", "ecc", "Unstart"),
-                    ("timing_optimization", "sizer", "Unstart"),
-                ]
-                if step not in set(skip)
-            ],
-        )
-        seen = {}
-        monkeypatch.setattr(
-            "chipcompiler.cli.inspection.env_probe.probe_components_for_steps",
-            lambda steps: seen.setdefault(
-                "tools", tuple(sorted({tool for _step, tool, _state in steps}))
-            ),
-        )
-        monkeypatch.setattr(
-            "chipcompiler.cli.inspection.env_probe.probe_environment",
-            lambda components, **kwargs: [],
-        )
+        seen = []
 
-        # No policy: the default skips diff_opt; no flow_config: probe the
-        # preset filtered by that default.
+        def probe(components, **kwargs):
+            seen.append(components)
+            return []
+
+        monkeypatch.setattr(env_probe, "probe_environment", probe)
         _preflight_environment("rtl2gds", None, None)
-        assert seen["tools"] == ("ecc", "sizer", "yosys")
-
-        # Skipping timing_optimization removes the sizer probe.
-        seen.clear()
-        _preflight_environment("rtl2gds", None, {"skip_steps": ["timing_optimization"]})
-        assert "sizer" not in seen["tools"]
+        _preflight_environment("rtl2gds", None, {"skip_steps": ["post_route_lec"]})
+        assert seen == [
+            ("ecc-tools", "yosys", "placeopt", "kepler-formal"),
+            ("ecc-tools", "yosys", "placeopt"),
+        ]
 
     def test_workspace_run_preflights_selected_steps(
         self, tmp_path, monkeypatch, create_cli_project, create_flow_json, minimal_ics55_pdk_factory
@@ -517,7 +486,7 @@ class TestRunPreflight:
             validate=lambda: None,
         )
         flow_data = current_flow_document(
-            [{"name": "placement", "tool": "ecc", "state": "Unstart"}]
+            [{"name": "placement", "tool": "placeopt", "state": "Unstart"}]
         )
         monkeypatch.setattr(
             "chipcompiler.storage.workspace.load_workspace",
@@ -532,7 +501,7 @@ class TestRunPreflight:
                 self.workspace_steps = [
                     SimpleNamespace(
                         name="placement",
-                        tool="ecc",
+                        tool="placeopt",
                         input=StepInput(),
                         output=OutputPaths(),
                     )
@@ -580,7 +549,7 @@ class TestRunPreflight:
         rc = cli_main.run(["run", "--project", project_dir, "--workspace", "ws", "--resume"])
 
         assert rc == 0
-        assert seen["components"] == ("ecc-tools",)
+        assert seen["components"] == ("placeopt",)
 
 
 def _capture_preset(seen):

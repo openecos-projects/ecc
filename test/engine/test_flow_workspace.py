@@ -1,13 +1,13 @@
 import json
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
 from chipcompiler.data import (
     EccOutput,
     EccStep,
-    SkippableStepEnum,
     StateEnum,
     StepEnum,
     SubflowState,
@@ -65,7 +65,7 @@ def test_check_step_result_placement_only_requires_def_and_verilog(tmp_path):
     verilog_file.write_text("", encoding="utf-8")
     step = EccStep(
         name=StepEnum.PLACEMENT.value,
-        tool="dreamplace",
+        tool="placeopt",
         output=EccOutput(
             def_=def_file,
             verilog=verilog_file,
@@ -87,14 +87,25 @@ def test_check_step_result_placement_only_requires_def_and_verilog(tmp_path):
     assert EngineFlow(Workspace(directory=tmp_path)).check_step_result(step) is False
 
 
-def test_check_step_result_timing_opt_does_not_require_gds(tmp_path):
+@pytest.mark.parametrize("state", [StateEnum.Success, StateEnum.Incomplete])
+def test_placeopt_releases_the_engine_database_after_a_step(tmp_path, state):
+    flow = EngineFlow(Workspace(directory=tmp_path))
+    database = Mock()
+    flow.engine_db = database
+    flow.clear_db_engine_after_step(EccStep(name="cts", tool="placeopt"), state)
+    database.close.assert_called_once_with()
+    assert flow.engine_db is None
+
+
+def test_check_step_result_cts_does_not_require_gds(tmp_path):
     (tmp_path / "gcd.def").write_text("")
     (tmp_path / "gcd.v").write_text("")
     step = EccStep(
-        name=SkippableStepEnum.TIMING_OPT.value,
+        name=StepEnum.CTS.value,
+        tool="placeopt",
         output=EccOutput(def_=tmp_path / "gcd.def", verilog=tmp_path / "gcd.v"),
     )
-    # gds intentionally absent; timing-opt result must still succeed.
+    # gds intentionally absent; CTS result must still succeed.
     assert EngineFlow(Workspace(directory=tmp_path)).check_step_result(step) is True
 
 

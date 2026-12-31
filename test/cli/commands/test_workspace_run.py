@@ -12,8 +12,8 @@ from test.flow_fixture import step_fields
 PLACEMENT_CRASH = {
     "kind": "tool_crash",
     "summary": "Segmentation fault (core dumped)",
-    "message": "placement(dreamplace) worker exited with code -11.",
-    "log": "06_placement_dreamplace/log/placement.log",
+    "message": "placement(placeopt) worker exited with code -11.",
+    "log": "05_placement_placeopt/log/placement.log",
     "evidence": [{"line": 812, "level": "crash", "text": "Segmentation fault (core dumped)"}],
 }
 
@@ -353,7 +353,7 @@ class TestWorkspaceRun:
             "failed_step": "placement",
             "failure_kind": "tool_crash",
             "reason": "Segmentation fault (core dumped)",
-            "reason_log": "06_placement_dreamplace/log/placement.log:812",
+            "reason_log": "05_placement_placeopt/log/placement.log:812",
             "log_cmd": (
                 f"ecc log placement --project {workspace_mocks.project} --workspace workspace"
             ),
@@ -458,6 +458,8 @@ class TestWorkspaceRun:
     @pytest.mark.parametrize(
         "argv,error",
         [
+            (["--workspace", "w", "--resume", "--overwrite"], "selector_conflict"),
+            (["--workspace", "w", "--only", "cts", "--overwrite"], "selector_conflict"),
             (["--workspace", "w", "--resume", "--only", "placement"], "selector_conflict"),
             (["--workspace", "w", "--from", "placement", "--only", "cts"], "selector_conflict"),
             (["--workspace", "w", "--from", "placement", "--resume"], "selector_conflict"),

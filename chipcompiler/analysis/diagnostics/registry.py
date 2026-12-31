@@ -1,6 +1,7 @@
 from typing import Protocol
 
 from chipcompiler.data.step.failure_types import Cause
+from chipcompiler.data.types import StepEnum
 
 from . import physical
 from .context import StepDiagnosticContext
@@ -34,20 +35,24 @@ def _cts(step: str, context: StepDiagnosticContext) -> Cause | None:
     return _cts_errors(step, context)
 
 
-_cts_errors = _patterns(*physical.CTS)
+_cts_errors = _patterns(*physical.CTS, *physical.LEGAL, *physical.PLACEOPT)
 
 RULES: dict[str, StepDiagnosticRule] = {
     "synthesis": _patterns(*physical.SYNTHESIS),
     "pre_floorplan": _patterns(*physical.FLOORPLAN),
-    "macro_placement": _patterns(*physical.MACRO_PLACEMENT, *physical.FLOORPLAN),
+    StepEnum.MACRO_PLACEMENT: _patterns(
+        *physical.MACRO_PLACEMENT, *physical.FLOORPLAN, *physical.PLACEOPT
+    ),
     "post_floorplan": _patterns(*physical.POST, *physical.FLOORPLAN),
+    StepEnum.PLACEMENT: _patterns(*physical.PLACEMENT, *physical.LEGAL, *physical.PLACEOPT),
+    StepEnum.CTS: _cts,
+    StepEnum.ROUTING: _patterns(*physical.ROUTING, *physical.LEGAL, *physical.PLACEOPT),
+    # Read historical evidence under its original step name.
     "preplace": _patterns(*physical.SIZER),
     "timing_optimization": _patterns(*physical.SIZER),
-    "placement": _patterns(*physical.PLACEMENT),
+    "diff_opt": _patterns(*physical.PLACEMENT),
     "diff_sizing": _patterns(*physical.PLACEMENT),
     "legalization": _patterns(*physical.LEGAL),
-    "cts": _cts,
-    "routing": _patterns(*physical.ROUTING),
     "filler": _patterns(*physical.FILLER),
     **dict.fromkeys(("drc", "lvs", "sta", "rcx", "harden"), signoff),
 }

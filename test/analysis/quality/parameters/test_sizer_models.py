@@ -1,4 +1,4 @@
-"""Sizer model constraints apply to the complete edit, independent of key order."""
+"""PlaceOpt model constraints apply to the complete edit, independent of key order."""
 
 import json
 
@@ -38,7 +38,7 @@ def _workspace(create, mode, *, pair=PAIR, model=MODEL):
             }
         )
     ws = create(explicit=explicit)
-    path = workspace_config_paths(ws.path)["sizer"]
+    path = workspace_config_paths(ws.path)["optimization"]
     path.write_text(json.dumps({"hold_stage": hold}))
     return ws
 

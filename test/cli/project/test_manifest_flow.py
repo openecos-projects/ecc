@@ -39,8 +39,8 @@ def _config(project_dir, flow_extra=""):
     [
         # project.json still lists LEC as a step: keeping it runs lec@synthesis.
         ([], "", ["lec@synthesis"]),
-        (["diff_opt"], "", ["lec@synthesis"]),
-        (["lec", "diff_opt"], "", None),
+        (["cts"], "", ["lec@synthesis"]),
+        (["lec", "cts"], "", None),
         # An undeclared policy skipped the LEC by default.
         (None, "", None),
         # ecc.toml's skip_steps replaces the entry's policy.

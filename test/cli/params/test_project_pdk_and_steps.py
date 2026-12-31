@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from chipcompiler.cli import main as cli_main
 
 
@@ -13,8 +15,8 @@ class TestProjectParameterPdkAndSteps:
             [
                 "param",
                 "set",
-                "diff_opt:place.timing_sizing_action",
-                "quad",
+                "timing_opt.hold_margin",
+                "0.25",
                 "--project",
                 project_dir,
             ]
@@ -22,22 +24,40 @@ class TestProjectParameterPdkAndSteps:
 
         assert rc == 0
         assert (
-            '[params.step.diff_opt.place]\ntiming_sizing_action = "quad"'
+            "[params.timing_opt]\nhold_margin = 0.25"
             in (Path(project_dir) / "ecc.toml").read_text()
         )
 
+    @pytest.mark.parametrize("step", ["cts", "routing"])
     def test_param_list_step_filter_matches_every_step_a_parameter_names(
-        self, create_cli_project, capsys, plain_records
+        self, create_cli_project, capsys, plain_records, step
     ):
         project_dir = create_cli_project()
 
         rc = cli_main.run(
-            ["param", "list", "--all", "--step", "placement", "--project", project_dir, "--plain"]
+            ["param", "list", "--all", "--step", step, "--project", project_dir, "--plain"]
         )
 
         assert rc == 0
         ids = {record["param"] for record in plain_records(capsys.readouterr().out)}
-        assert "place.timing_sizing_action" in ids
+        assert "timing_opt.hold_margin" in ids
+        assert ("legalization.cell_padding_sites" in ids) == (step == "cts")
+
+    def test_param_show_reports_the_selected_macro_engine(
+        self, create_cli_project, capsys, plain_records
+    ):
+        project = create_cli_project()
+        args = ["--project", project, "--plain"]
+        assert cli_main.run(["param", "set", "macro.engine", "placeopt", *args]) == 0
+        capsys.readouterr()
+
+        assert cli_main.run(["param", "show", "macro.engine", *args]) == 0
+        (record,) = plain_records(capsys.readouterr().out)
+        assert (record["value"], record["choices"], record["applies"]) == (
+            "placeopt",
+            "ifp, placeopt",
+            "macro_placement",
+        )
 
     def test_param_show_reports_default_and_choices_for_the_project_pdk(
         self, create_cli_project, capsys, plain_records

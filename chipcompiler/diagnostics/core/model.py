@@ -6,6 +6,8 @@ from dataclasses import asdict, dataclass
 from enum import StrEnum
 from typing import Any, Literal, NotRequired, TypedDict, cast
 
+from chipcompiler.utility.version import ecc_version
+
 from .jcs import compute_diagnostic_fingerprint, compute_security_digest_jcs
 
 DIAGNOSTIC_SCHEMA_VERSION = 2
@@ -337,7 +339,7 @@ def build_diagnostic_record(
     component: str = "ecc",
     adapter: str = "ecc_core",
     tool: str = "ecc",
-    tool_version: str = "0.1.0-alpha",
+    tool_version: str | None = None,
     rule_id: str | None = None,
     rule_version: int = 1,
     rule_maturity: Literal["experimental", "observed", "reviewed", "canonical"] = "canonical",
@@ -394,7 +396,7 @@ def build_diagnostic_record(
             "component": component,
             "adapter": adapter,
             "tool": tool,
-            "tool_version": tool_version,
+            "tool_version": tool_version if tool_version is not None else ecc_version(),
             "rule_id": rule_id or code,
             "rule_version": max(1, int(rule_version)),
             "rule_maturity": rule_maturity,

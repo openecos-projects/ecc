@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from .models import Workspace
 
 MACRO_LOCATION_MARKER: Final[str] = "# Auto-generated macro location file"
-MACRO_ENGINES: Final[frozenset[str]] = frozenset({"ifp", "dreamplace"})
+MACRO_ENGINES: Final[frozenset[str]] = frozenset({"ifp", "placeopt"})
 
 MACRO_ORIENTATIONS: Final[frozenset[str]] = frozenset(
     {"R0", "R90", "R180", "R270", "MX", "MY", "MX90", "MY90"}
@@ -34,6 +34,8 @@ def macro_engine(workspace: "Workspace") -> str:
     """Return the configured automatic macro placement engine."""
     value = workspace.parameters.data.get("macro", {}).get("engine", "ifp")
     engine = str(value).strip().lower() or "ifp"
+    if engine == "dreamplace":
+        raise ValueError("macro.engine='dreamplace' was retired; use 'ifp' (default) or 'placeopt'")
     if engine not in MACRO_ENGINES:
         raise ValueError(f"Invalid macro.engine {value!r}, expected one of {sorted(MACRO_ENGINES)}")
     return engine

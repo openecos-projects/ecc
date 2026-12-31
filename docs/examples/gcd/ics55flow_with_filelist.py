@@ -131,25 +131,20 @@ if not engine_flow.has_init():
     # Output: Final floorplan definition
     engine_flow.add_step(step=StepEnum.POST_FLOORPLAN, tool="ecc", state=StateEnum.Unstart)
 
-    # PLACEMENT step: Place cells on the die
+    # PLACEMENT step: Place and optimize cells on the die
     # Input: Synthesized netlist, floorplan
-    # Output: DEF with cell placement
-    engine_flow.add_step(step=StepEnum.PLACEMENT, tool="dreamplace", state=StateEnum.Unstart)
+    # Output: Legalized DEF with cell placement
+    engine_flow.add_step(step=StepEnum.PLACEMENT, tool="placeopt", state=StateEnum.Unstart)
 
-    # CTS step: Clock Tree Synthesis - balance clock distribution
+    # CTS step: Clock Tree Synthesis with post-CTS optimization and legalization
     # Input: Placed netlist
-    # Output: DEF with clock tree inserted
-    engine_flow.add_step(step=StepEnum.CTS, tool="ecc", state=StateEnum.Unstart)
+    # Output: Legalized DEF with clock tree inserted
+    engine_flow.add_step(step=StepEnum.CTS, tool="placeopt", state=StateEnum.Unstart)
 
-    # LEGALIZATION step: Legalize placement to match manufacturing constraints
-    # Input: DEF after CTS
-    # Output: Legalized DEF
-    engine_flow.add_step(step=StepEnum.LEGALIZATION, tool="dreamplace", state=StateEnum.Unstart)
-
-    # ROUTING step: Route all signal and power nets
+    # ROUTING step: Global + post-GR + detailed routing
     # Input: Legalized DEF
     # Output: Fully routed DEF
-    engine_flow.add_step(step=StepEnum.ROUTING, tool="ecc", state=StateEnum.Unstart)
+    engine_flow.add_step(step=StepEnum.ROUTING, tool="placeopt", state=StateEnum.Unstart)
 
     # FILLER step: Insert filler cells to fill gaps and improve density
     # Input: Routed DEF

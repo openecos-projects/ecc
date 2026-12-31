@@ -6,6 +6,7 @@ from chipcompiler.analysis.qor.dimensions import evaluate_dimensions
 from chipcompiler.analysis.qor.features import compute_features
 from chipcompiler.analysis.qor.loader import QorInputs, _select_metrics, load_workspace_qor_inputs
 from chipcompiler.data import WorkspaceStep
+from chipcompiler.data.step import STEP_DIRECTORIES
 from chipcompiler.tools.ecc.metrics import _metric_scope_and_roles
 from test.analysis.qor.helpers import (
     FULL_FLOW,
@@ -21,7 +22,7 @@ class TestMetricRangeValidation:
         workspace = make_loader_workspace(tmp_path, FULL_FLOW)
         write_step_payload(
             workspace.directory,
-            "placement_dreamplace",
+            STEP_DIRECTORIES["placement"],
             [loader_metric("core_utilization", bad), loader_metric("place_hpwl", 10.0)],
         )
         inputs: Any = load_workspace_qor_inputs(workspace)
@@ -31,7 +32,9 @@ class TestMetricRangeValidation:
 
     def test_negative_count_is_unknown(self, tmp_path):
         workspace = make_loader_workspace(tmp_path, FULL_FLOW)
-        write_step_payload(workspace.directory, "routing_ecc", [loader_metric("drc_count", -1.0)])
+        write_step_payload(
+            workspace.directory, STEP_DIRECTORIES["routing"], [loader_metric("drc_count", -1.0)]
+        )
         inputs: Any = load_workspace_qor_inputs(workspace)
         assert inputs.value("drc_count") is None
         assert any("drc_count" in w for w in inputs.config_warnings)
@@ -40,7 +43,7 @@ class TestMetricRangeValidation:
         workspace = make_loader_workspace(tmp_path, FULL_FLOW)
         write_step_payload(
             workspace.directory,
-            "placement_dreamplace",
+            STEP_DIRECTORIES["placement"],
             [
                 loader_metric("core_utilization", 1.0),
                 loader_metric("place_rudy_utilization_max", 1.4),

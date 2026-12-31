@@ -15,6 +15,7 @@ from chipcompiler.data.flow.ledger import reset_step_record, save_ledger
 from chipcompiler.data.handshake.readiness import missing_design_data
 from chipcompiler.data.handshake.request import build_step_request
 from chipcompiler.data.step import StepDirectories, unindexed_step_directory
+from chipcompiler.data.workspace.provenance import bounded_origin
 from chipcompiler.engine import EngineFlow
 from chipcompiler.engine.flow.waiver import mark_step_skipped
 from chipcompiler.engine.signoff.lineage import (
@@ -35,6 +36,7 @@ from chipcompiler.tools.ecc.artifact_resolvers import resolve_power_ploc
 from chipcompiler.tools.ecc.lec_gates import post_route_lec_netlists
 from chipcompiler.tools.ecc.signoff_checklist import rebuild_home_checklist
 from chipcompiler.tools.lec_result import write_step_result as write_lec_result
+from chipcompiler.utility.log import close_workspace_logger
 from test.cli.project import test_managed_workspace_fork_cli
 from test.test_signoff_package import _make_signoff_workspace
 
@@ -126,7 +128,7 @@ def _check_filler_handoff(workspace, steps):
         str(layout),
         str(golden),
     )
-    provenance = read_upstream_provenance(target)
+    provenance = bounded_origin(read_upstream_provenance(target) or {})
     assert provenance is not None
     assert provenance["entry_inputs"] == {
         role: {
@@ -333,6 +335,7 @@ def test_bounded_analysis_uses_retained_or_verified_producer(completed_source, i
     rcx.design.origin_def.write_bytes(b"different layout")
     for code in ("lineage_digest_mismatch", "lineage_ancestor_missing"):
         if code == "lineage_ancestor_missing":
+            close_workspace_logger(rcx.design.name, producer)
             shutil.rmtree(producer)
         lineage = resolve_signoff_lineage(emir)
         assert "sta" not in lineage.resolved_steps
@@ -467,27 +470,28 @@ def test_second_bounded_fork_keeps_synthesis_as_lec_golden(completed_source):
     assert early.design.golden_verilog is None
     assert early.design.origin_verilog is not None
     assert early.design.origin_verilog.read_bytes() == synthesis
-    preplace = next(s for s in steps if s.name == "preplace").output
+    post_floorplan = next(s for s in steps if s.name == "post_floorplan").output
     for row, step in iter_workspace_steps(early):
         row["state"] = "Success"
-        if row["name"] == "preplace":
+        if row["name"] == "post_floorplan":
             assert step is not None
-            step.output.verilog.write_bytes(preplace.verilog.read_bytes())
-            step.output.def_.write_bytes(preplace.def_.read_bytes())
+            step.output.verilog.write_bytes(post_floorplan.verilog.read_bytes())
+            step.output.def_.write_bytes(post_floorplan.def_.read_bytes())
             break
     assert save_ledger(early.flow)
     continued = _fork(project, "early", "early_cont", "--from", "placement")
     assert continued["mode"] == "continuation"
-    assert read_upstream_provenance(project / "early_cont") == read_upstream_provenance(
-        early.directory
-    )
+    proof = read_upstream_provenance(project / "early_cont")
+    assert proof and bounded_origin(proof) == read_upstream_provenance(early.directory)
     early_cont = load_workspace(project / "early_cont")
     _check_lec_package(early_cont, early_cont.directory / "origin/gcd_synthesis.v.gz", synthesis)
     assert resolve_signoff_lineage(early_cont).package_scope == "bounded_with_lineage"
     _fork(project, "early", "late", "--from", "placement", "--to", "harden", "--bounded")
     late = load_workspace(project / "late")
     assert late.design.origin_verilog is not None
-    assert late.design.origin_verilog.read_bytes() == preplace.verilog.read_bytes() != synthesis
+    assert (
+        late.design.origin_verilog.read_bytes() == post_floorplan.verilog.read_bytes() != synthesis
+    )
     golden = Path(_step(late, "post_route_lec").input.db)
     assert golden.parent == late.directory / "origin"
     assert golden.read_bytes() == synthesis
@@ -513,7 +517,7 @@ def test_synthesis_range_and_reset_have_no_upstream_handoff(completed_source):
         assert not lineage.lineage_chain and not lineage.issues
 
 
-@pytest.mark.parametrize("golden_step", ["synthesis", "preplace"])
+@pytest.mark.parametrize("golden_step", ["synthesis", "post_floorplan"])
 def test_bounded_fork_rebinds_step_local_lec_golden(completed_source, golden_step):
     project, source, steps = completed_source
     golden = next(step.output.verilog for step in steps if step.name == golden_step)
@@ -527,7 +531,7 @@ def test_bounded_fork_rebinds_step_local_lec_golden(completed_source, golden_ste
     reference = Path(_step(late, "post_route_lec").input.db)
     assert reference.parent == late.directory / "origin"
     assert reference.read_bytes() == golden.read_bytes()
-    if golden_step == "preplace":
+    if golden_step == "post_floorplan":
         assert reference == late.design.origin_verilog
         assert all("golden_verilog" not in row.get("info", {}) for row in late.flow.steps())
     else:
@@ -544,7 +548,7 @@ def _fork_with_goldens(project, workspace, custom):
     return load_workspace(project / "late")
 
 
-@pytest.mark.parametrize("override", ["macro_placement", "preplace"])
+@pytest.mark.parametrize("override", ["macro_placement", "post_floorplan"])
 def test_multi_golden_reload_after_db_update_and_refork(completed_source, override):
     project, source, steps = completed_source
     workspace = load_workspace(source)
@@ -564,23 +568,23 @@ def test_multi_golden_reload_after_db_update_and_refork(completed_source, overri
     _fork(project, "late", "reset")
     for root in (late.directory, project / "reset"):
         loaded = load_workspace(root)
-        entry = root / "origin/ysyx210340_preplace.v.gz"
+        entry = root / "origin/ysyx210340_post_floorplan.v.gz"
         assert loaded.design.origin_verilog == entry
-        assert entry.read_bytes() == _step(workspace, "preplace").output.verilog.read_bytes()
+        assert entry.read_bytes() == _step(workspace, "post_floorplan").output.verilog.read_bytes()
         golden = loaded.design.golden_verilog
         assert golden is not None
         assert golden.read_bytes() == _step(workspace, "synthesis").output.verilog.read_bytes()
         reference = Path(_step(loaded, "post_route_lec").input.db)
         assert post_route_lec_netlists(loaded)[0] == reference
         assert reference.read_bytes() == custom.read_bytes()
-        if override == "preplace":
+        if override == "post_floorplan":
             assert reference == entry
-            assert list(entry.parent.glob("*preplace.v.gz")) == [entry]
+            assert list(entry.parent.glob("*post_floorplan.v.gz")) == [entry]
         snapshot = json.loads((root / "home/engineering-snapshot.json").read_text())
         assert snapshot["workspaceBindings"]["inputs"]["netlist"] == str(entry)
     reset_db = json.loads((project / "reset/config/db_ecc.json").read_text())
     assert reset_db["INPUT"]["verilog_path"] == str(
-        project / "reset/origin/ysyx210340_preplace.v.gz"
+        project / "reset/origin/ysyx210340_post_floorplan.v.gz"
     )
 
 
@@ -611,7 +615,7 @@ def test_distinct_lec_override_survives_pruning_and_origin_replacement(completed
         )
 
 
-@pytest.mark.parametrize("golden_step", ["preplace", "post_floorplan"])
+@pytest.mark.parametrize("golden_step", ["post_floorplan", "macro_placement"])
 def test_bounded_fork_only_freezes_distinct_explicit_golden(completed_source, golden_step):
     project, source, steps = completed_source
     golden = next(step for step in steps if step.name == golden_step).output.verilog
@@ -621,7 +625,7 @@ def test_bounded_fork_only_freezes_distinct_explicit_golden(completed_source, go
     assert save_ledger(workspace.flow)
     _fork(project, "source", "late", "--from", "placement", "--to", "harden", "--bounded")
     late = load_workspace(project / "late")
-    if golden_step == "preplace":
+    if golden_step == "post_floorplan":
         assert late.design.golden_verilog is None
         assert "golden_verilog" not in late.flow.steps()[0].get("info", {})
     reference = Path(_step(late, "post_route_lec").input.db)

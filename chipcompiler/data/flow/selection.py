@@ -18,6 +18,7 @@ from .definition import (
     DEFAULT_LEC_ENGINE,
     DEFAULT_SKIP_STEPS,
     LEC_STEP_TOOLS,
+    RETIRED_STEP_MIGRATIONS,
     LECEngineEnum,
     SkippableStepEnum,
     StateEnum,
@@ -25,6 +26,7 @@ from .definition import (
     StepEnum,
     ToolName,
     _rtl2gds_chain,
+    retired_step_migration_hint,
     rtl2gds_step_names,
 )
 
@@ -58,15 +60,7 @@ __all__ = [
 #: One built chain entry: (step, tool, state).
 BuiltStep = tuple[StepBaseEnum | str, str, StateEnum | str]
 
-_NO_CLOCK_SKIP_STEPS: Final = frozenset(
-    {
-        StepEnum.PREPLACE.value,
-        SkippableStepEnum.DIFF_OPT.value,
-        StepEnum.DIFF_SIZING.value,
-        StepEnum.CTS.value,
-        SkippableStepEnum.TIMING_OPT.value,
-    }
-)
+_NO_CLOCK_SKIP_STEPS: Final = frozenset({StepEnum.CTS.value})
 
 
 @dataclass(frozen=True)
@@ -189,6 +183,12 @@ def normalize_skip_steps(raw: object) -> tuple[str, ...]:
     chain_names = rtl2gds_step_names()
     unknown = sorted(requested - set(chain_names))
     if unknown:
+        retired = [name for name in unknown if name in RETIRED_STEP_MIGRATIONS]
+        if retired:
+            hints = "; ".join(
+                retired_step_migration_hint(name) or f"retired step {name!r}" for name in retired
+            )
+            raise ValueError(f"skip_steps names retired flow steps: {hints}")
         raise ValueError(
             f"skip_steps names unknown flow steps: {', '.join(unknown)}; "
             f"flow steps: {', '.join(chain_names)}"
@@ -259,6 +259,9 @@ def build_flow_range(
     first = str(from_step)
     last = str(to_step)
     if first not in names or last not in names:
+        for boundary in (first, last):
+            if hint := retired_step_migration_hint(boundary):
+                raise ValueError(hint)
         available = ", ".join(names)
         raise ValueError(
             f"unknown flow step: {from_step!r} -> {to_step!r}; available steps: {available}"

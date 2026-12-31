@@ -41,6 +41,7 @@ from chipcompiler.data.step.failure_types import (
     confirmed_fatal_signal,
     was_killed,
 )
+from chipcompiler.data.types import RETIRED_STEP_MIGRATIONS
 from chipcompiler.diagnostics.core.model import RemediationAction, StructuredStepError, make_action
 from chipcompiler.diagnostics.core.pressure import classify_kill_oom
 from chipcompiler.utility.tool_log import LeveledLine, LineLevel, log_errors
@@ -199,10 +200,11 @@ def recognize_cause(
         cause = rule(evidence)
         if cause is not None:
             if step_name and cause.code.startswith(("synthesis.", "timing.")):
+                restart = RETIRED_STEP_MIGRATIONS.get(step_name, step_name)
                 for action in cause.actions:
-                    action.setdefault("rerun_from_step", step_name)
+                    action.setdefault("rerun_from_step", restart)
                     action.setdefault("ui_target", "step_config")
-                    action.setdefault("cli_command", f"ecc run --only {step_name}")
+                    action.setdefault("cli_command", f"ecc run --only {restart}")
             return cause
     if isinstance(arb, Mapping):
         arb_code = arb.get("primary_code")

@@ -1,4 +1,4 @@
-"""Compatibility exports for the original Python API."""
+"""Compatibility exports for physical rules. SIZER only matches historical logs."""
 
 from chipcompiler.analysis.diagnostics.patterns import Pattern
 from chipcompiler.analysis.diagnostics.physical import (

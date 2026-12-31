@@ -10,8 +10,14 @@ from pathlib import Path
 from types import MappingProxyType
 
 from chipcompiler.data.handshake.messages import DesignFiles, StepResponse
-from chipcompiler.data.signoff.lineage import inherited_directory, original_outputs, response_paths
+from chipcompiler.data.signoff.lineage import (
+    inherited_directory,
+    original_outputs,
+    response_paths,
+    retained_provider_directory,
+)
 from chipcompiler.data.workspace.provenance import (
+    bounded_origin,
     read_upstream_provenance,
     upstream_provenance_path,
 )
@@ -21,17 +27,26 @@ from chipcompiler.utility import json_read
 
 def _inherited_directory(directory: Path, head: GenerationHead) -> Path | None:
     workspace = directory.parent
-    proof = upstream_provenance_path(workspace)
-    ledger = proof.parent / "flow.json"
-    if any(path.is_symlink() for path in (directory, proof.parent, proof, ledger)):
+    path = upstream_provenance_path(workspace)
+    ledger = path.parent / "flow.json"
+    if any(item.is_symlink() for item in (directory, path.parent, path, ledger)):
         return None
     # Only read the saved ledger here. Reconciliation of unrelated live step
     # results during a parallel run is outside the artifact reader's scope.
     steps = json_read(ledger).get("steps")
     if not isinstance(steps, list):
         return None
+    proof = read_upstream_provenance(workspace)
+    if proof and all(isinstance(row, dict) and row.get("name") != head.step_id for row in steps):
+        return retained_provider_directory(
+            bounded_origin(proof) or {},
+            step=head.step_id,
+            directory=directory.name,
+            generation_id=head.active_generation_id,
+            manifest_sha256=head.manifest_sha256,
+        )
     return inherited_directory(
-        read_upstream_provenance(workspace),
+        proof,
         steps,
         step=head.step_id,
         directory=directory.name,

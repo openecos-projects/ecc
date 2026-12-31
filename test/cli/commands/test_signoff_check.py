@@ -89,7 +89,7 @@ def test_flow_gate_requires_all_steps_success(tmp_path):
             "fail",
         ),
         (
-            [{"name": "synthesis", "state": "Success"}, {"name": "diff_opt", "state": "Skipped"}],
+            [{"name": "synthesis", "state": "Success"}, {"name": "cts", "state": "Skipped"}],
             "pass",
         ),
         (
@@ -649,3 +649,45 @@ def test_malformed_complete_ledger_without_harden_directory_returns_invalid_work
     payload = json.loads(capsys.readouterr().out)
     assert rc == 1
     assert payload[0]["error"] == "invalid_workspace"
+
+
+def test_clean_rtl2gds_with_successful_advisories_passes(tmp_path, capsys):
+    from chipcompiler.cli import main as cli_main
+    from chipcompiler.data import load_workspace
+    from chipcompiler.tools.ecc.signoff_checklist import rebuild_home_checklist
+    from test.engine.test_signoff_files import _make_ready_workspace
+
+    project, root = _make_ready_workspace(tmp_path)
+    workspace = load_workspace(root, read_only=True)
+    checklist = rebuild_home_checklist(workspace)
+    assert checklist["status"] == "ready"
+
+    capsys.readouterr()
+    rc = cli_main.run(
+        ["signoff", "check", "--project", str(project), "--workspace", root.name, "--json"]
+    )
+    result = json.loads(capsys.readouterr().out)
+    assert (rc, result[0]["profile"], result[0]["status"]) == (0, "rtl2gds", "pass")
+
+
+@pytest.mark.parametrize(
+    ("empty_sta", "expected_rc", "expected_status"), [(False, 0, "pass"), (True, 6, "fail")]
+)
+def test_rtl2gds_check_with_empty_files(tmp_path, capsys, empty_sta, expected_rc, expected_status):
+    from chipcompiler.cli import main as cli_main
+    from test.engine.test_signoff_files import _make_combinational_workspace
+
+    project, root = _make_combinational_workspace(tmp_path)
+    if empty_sta:
+        (root / "config/sta_ecc.json").write_bytes(b"")
+
+    capsys.readouterr()
+    args = ["signoff", "check", "--project", str(project), "--workspace", root.name]
+    rc = cli_main.run([*args, "--profile", "rtl2gds", "--json"])
+    records = json.loads(capsys.readouterr().out)
+    checklist = next(row for row in records if row.get("gate") == "checklist_ready")
+    assert (rc, records[0]["status"], checklist["status"]) == (
+        expected_rc,
+        expected_status,
+        expected_status,
+    )

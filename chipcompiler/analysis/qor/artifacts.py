@@ -11,6 +11,7 @@ from typing import Protocol
 
 from chipcompiler.analysis.qor.emir import EmirFacts as EmirFacts
 from chipcompiler.analysis.qor.emir import read_emir_facts as read_emir_facts
+from chipcompiler.analysis.qor.metric_registry import evidence_steps
 from chipcompiler.analysis.qor.metrics_contract import step_metric_ids_unavailable
 from chipcompiler.analysis.qor.physical import count
 from chipcompiler.analysis.qor.triage import verified_route_overflow
@@ -86,7 +87,7 @@ def _read_db(root: Path, directory: Path, step: str) -> tuple[JsonObject, str | 
 def read_layout_and_route_facts(
     workspace_root: Path, directories: StepDirectories, flow_states: Mapping[str, str]
 ) -> LayoutRouteFacts | None:
-    final = ("routing", "timing_optimization", "legalization", "cts", "placement")
+    final = evidence_steps(("placement", "cts", "routing"), flow_states)[::-1]
     initial = ("post_floorplan", "floorplan", "placement")
 
     @cache

@@ -7,7 +7,7 @@
 # xtea: hold WNS < 0 fails strict signoff until tuned.
 # usb runs with timing_opt.hold_margin=0.10 and floorplan.core_util=0.50 from
 # the e2e job; at the default 0.40 utilization its two direct Q->D nets stay
-# at hold WNS -0.047 ns because Sizer's hold pass cannot buffer them.
+# at hold WNS -0.047 ns because the hold pass cannot buffer them cleanly at that density.
 # mpc uses macro_placement_halo=20 from the e2e job to retain a 9.8 um
 # clock-buffer placement channel between its fixed macros (49.8 um gap).
 # mpc builds 3 child cores plus top (~46 min), so it stays in full E2E while
@@ -16,7 +16,7 @@ excluded = ["xtea"]
 
 # Representative non-flaky PR canary subset:
 # - gcd_icg: ICG clock gating (CKGTX0P5_9TSVT) + propagated clock-path lit checks
-# - usb: hold-sensitive USB 2.0 core exercising Sizer hold optimization
+# - usb: hold-sensitive USB 2.0 core exercising PlaceOpt hold optimization
 # - Dstage-rv32e: RV32E CPU with multi-file filelist.f RTL and tight core_util
 # - picorv32a: ~14k-cell medium-large RISC-V core
 # - mpw: IO pad-ring chip (PDISDU/PDBSDU) + prepare.sh + multi-VT/IO overrides

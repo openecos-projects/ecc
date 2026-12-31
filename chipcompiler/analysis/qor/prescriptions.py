@@ -33,7 +33,7 @@ from chipcompiler.data.config_params.capabilities import (
 )
 from chipcompiler.data.config_params.scope import split_step_key
 from chipcompiler.data.parameter_schema import lookup_schema, validate_schema_type, validate_value
-from chipcompiler.data.types import StateEnum
+from chipcompiler.data.types import StateEnum, StepEnum
 
 
 def format_cli_command(rerun_from_step: str | None, param_patch: Mapping[str, Any]) -> str:
@@ -134,7 +134,7 @@ def build_prescriptions(
             if recipe == "low_power_reclaim" and "synthesis.strategy" not in patch:
                 rerun_from = "cts"
             if recipe == "hold_closure_9t" and "cts.skew_bound" not in patch:
-                rerun_from = "timing_optimization"
+                rerun_from = StepEnum.ROUTING.value
         raw.append(
             (
                 tier,
@@ -277,16 +277,16 @@ def build_prescriptions(
             and bundle.clock_skew_ratio > inputs.calibration.tau_skew_pref
         )
         severe_hold = hold_wns is not None and hold_wns < -0.05
-        rerun_step = "cts" if (skew_high or severe_hold) else "timing_optimization"
+        rerun_step = StepEnum.CTS.value if (skew_high or severe_hold) else StepEnum.ROUTING.value
         target_margin = 0.14
         patch: dict[str, Any] = {}
         if (
             hold_margin is not None
             and hold_margin < target_margin
-            and "timing_optimization" in completed
+            and StepEnum.ROUTING.value in completed
         ):
             patch["timing_opt.hold_margin"] = target_margin
-            if rerun_step == "cts":
+            if rerun_step == StepEnum.CTS:
                 patch["cts.skew_bound"] = "0.05"
         hold_str = f"{hold_wns:.3f} ns" if hold_wns is not None else "negative"
         _add(
@@ -328,7 +328,7 @@ def build_prescriptions(
                 f"Signoff STA reports {tdrc} electrical DRV violation(s); enable slew/cap-aware "
                 "placement sizing to repair high-fanout and long-net slews."
             ),
-            rerun_from="placement",
+            rerun_from=StepEnum.PLACEMENT.value,
             recipe="drv_slew_9t",
             patch=patch,
             impact=(
@@ -364,7 +364,7 @@ def build_prescriptions(
                     f"hold_margin={hold_margin:g}. "
                     "test a smaller margin and recheck hold."
                 ),
-                rerun_from="timing_optimization",
+                rerun_from=StepEnum.ROUTING.value,
                 recipe="hold_trim_9t",
                 patch=patch,
                 impact="Compare measured setup, hold and cell area under the same constraints.",

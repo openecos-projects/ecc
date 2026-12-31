@@ -1,7 +1,5 @@
 """QoR V5 feasibility, prescriptions and comparison contracts."""
 
-from __future__ import annotations
-
 import json
 import os
 from pathlib import Path
@@ -44,6 +42,7 @@ from test.analysis.qor.helpers import (
     make_inputs,
     make_metric,
     write_json,
+    write_lec_proof,
 )
 
 
@@ -114,18 +113,7 @@ class TestFeasibilityRefinementAndLecGate:
             design=SimpleNamespace(name="gcd"),
             flow=SimpleNamespace(data={}),
         )
-        lec_dir = root / step_fields("post_route_lec", "kepler_formal")["directory"]
-        from chipcompiler.data.artifacts.lec import netlist_fields
-
-        proof = {"status": "proven"}
-        for role in ("golden", "gate"):
-            netlist = root / f"{role}.v"
-            netlist.write_text("module gcd; endmodule")
-            identity = netlist_fields(netlist)
-            proof[f"{role}_verilog"] = netlist.name
-            proof[f"{role}_sha256"] = identity["sha256"]
-            proof[f"{role}_size_bytes"] = identity["size_bytes"]
-        write_json(lec_dir / "result.json", proof)
+        lec_dir = write_lec_proof(root)
         inputs = load_workspace_qor_inputs(ws)
         assert inputs.lec_status == "proven"
         lec_gate = next(g for g in evaluate_feasibility(inputs).gates if g.id == "GATE_LEC")
@@ -333,13 +321,12 @@ class TestSevenLevelTriageAndPrescriptions:
         m2 = gcd_metrics()
         m2["sta_setup_wns"].value = -0.024
         m2["sta_hold_wns"].value = 0.10
-        flow = {**FULL_FLOW, "timing_optimization": "Success"}
-        in2 = make_inputs(m2, flow, tclk_ns=10.0, current_hold_margin=0.10)
+        in2 = make_inputs(m2, FULL_FLOW, tclk_ns=10.0, current_hold_margin=0.10)
         b2 = compute_features(in2)
         assert classify_setup_root_cause(in2, b2) == "setup.caused_by_hold_bloat"
         rxs2 = build_prescriptions(evaluate_feasibility(in2), evaluate_dimensions(b2, in2), b2, in2)
         setup_rx2 = next(r for r in rxs2 if r.root_cause_code == "setup.caused_by_hold_bloat")
-        assert setup_rx2.rerun_from_step == "timing_optimization"
+        assert setup_rx2.rerun_from_step == "routing"
         assert setup_rx2.param_patch == {"timing_opt.hold_margin": 0.05}
         _assert_patch_valid_for_ecc_cli(setup_rx2.param_patch)
 

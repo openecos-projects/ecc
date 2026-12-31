@@ -74,7 +74,7 @@ def test_refresh_workspace_config_updates_all_parameter_derived_fields(
     from test.flow_fixture import current_flow_document
 
     workspace.flow.data = current_flow_document(
-        [{"name": "placement", "tool": "dreamplace", "state": "Unstart"}]
+        [{"name": "placement", "tool": "placeopt", "state": "Unstart"}]
     )
     expected_io_placer = json_read(workspace.config[StepEnum.FLOORPLAN.value])["io_placer"]
     edits = {
@@ -118,7 +118,7 @@ def test_refresh_workspace_config_updates_all_parameter_derived_fields(
     assert db["LayerSettings"]["routing_layer_1st"] == "MET3"
     assert routing["RT"]["-bottom_routing_layer"] == "MET3"
     assert routing["RT"]["-top_routing_layer"] == "MET6"
-    # DreamPlace values are step-scoped: the refresh keeps them for the step to replay.
+    # PlaceOpt values are step-scoped: the refresh keeps them for the step to replay.
     assert workspace.parameters.data["step_params"] == {"placement": placement_edits}
     assert floorplan["die_builder"] == {
         "mode": "die_util",
@@ -184,12 +184,12 @@ def test_refresh_workspace_config_updates_generated_sdc_frequency(
     assert "set clk_freq_mhz 250.0" in workspace.pdk.sdc.read_text(encoding="utf-8")
 
 
-def test_refresh_workspace_config_preserves_nested_dreamplace_override_precedence(
+def test_refresh_workspace_config_preserves_nested_placeopt_override_precedence(
     tmp_path, minimal_ics55_pdk_factory, default_ics55_parameters
 ):
     workspace_dir, workspace = _create_loaded_ics55_workspace(
         tmp_path,
-        "workspace_dreamplace_precedence",
+        "workspace_placeopt_precedence",
         minimal_ics55_pdk_factory,
         default_ics55_parameters,
     )
@@ -197,7 +197,7 @@ def test_refresh_workspace_config_preserves_nested_dreamplace_override_precedenc
     params = _read_parameters(parameter_path)
     params["target_density"] = 0.25
     params["routability_opt_flag"] = "true"
-    params["dreamplace"] = {
+    params["placeopt"] = {
         "target_density": 0.88,
         "routability_opt_flag": 0,
     }
@@ -205,9 +205,9 @@ def test_refresh_workspace_config_preserves_nested_dreamplace_override_precedenc
 
     refresh_workspace_config(workspace)
 
-    dreamplace = json_read(workspace.config["dreamplace"])
-    assert dreamplace["target_density"] == 0.88
-    assert dreamplace["routability_opt_flag"] == 0
+    placeopt = json_read(workspace.config["placeopt"])
+    assert placeopt["target_density"] == 0.88
+    assert placeopt["routability_opt_flag"] == 0
 
 
 def test_apply_config_overrides_validates_every_target_before_writing(tmp_path):
@@ -245,7 +245,7 @@ def test_refresh_workspace_config_reapplies_direct_config_overrides(
             **default_ics55_parameters,
             "config_overrides": {
                 "cts": {"skew_bound": "0.05"},
-                "dreamplace": {"num_threads": 12},
+                "placeopt": {"num_threads": 12},
             },
         },
         pdk_root=str(pdk_root),
@@ -253,22 +253,22 @@ def test_refresh_workspace_config_reapplies_direct_config_overrides(
     assert workspace is not None
 
     cts = json_read(workspace.config[StepEnum.CTS.value])
-    dreamplace = json_read(workspace.config["dreamplace"])
+    placeopt = json_read(workspace.config["placeopt"])
     assert cts["skew_bound"] == "0.05"
     assert cts["buffer_type"] == workspace.pdk.buffers
-    assert dreamplace["num_threads"] == 12
+    assert placeopt["num_threads"] == 12
 
     cts["skew_bound"] = "0.20"
-    dreamplace["num_threads"] = 1
+    placeopt["num_threads"] = 1
     json_write(workspace.config[StepEnum.CTS.value], cts)
-    json_write(workspace.config["dreamplace"], dreamplace)
+    json_write(workspace.config["placeopt"], placeopt)
 
     refresh_workspace_config(workspace)
 
     cts = json_read(workspace.config[StepEnum.CTS.value])
     assert cts["skew_bound"] == "0.05"
     assert cts["buffer_type"] == workspace.pdk.buffers
-    assert json_read(workspace.config["dreamplace"])["num_threads"] == 12
+    assert json_read(workspace.config["placeopt"])["num_threads"] == 12
 
 
 def test_refresh_workspace_config_expands_pdk_relative_sta_liberty_overrides(
@@ -433,11 +433,11 @@ def test_create_workspace_v2_applies_one_bottom_layer_to_every_routing_target(
 
     routing = json_read(workspace.config["routing"])
     db = json_read(workspace.config["db"])
-    dreamplace = json_read(workspace.config["dreamplace"])
+    placeopt = json_read(workspace.config["placeopt"])
     assert (
         routing["RT"]["-bottom_routing_layer"],
         db["LayerSettings"]["routing_layer_1st"],
-        dreamplace["gpugr_bottom_routing_layer"],
+        placeopt["gpugr_bottom_routing_layer"],
     ) == ("MET2", "MET2", "MET2")
 
 
@@ -461,7 +461,7 @@ def test_create_workspace_v2_explicit_layer_overrides_the_pdk_configuration(
     assert workspace.parameters.data["bottom_layer"] == "MET3"
     assert json_read(workspace.config["routing"])["RT"]["-bottom_routing_layer"] == "MET3"
     assert json_read(workspace.config["db"])["LayerSettings"]["routing_layer_1st"] == "MET3"
-    assert json_read(workspace.config["dreamplace"])["gpugr_bottom_routing_layer"] == "MET3"
+    assert json_read(workspace.config["placeopt"])["gpugr_bottom_routing_layer"] == "MET3"
 
 
 def test_create_workspace_keeps_a_routing_override_carried_by_the_pdk_root(
@@ -487,7 +487,7 @@ def test_create_workspace_keeps_a_routing_override_carried_by_the_pdk_root(
     assert json_read(workspace.config["routing"])["RT"]["-bottom_routing_layer"] == "MET3"
 
 
-def test_dreamplace_num_threads_defaults_to_the_thread_budget(
+def test_placeopt_num_threads_defaults_to_the_thread_budget(
     tmp_path, monkeypatch, minimal_ics55_pdk_factory, default_ics55_parameters
 ):
     import os
@@ -508,7 +508,7 @@ def test_dreamplace_num_threads_defaults_to_the_thread_budget(
         pdk_root=str(pdk_root),
     )
     assert workspace is not None
-    assert json_read(workspace.config["dreamplace"])["num_threads"] == 8
+    assert json_read(workspace.config["placeopt"])["num_threads"] == 8
 
     monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: {0, 1, 2})
     small_ws = create_workspace(
@@ -520,19 +520,19 @@ def test_dreamplace_num_threads_defaults_to_the_thread_budget(
         pdk_root=str(pdk_root),
     )
     assert small_ws is not None
-    assert json_read(small_ws.config["dreamplace"])["num_threads"] == 3
+    assert json_read(small_ws.config["placeopt"])["num_threads"] == 3
 
     # Refreshing after an explicit ECC_THREADS=24 run must restore the template cap, not latch 24.
     monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(range(64)))
     monkeypatch.setenv("ECC_THREADS", "24")
     refresh_workspace_config(workspace)
-    assert json_read(workspace.config["dreamplace"])["num_threads"] == 24
+    assert json_read(workspace.config["placeopt"])["num_threads"] == 24
     monkeypatch.delenv("ECC_THREADS")
     refresh_workspace_config(workspace)
-    assert json_read(workspace.config["dreamplace"])["num_threads"] == 8
+    assert json_read(workspace.config["placeopt"])["num_threads"] == 8
 
 
-def test_explicit_dreamplace_num_threads_beats_the_thread_budget(
+def test_explicit_placeopt_num_threads_beats_the_thread_budget(
     tmp_path, monkeypatch, minimal_ics55_pdk_factory, default_ics55_parameters
 ):
     pdk_root = minimal_ics55_pdk_factory(tmp_path / "ics55")
@@ -549,10 +549,10 @@ def test_explicit_dreamplace_num_threads_beats_the_thread_budget(
             pdk_root=str(pdk_root),
         )
         assert workspace is not None
-        return json_read(workspace.config["dreamplace"])["num_threads"]
+        return json_read(workspace.config["placeopt"])["num_threads"]
 
     monkeypatch.setenv("ECC_THREADS", "7")
     assert make("budget_down", {}) == 7
     monkeypatch.setenv("ECC_THREADS", "12")
     assert make("budget_up", {}) == 12
-    assert make("explicit", {"dreamplace": {"num_threads": 3}}) == 3
+    assert make("explicit", {"placeopt": {"num_threads": 3}}) == 3

@@ -11,7 +11,6 @@ from chipcompiler.data import (
     EccOutput,
     EccStep,
     LogPaths,
-    SkippableStepEnum,
     StateEnum,
     StepEnum,
     StepMetrics,
@@ -70,9 +69,9 @@ class TestStepExceptionForcesIncomplete:
             "steps": [
                 {
                     "name": "placement",
-                    "tool": "dreamplace",
+                    "tool": "placeopt",
                     "state": "Unstart",
-                    **step_fields("placement", "dreamplace"),
+                    **step_fields("placement", "placeopt"),
                 }
             ],
         }
@@ -80,7 +79,7 @@ class TestStepExceptionForcesIncomplete:
         workspace_step = EccStep(
             name="placement",
             directory=tmp_path,
-            tool="dreamplace",
+            tool="placeopt",
             log=LogPaths(file=log_file),
         )
         engine_flow: Any = EngineFlow(workspace)
@@ -102,7 +101,7 @@ class TestStepExceptionForcesIncomplete:
         assert engine_flow.run_step(workspace_step) == StateEnum.Imcomplete
         contents = log_file.read_text(encoding="utf-8")
         assert contents.index("[native] setup completed") < contents.index(
-            "[STEP] placement(dreamplace) failed"
+            "[STEP] placement(placeopt) failed"
         )
 
     def test_no_exception_uses_file_check(self, monkeypatch, tmp_path):
@@ -139,14 +138,14 @@ class TestStepExceptionForcesIncomplete:
             "steps": [
                 {
                     "name": "placement",
-                    "tool": "dreamplace",
+                    "tool": "placeopt",
                     "state": "Unstart",
                     "info": {},
-                    **step_fields("placement", "dreamplace"),
+                    **step_fields("placement", "placeopt"),
                 }
             ],
         }
-        workspace_step = EccStep(name="placement", directory=tmp_path, tool="dreamplace")
+        workspace_step = EccStep(name="placement", directory=tmp_path, tool="placeopt")
         engine_flow.workspace_steps = [workspace_step]
 
         class Observer:
@@ -168,10 +167,10 @@ class TestStepExceptionForcesIncomplete:
 
         assert workspace.flow.data["steps"][0] == {
             "name": "placement",
-            "tool": "dreamplace",
+            "tool": "placeopt",
             "state": "Unstart",
             "info": {},
-            **step_fields("placement", "dreamplace"),
+            **step_fields("placement", "placeopt"),
         }
 
     def test_terminal_persist_failure_keeps_recoverable_marker(self, monkeypatch, tmp_path):
@@ -182,17 +181,17 @@ class TestStepExceptionForcesIncomplete:
             "steps": [
                 {
                     "name": "placement",
-                    "tool": "dreamplace",
+                    "tool": "placeopt",
                     "state": "Unstart",
                     "info": {},
-                    **step_fields("placement", "dreamplace"),
+                    **step_fields("placement", "placeopt"),
                 }
             ],
         }
         workspace.flow.path.write_text(json.dumps(flow_data), encoding="utf-8")
         workspace.flow.data = flow_data
         engine_flow: Any = EngineFlow(workspace)
-        workspace_step = EccStep(name="placement", directory=tmp_path, tool="dreamplace")
+        workspace_step = EccStep(name="placement", directory=tmp_path, tool="placeopt")
         engine_flow.workspace_steps = [workspace_step]
         engine_flow.engine_db = SimpleNamespace(engine=None)
 
@@ -223,16 +222,16 @@ class TestStepExceptionForcesIncomplete:
             "steps": [
                 {
                     "name": "placement",
-                    "tool": "dreamplace",
+                    "tool": "placeopt",
                     "state": "Unstart",
                     "info": {},
-                    **step_fields("placement", "dreamplace"),
+                    **step_fields("placement", "placeopt"),
                 }
             ],
         }
         workspace.flow.path.write_text(json.dumps(workspace.flow.data), encoding="utf-8")
         engine_flow: Any = EngineFlow(workspace)
-        workspace_step = EccStep(name="placement", directory=tmp_path, tool="dreamplace")
+        workspace_step = EccStep(name="placement", directory=tmp_path, tool="placeopt")
         engine_flow.workspace_steps = [workspace_step]
         engine_flow.engine_db = SimpleNamespace(engine=None)
 
@@ -265,16 +264,16 @@ class TestStepExceptionForcesIncomplete:
             "steps": [
                 {
                     "name": "placement",
-                    "tool": "dreamplace",
+                    "tool": "placeopt",
                     "state": "Unstart",
                     "info": {},
-                    **step_fields("placement", "dreamplace"),
+                    **step_fields("placement", "placeopt"),
                 }
             ],
         }
         workspace.flow.path.write_text(json.dumps(workspace.flow.data), encoding="utf-8")
         engine_flow: Any = EngineFlow(workspace)
-        workspace_step = EccStep(name="placement", directory=tmp_path, tool="dreamplace")
+        workspace_step = EccStep(name="placement", directory=tmp_path, tool="placeopt")
         engine_flow.workspace_steps = [workspace_step]
         engine_flow.engine_db = SimpleNamespace(engine=None)
         completed = []
@@ -300,7 +299,7 @@ class TestStepExceptionForcesIncomplete:
         assert completed == [
             (
                 StateEnum.Imcomplete,
-                "placement(dreamplace) exited unexpectedly (code 0).",
+                "placement(placeopt) exited unexpectedly (code 0).",
             )
         ]
         persisted_step = json.loads(workspace.flow.path.read_text(encoding="utf-8"))["steps"][0]
@@ -316,10 +315,10 @@ class TestStepExceptionForcesIncomplete:
             "steps": [
                 {
                     "name": "placement",
-                    "tool": "dreamplace",
+                    "tool": "placeopt",
                     "state": "Unstart",
                     "info": {},
-                    **step_fields("placement", "dreamplace"),
+                    **step_fields("placement", "placeopt"),
                 }
             ],
         }
@@ -330,7 +329,7 @@ class TestStepExceptionForcesIncomplete:
         workspace_step = EccStep(
             name="placement",
             directory=tmp_path,
-            tool="dreamplace",
+            tool="placeopt",
             subflow=SubflowState(
                 path=subflow_path,
                 steps=[{"name": "run placement", "state": "Ongoing"}],
@@ -363,7 +362,7 @@ class TestStepExceptionForcesIncomplete:
         assert completed == [
             (
                 StateEnum.Imcomplete,
-                f"placement(dreamplace) exited unexpectedly (code {exit_code}).",
+                f"placement(placeopt) exited unexpectedly (code {exit_code}).",
             )
         ]
         assert workspace.flow.data["steps"][0]["info"] == {}
@@ -474,17 +473,17 @@ class TestRunStepReturnContract:
         assert output.geometry_manifest is not None
         assert not output.geometry_manifest.exists()
 
-    def test_sizer_bool_return_keeps_success_contract(self, monkeypatch, tmp_path):
+    def test_placeopt_bool_return_keeps_success_contract(self, monkeypatch, tmp_path):
         output_dir = tmp_path / "output"
         output_dir.mkdir()
-        def_path = output_dir / "sized.def"
-        verilog_path = output_dir / "sized.v"
+        def_path = output_dir / "cts.def"
+        verilog_path = output_dir / "cts.v"
         def_path.write_text("VERSION 5.8 ;\nDESIGN gcd ;\nEND DESIGN\n", encoding="utf-8")
         verilog_path.write_text("module gcd; endmodule\n", encoding="utf-8")
         engine_flow, workspace, workspace_step = self._make_flow(
             tmp_path,
-            SkippableStepEnum.TIMING_OPT.value,
-            "sizer",
+            StepEnum.CTS.value,
+            "placeopt",
             EccOutput(def_=def_path, verilog=verilog_path),
         )
         observer = CompletionObserver()

@@ -5,16 +5,25 @@ from pathlib import Path
 
 from chipcompiler.data.flow.plan import PlannedStep
 from chipcompiler.data.flow.policy import is_skipped_record
+from chipcompiler.data.types import LEC_STEP_TOOLS
 from chipcompiler.data.workspace.derive import plan_derive
 from chipcompiler.data.workspace.errors import WorkspaceLifecycleError
 from chipcompiler.data.workspace.names import invalid_workspace_name
 from chipcompiler.data.workspace.provenance import read_upstream_provenance
-from chipcompiler.data.workspace.range import validate_entry_outputs
 from chipcompiler.diagnostics.core.findings import Checks, finding
 from chipcompiler.params import parse_cli_overrides
-from chipcompiler.project.config.checks import ProjectValidator, validate_effective
+from chipcompiler.project.config.checks import (
+    ProjectValidator,
+    project_emir_remediation,
+    validate_effective,
+)
 from chipcompiler.project.flow.selection import cli_step_policy, project_flow_plan
 from chipcompiler.project.records.manifest import load_manifest
+from chipcompiler.storage.artifacts.retained import (
+    validate_retained_lineage,
+    validate_source_entry,
+    verify_retained_outputs,
+)
 from chipcompiler.storage.workspace import load_workspace
 
 from .ports import CreateRequest, ForkRequest, Inspection, WorkspaceContext
@@ -96,8 +105,11 @@ def _create(
         checks.report(
             "config", finding("config.invalid", problem, step=steps[0].name if steps else "")
         )
+    enabled = [s.name for s in steps]
+    if problem := project_emir_remediation(enabled, cfg, overrides):
+        checks.report("config", finding("config-emir", problem, step="emir"))
     readiness(checks, steps, path, run=inspection.resources, cfg=cfg)
-    return [s.name for s in steps]
+    return enabled
 
 
 def _fork(
@@ -114,23 +126,23 @@ def _fork(
     if not ws or not ws.flow.steps():
         raise ValueError("Source workspace parameters or flow ledger are missing.")
     records = ws.flow.steps()
+    prior = read_upstream_provenance(ws.directory)
     plan = plan_derive(
         ws.directory,
         records,
         reset_from_step=request.from_step or "",
         through_step=request.to_step or "",
         bounded=request.bounded,
-        prior_provenance=read_upstream_provenance(ws.directory),
+        prior_provenance=prior,
     )
-    if plan.mode == "bounded" and plan.reset_steps[0] != records[0]["name"]:
-        first = plan.reset_steps[0]
-        entry = next(step for record, step in inspection.steps(ws) if record["name"] == first)
-        if entry is None:
-            raise ValueError(f"Cannot resolve inputs for {first}.")
-        try:
-            validate_entry_outputs(entry.input.verilog, entry.input.def_, entry.name)
-        except WorkspaceLifecycleError as exc:
-            checks.report("inputs", finding(exc.code, str(exc), step=entry.name))
+    outputs = validate_retained_lineage(ws.directory, records, plan, prior)
+    try:
+        if plan.mode != "full_reset" or records[0]["tool"] in LEC_STEP_TOOLS:
+            validate_source_entry(ws, plan, inspection.steps(ws))
+    except WorkspaceLifecycleError as exc:
+        checks.report("inputs", finding(exc.code, str(exc), step=plan.reset_steps[0]))
+    else:
+        verify_retained_outputs(ws.directory, outputs)
     # Only preserved skips survive the fork. Every reset step runs again.
     steps = [
         PlannedStep(r["name"], r["tool"], enabled=True, optional=False)

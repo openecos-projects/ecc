@@ -1,4 +1,4 @@
-"""Load Liberty/SDC metadata for DreamPlace's Python timing operators."""
+"""Load Liberty/SDC metadata for placement timing."""
 
 import logging
 
@@ -19,7 +19,7 @@ def prepare_placement_metadata(module, inputs):
     native = module.ecc
     if not hasattr(native, "load_placement_timing_metadata"):
         summary = dict(module.prepare_place_timing(dict(inputs)) or {})
-        summary["timing_evaluator"] = "dreamplace_timing_propagation"
+        summary["timing_evaluator"] = "placeopt_timing_propagation"
         summary["ecc_sta_run"] = False
         summary["placement_metadata_supported"] = False
         summary["parasitics_initialization"] = "python_placement_rc_pending"
@@ -63,7 +63,7 @@ def prepare_placement_metadata(module, inputs):
     return {
         "status": "ok",
         "mode": "placement_metadata_only",
-        "timing_evaluator": "dreamplace_timing_propagation",
+        "timing_evaluator": "placeopt_timing_propagation",
         "ecc_sta_run": False,
         "placement_metadata_supported": True,
         "parasitics_initialization": "python_placement_rc_pending",

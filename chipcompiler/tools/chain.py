@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from chipcompiler.data.flow.chain import StepChainInputs, select_chain_inputs
+from chipcompiler.data.flow.chain import StepChainInputs, select_chain_inputs, uses_frozen_filler
 from chipcompiler.data.flow.document import FlowStepEntry
 from chipcompiler.data.flow.policy import FlowInputResolver
 from chipcompiler.data.step import recorded_step_directory
@@ -26,7 +26,7 @@ def chain_inputs(
     return select_chain_inputs(
         workspace.design,
         record,
-        source,
+        None if source and uses_frozen_filler(workspace.flow.steps(), record) else source,
         synthesis,
         workspace_dir=workspace.directory,
         synthesis_rtl=synthesis_input,

@@ -3,6 +3,7 @@ from typing import Any
 
 from chipcompiler.cli import main as cli_main
 from chipcompiler.update_check import (
+    DEFAULT_CHANNEL_URLS,
     REQUEST_TIMEOUT_SECONDS,
     STATUS_UNKNOWN,
     STATUS_UP_TO_DATE,
@@ -375,8 +376,11 @@ def test_signed_channel_falls_back_and_normalizes_build_metadata(monkeypatch):
     result = check_for_update("0.1.0-alpha.13", LATEST_COMMIT, "20261012")
     assert result.status == STATUS_UP_TO_DATE
     assert result.latest == latest(ecc_version="0.1.0-alpha.13+nightly.20261013")
-    assert len(requests) == 2
-    assert all(url.endswith("/v1/channels/nightly.json") for url in requests)
+    assert requests == list(DEFAULT_CHANNEL_URLS)
+    assert requests == [
+        "https://openecos-projects.github.io/ecos-installer/v1/channels/nightly.json",
+        "https://release.openecos.com/v1/channels/nightly.json",
+    ]
 
 
 def test_bare_alpha_index_overrides_legacy_url_and_skips_malformed_mirror(

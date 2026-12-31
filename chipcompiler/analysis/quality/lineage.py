@@ -18,7 +18,7 @@ from chipcompiler.data.workspace.config import FLOW_POLICY_KEYS
 from .assessment import Assessment
 from .files import MIB
 from .parameters.recorded import Run
-from .parameters.values import Fingerprints, normalized
+from .parameters.values import Fingerprints
 from .reader import Workspace, identifier, mapping, records, step_identifier
 
 
@@ -242,7 +242,9 @@ def _changed(current: Assessment, source: Assessment) -> set[str]:
         expected = source.settings.values.get(key, MISSING)
         value = current.settings.values.get(key, MISSING)
         if value is MISSING:
-            value = encoded.comparable(normalized(planned[key], binding.schema), binding.schema)
+            value = encoded.comparable(
+                binding.planned_value(planned[key], current.ws.steps), binding.schema
+            )
         if value is MISSING or expected is MISSING or expected != value:
             blocked.add(binding.first)
     return blocked

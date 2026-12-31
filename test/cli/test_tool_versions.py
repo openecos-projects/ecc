@@ -1,4 +1,10 @@
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
 import chipcompiler.cli.inspection.tool_versions as tool_versions
+from chipcompiler.tools.ecc_placeopt import utility as placeopt
 
 
 def test_yosys_version_parses_yosys_v_output(monkeypatch):
@@ -30,43 +36,26 @@ def test_yosys_version_reports_missing_and_failed_query(monkeypatch):
     assert tool_versions.yosys_version() == "unknown"
 
 
-def test_sizer_version_reports_missing_and_failed_query(monkeypatch):
-    monkeypatch.setattr("chipcompiler.tools.ecc_sizer.utility.get_sizer_command", lambda: [])
-    assert tool_versions.sizer_version() == "not installed"
-
-    monkeypatch.setattr(
-        "chipcompiler.tools.ecc_sizer.utility.get_sizer_command", lambda: ["/opt/bin/Sizer"]
-    )
-    monkeypatch.setattr(tool_versions, "_query", lambda command, env=None, **kwargs: "")
-    assert tool_versions.sizer_version() == "unknown"
+def test_placeopt_version_reports_missing_binary(monkeypatch):
+    monkeypatch.setattr(placeopt, "find_placeopt_binary", lambda: None)
+    assert tool_versions.placeopt_version() == "not installed"
 
 
-def test_sizer_version_parses_openroad_line_despite_usage_exit(monkeypatch):
-    monkeypatch.setattr(
-        "chipcompiler.tools.ecc_sizer.utility.get_sizer_command", lambda: ["/opt/bin/Sizer"]
-    )
-    monkeypatch.setattr(
-        tool_versions,
-        "_query",
-        lambda command, env=None, **kwargs: "\n".join(
-            (
-                "OpenROAD v0.1.0-alpha ",
-                "This program is licensed under the BSD-3 license.",
-                "Usage : sizer -env <env_file> -f <cmd_file>",
-            )
-        ),
-    )
-    assert tool_versions.sizer_version() == "0.1.0-alpha"
+@pytest.mark.parametrize("failure", [OSError, ValueError])
+def test_placeopt_version_reports_failed_query(monkeypatch, failure):
+    monkeypatch.setattr(placeopt, "find_placeopt_binary", lambda: Path("/opt/bin/ecc-placeopt"))
+    monkeypatch.setattr(placeopt, "query_version", Mock(side_effect=failure))
+    assert tool_versions.placeopt_version() == "unknown"
 
 
-def test_sizer_version_falls_back_to_first_output_line(monkeypatch):
-    monkeypatch.setattr(
-        "chipcompiler.tools.ecc_sizer.utility.get_sizer_command", lambda: ["/opt/bin/Sizer"]
-    )
-    monkeypatch.setattr(
-        tool_versions, "_query", lambda command, env=None, **kwargs: "ecc-sizer 1.2.3"
-    )
-    assert tool_versions.sizer_version() == "ecc-sizer 1.2.3"
+def test_placeopt_version_queries_the_resolved_binary(monkeypatch):
+    binary = Path("/opt/bin/ecc-placeopt")
+    monkeypatch.setattr(placeopt, "find_placeopt_binary", lambda: binary)
+    query = Mock(return_value="1.2.3")
+    monkeypatch.setattr(placeopt, "query_version", query)
+
+    assert tool_versions.placeopt_version() == "1.2.3"
+    query.assert_called_once_with(binary)
 
 
 def test_klayout_version_uses_distribution_when_importable(monkeypatch):

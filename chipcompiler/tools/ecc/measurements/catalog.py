@@ -300,6 +300,34 @@ QOR_METRIC_MAP = {
         "dimension": "routability_physical",
         "polarity": "lower_is_better",
     },
+    "placeopt_gr_overflow": {
+        "name": "placeopt_gr_overflow",
+        "display_name": "PlaceOpt GR Overflow",
+        "unit": "count",
+        "dimension": "routability_physical",
+        "polarity": "trend_only",
+        "confidence": "medium",
+    },
+    **{
+        metric_id: {
+            "name": metric_id,
+            "display_name": display_name,
+            "unit": "ns",
+            "dimension": "timing",
+            "polarity": "trend_only",
+            "confidence": "medium",
+        }
+        for metric_id, display_name in (
+            ("placeopt_setup_wns_ns", "PlaceOpt Setup WNS"),
+            ("placeopt_setup_tns_ns", "PlaceOpt Setup TNS"),
+            ("placeopt_hold_wns_ns", "PlaceOpt Hold WNS"),
+            ("placeopt_hold_tns_ns", "PlaceOpt Hold TNS"),
+            ("placeopt_pre_dr_setup_wns_ns", "PlaceOpt Pre-DR Setup WNS"),
+            ("placeopt_pre_dr_setup_tns_ns", "PlaceOpt Pre-DR Setup TNS"),
+            ("placeopt_pre_dr_hold_wns_ns", "PlaceOpt Pre-DR Hold WNS"),
+            ("placeopt_pre_dr_hold_tns_ns", "PlaceOpt Pre-DR Hold TNS"),
+        )
+    },
     "buffer_num": {
         "name": "cts_buffer_count",
         "display_name": "CTS Buffer Count",

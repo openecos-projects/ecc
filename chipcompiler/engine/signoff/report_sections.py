@@ -30,7 +30,8 @@ from chipcompiler.utility import JsonObject
 _AREA_STAGES = [
     StepEnum.HARDEN,
     StepEnum.ROUTING,
-    StepEnum.LEGALIZATION,
+    "legalization",  # Historical reports only.
+    StepEnum.CTS,
     StepEnum.PLACEMENT,
     StepEnum.POST_FLOORPLAN,
 ]
@@ -221,15 +222,7 @@ def _extract_physical(
         instance_count=q(
             "Physical",
             "Total Instances",
-            [
-                StepEnum.HARDEN,
-                StepEnum.ROUTING,
-                StepEnum.LEGALIZATION,
-                StepEnum.PLACEMENT,
-                StepEnum.CTS,
-                StepEnum.POST_FLOORPLAN,
-                StepEnum.SYNTHESIS,
-            ],
+            _AREA_STAGES + [StepEnum.SYNTHESIS],
             [
                 "Design Statis.num_instances",
                 "Instances.total.num",
@@ -261,15 +254,7 @@ def _extract_physical(
         net_count=q(
             "Physical",
             "Total Nets",
-            [
-                StepEnum.HARDEN,
-                StepEnum.ROUTING,
-                StepEnum.LEGALIZATION,
-                StepEnum.PLACEMENT,
-                StepEnum.CTS,
-                StepEnum.POST_FLOORPLAN,
-                StepEnum.SYNTHESIS,
-            ],
+            _AREA_STAGES + [StepEnum.SYNTHESIS],
             [
                 "Design Statis.num_nets",
                 "design.num_wires",

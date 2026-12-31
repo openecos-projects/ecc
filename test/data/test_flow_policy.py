@@ -8,6 +8,7 @@ from chipcompiler.data.types import (
     ADVISORY_FLOW_STEPS,
     FLOW_STEP_CATEGORIES,
     FLOW_STEP_POLICIES,
+    PlacementLegality,
     SkippableStepEnum,
     StepEnum,
     flow_step_policy,
@@ -24,14 +25,27 @@ def test_every_flow_step_has_a_policy():
 
 def test_only_a_canonical_inserted_step_has_the_lec_policy():
     lec = FLOW_STEP_POLICIES[StepEnum.LEC.value]
-    assert [flow_step_policy(name) for name in ("lec@synthesis", "lec@timing_optimization")] == [
+    assert [flow_step_policy(name) for name in ("lec@synthesis", "lec@routing")] == [
         lec,
         lec,
     ]
+    assert flow_step_policy("lec@timing_optimization", allow_legacy=True) == lec
     # lec@ must be followed by a step an LEC can be inserted after.
     for name in ("lec@bogus", "lec@filler", "lec@", "lec@timing optimization", "lec@CTS"):
         with pytest.raises(ValueError, match="no flow policy registered"):
             flow_step_policy(name)
+
+
+def test_cts_legality_depends_on_the_recorded_engine():
+    assert flow_step_policy("cts", tool="placeopt").legality == PlacementLegality.LEGALIZED
+    assert flow_step_policy("cts", tool="ecc", allow_legacy=True).legality == (
+        PlacementLegality.NEEDS_LEGALIZATION
+    )
+    assert (
+        flow_step_policy("legalization", allow_legacy=True).legality == PlacementLegality.LEGALIZED
+    )
+    with pytest.raises(ValueError, match="retired flow step 'legalization'.*'cts'"):
+        flow_step_policy("legalization")
 
 
 def test_category_and_advisory_views_derive_from_the_policy_table():
@@ -94,7 +108,7 @@ def test_skipped_steps_hand_their_input_to_the_next_enabled_step():
         {
             "start_step": "placement",
             "end_step": "routing",
-            "skip_steps": ["diff_opt", "diff_sizing", "cts"],
+            "skip_steps": ["cts"],
         }
     )
     records = ledger.get("steps", [])
@@ -104,7 +118,5 @@ def test_skipped_steps_hand_their_input_to_the_next_enabled_step():
         step["name"]: resolver.input_step_name(index) for index, step in enumerate(records)
     } == {
         "placement": None,
-        "legalization": "placement",
-        "timing_optimization": "legalization",
-        "routing": "timing_optimization",
+        "routing": "placement",
     }

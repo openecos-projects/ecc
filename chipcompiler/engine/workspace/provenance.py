@@ -1,11 +1,10 @@
 """Persisted upstream lineage and artifact fingerprint metadata for derived workspaces."""
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from chipcompiler.data.signoff.evidence import accepted_attempt_id, inherited_layout_mismatches
-from chipcompiler.data.signoff.lineage import inherited_directory
 from chipcompiler.data.step import StepDirectories
 from chipcompiler.data.types import StateEnum, StepEnum
 from chipcompiler.data.workspace.errors import WorkspaceLifecycleError
@@ -25,6 +24,8 @@ from chipcompiler.data.workspace.provenance import (
     write_upstream_provenance as write_upstream_provenance,
 )
 from chipcompiler.storage.artifacts.handshake import load_verified_response
+from chipcompiler.storage.artifacts.request import generation_bound, resolve_verified_entry_artifact
+from chipcompiler.storage.artifacts.retained import is_unpublished_output
 from chipcompiler.utility import file_digest
 
 _LAYOUT_INTEGRITY_ROLES = (
@@ -34,102 +35,62 @@ _LAYOUT_INTEGRITY_ROLES = (
 )
 
 
-def validate_retained_lineage(
-    source: Path, steps: Sequence[Mapping[str, Any]], retained: frozenset[str]
-) -> None:
-    """Check inherited generations before a second fork can issue a fresh proof."""
-    if not retained.difference({"origin"}) or not upstream_provenance_path(source).exists():
-        return
-    prior = read_upstream_provenance(source)
-    if not prior:
-        raise WorkspaceLifecycleError("workspace_invalid", "Invalid upstream provenance")
-    inherited = prior.get("inherited_steps")
-    for step in steps:
-        name, directory = step["name"], step["directory"]
-        attempt = step.get("active_generation_id")
-        manifest = step.get("manifest_sha256")
-        if directory not in retained or step["state"] != StateEnum.Success.value:
-            continue
-        if not attempt and not manifest:
-            continue  # Legacy ledgers retain their original, unverified status.
-        entry = inherited.get(name) if isinstance(inherited, Mapping) else None
-        same_generation = isinstance(entry, Mapping) and (
-            entry.get("active_generation_id") == attempt or entry.get("manifest_sha256") == manifest
-        )
-        # A freshly rerun step is local. For carried generations also require
-        # the previous proof, even for responses with no named output files.
-        if (
-            not attempt
-            or not manifest
-            or (
-                same_generation
-                and inherited_directory(
-                    prior,
-                    steps,
-                    step=name,
-                    directory=directory,
-                    generation_id=attempt,
-                    manifest_sha256=manifest,
-                )
-                is None
-            )
-            or load_verified_response(
-                source / directory,
-                expected_step=name,
-                expected_attempt_id=attempt,
-                expected_manifest_sha256=manifest,
-                require_committed=True,
-                require_success=True,
-            )
-            is None
-        ):
-            raise WorkspaceLifecycleError(
-                "workspace_invalid", f"Cannot verify retained generation for step {name}"
-            )
-
-
-def _relative_text(workspace_dir: Path, path: Path | None) -> str | None:
-    if path is None:
+def _digest_entry(
+    workspace_dir: Path, path: Path | None, records: Sequence[Mapping[str, object]] = ()
+) -> dict[str, Any] | None:
+    content = resolve_verified_entry_artifact(workspace_dir, records, path, strict=True)
+    if path is None or content is None:
         return None
-    try:
-        return path.resolve().relative_to(workspace_dir.resolve()).as_posix()
-    except ValueError:
-        return str(path)
-
-
-def _digest_entry(workspace_dir: Path, path: Path | None) -> dict[str, Any] | None:
-    if path is None or not path.is_file():
-        return None
-    digest = file_digest(path)
+    digest = file_digest(content)
     if digest is None:
-        return None
+        raise WorkspaceLifecycleError("workspace_invalid", f"Cannot digest artifact: {path}")
     sha256, size_bytes = digest
     return {
-        "path": _relative_text(workspace_dir, path),
+        "path": str(
+            path.relative_to(workspace_dir) if path.is_relative_to(workspace_dir) else path
+        ),
         "sha256": sha256,
         "size_bytes": size_bytes,
     }
 
 
-def _step_output_digests(workspace: Any, step_name: str, step_dir_name: str) -> dict[str, Any]:
-    """Hash critical physical outputs for inherited signoff integrity checks."""
-    if step_name != StepEnum.FILLER.value:
-        return {}
-    workspace_dir = Path(workspace.directory)
-    design = getattr(getattr(workspace, "design", None), "name", "") or ""
-    output_dir = workspace_dir / step_dir_name / "output"
-    if not output_dir.is_dir():
-        return {}
-    outputs: dict[str, Any] = {}
-    for role, suffix in _LAYOUT_INTEGRITY_ROLES:
-        candidate = output_dir / f"{design}{suffix}" if design else None
-        if candidate is None or not candidate.is_file():
-            matches = sorted(output_dir.glob(f"*{suffix}"))
-            candidate = matches[0] if len(matches) == 1 else None
-        entry = _digest_entry(workspace_dir, candidate)
-        if entry is not None:
-            outputs[role] = entry
-    return outputs
+def _step_output_digests(
+    workspace_dir: Path, design: str, record: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Use the accepted filler's output names even if its mirrors disappeared."""
+    directory = workspace_dir / record["directory"]
+    candidates: dict[str, Path | None] = {}
+    if generation_bound(directory, record):
+        response = load_verified_response(
+            directory,
+            expected_step=StepEnum.FILLER.value,
+            expected_attempt_id=record.get("active_generation_id"),
+            expected_manifest_sha256=record.get("manifest_sha256"),
+            require_success=True,
+            require_committed=True,
+        )
+        if response is None or response.design.verilog is None:
+            raise WorkspaceLifecycleError("workspace_invalid", "Cannot verify committed filler")
+        candidates = {
+            "verilog": response.design.verilog,
+            "def": response.design.def_,
+            "gds": response.design.gds,
+        }
+    else:
+        output = directory / "output"
+        for role, suffix in _LAYOUT_INTEGRITY_ROLES:
+            candidate = output / f"{design}{suffix}"
+            if candidate.is_file():
+                candidates[role] = candidate
+            else:
+                matches = sorted(output.glob(f"*{suffix}"))
+                if len(matches) == 1:
+                    candidates[role] = matches[0]
+    return {
+        role: digest
+        for role, path in candidates.items()
+        if (digest := _digest_entry(workspace_dir, path, [record])) is not None
+    }
 
 
 def _inherited_step_map(
@@ -146,6 +107,7 @@ def _inherited_step_map(
     if not isinstance(prior_steps, Mapping):
         prior_steps = {}
     directories = StepDirectories.of(workspace)
+    source = attempt_workspace_dir or Path(workspace.directory)
     records = {
         str(record.get("name")): record
         for record in workspace.flow.steps()
@@ -159,8 +121,8 @@ def _inherited_step_map(
         state = str(record.get("state", ""))
         step_dir_name = directories.name(step_name)
         prior_entry = prior_steps.get(step_name)
-        attempt_id = accepted_attempt_id(
-            (attempt_workspace_dir or Path(workspace.directory)) / step_dir_name
+        attempt_id = record.get("active_generation_id") or accepted_attempt_id(
+            source / step_dir_name
         )
         prior_attempt_id = (
             prior_entry.get("attempt_id") if isinstance(prior_entry, Mapping) else None
@@ -190,9 +152,10 @@ def _inherited_step_map(
             entry["attempt_id"] = attempt_id
         if state == StateEnum.Success.value:
             entry.update(identity)
-            digests = _step_output_digests(workspace, step_name, step_dir_name)
-            if digests:
-                entry["outputs"] = digests
+            if step_name == StepEnum.FILLER.value:
+                design = getattr(getattr(workspace, "design", None), "name", "")
+                if digests := _step_output_digests(source, design, record):
+                    entry["outputs"] = digests
         inherited[step_name] = entry
     return inherited
 
@@ -235,6 +198,9 @@ def entry_input_digests(
     entry_verilog: Path | None,
     entry_def: Path | None,
     golden_verilog: Path | None,
+    *,
+    records: Sequence[Mapping[str, object]] = (),
+    unpublished_roles: Collection[str] = (),
 ) -> dict[str, Any]:
     entry_inputs: dict[str, Any] = {}
     for key, path in (
@@ -242,7 +208,13 @@ def entry_input_digests(
         ("def", entry_def),
         ("golden_verilog", golden_verilog),
     ):
-        digest = _digest_entry(workspace_dir, path)
+        if (
+            key in unpublished_roles
+            and path
+            and is_unpublished_output(workspace_dir, path, records)
+        ):
+            continue
+        digest = _digest_entry(workspace_dir, path, records)
         if digest is not None:
             entry_inputs[key] = digest
     return entry_inputs

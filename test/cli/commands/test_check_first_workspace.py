@@ -1,6 +1,7 @@
 """`ecc check` on a project that has no workspace yet (#463)."""
 
 import json
+from pathlib import Path
 
 from chipcompiler.cli import main as cli_main
 
@@ -109,3 +110,45 @@ class TestCheckBeforeTheFirstWorkspace:
 
         assert rc == 1
         assert plain_records(capsys.readouterr().out)[0]["error"] == "workspace_required"
+
+
+def test_check_requires_rtl_only_for_synthesis_entry(
+    create_cli_project, mock_pdk_validation, capsys
+):
+    mock_pdk_validation()
+    project = Path(create_cli_project())
+    config = project / "ecc.toml"
+    config.write_text(config.read_text().replace('rtl = ["rtl/gcd.v"]', "rtl = []"))
+    command = ["check", "--project", str(project), "--json"]
+    assert cli_main.run(command) == 1
+    failure = json.loads(capsys.readouterr().out)[0]
+    assert failure["reason"] == "step_input_missing: synthesis requires design.rtl"
+
+    config.write_text(
+        config.read_text().replace("rtl = []", 'netlist = "rtl/gcd.v"')
+        + 'skip_steps = ["synthesis", "emir"]\n'
+    )
+    assert cli_main.run(command) == 0
+
+
+def test_check_warns_about_unset_emir_only_when_selected(
+    create_cli_project, mock_pdk_validation, capsys
+):
+    mock_pdk_validation()
+    project = Path(create_cli_project())
+    config = project / "ecc.toml"
+    original = config.read_text()
+
+    def warnings():
+        assert cli_main.run(["check", "--project", str(project), "--json"]) == 0
+        records = json.loads(capsys.readouterr().out)
+        return [r["reason"] for r in records if r.get("warning") == "emir_technology_missing"]
+
+    (warning,) = warnings()
+    assert "ecc param set emir.technology_file_path" in warning
+    config.write_text(original + 'skip_steps = ["emir"]\n')
+    assert warnings() == []
+    technology = project / "process.tech"
+    technology.touch()
+    config.write_text(original + f'\n[params.emir]\ntechnology_file_path = "{technology}"\n')
+    assert warnings() == []

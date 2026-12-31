@@ -7,8 +7,6 @@ and falls back safely to builtin ICS55 9T empirical constants whenever no
 matching external priors file is available.
 """
 
-from __future__ import annotations
-
 import dataclasses
 import os
 import re

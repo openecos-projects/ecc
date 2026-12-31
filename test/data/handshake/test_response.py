@@ -9,13 +9,13 @@ from chipcompiler.data.handshake import (
     missing_design_data,
 )
 from chipcompiler.data.types import AnalysisData, DesignState
-from test.data.handshake.helpers import _LEGALIZED, _publish, _request, _route_request
+from test.data.handshake.helpers import _LEGALIZED, _publish_placement, _request, _route_request
 
 
 def test_routing_without_a_clock_tree_is_published_with_a_warning(tmp_path):
-    _publish(tmp_path, "legalization_dreamplace", _LEGALIZED)
-    request = _route_request(tmp_path, "attempt-legal")
-    routed_def = tmp_path / "routing_ecc" / "output" / "gcd_routing.def.gz"
+    _publish_placement(tmp_path)
+    request = _route_request(tmp_path, "attempt-placement")
+    routed_def = tmp_path / "routing_placeopt" / "output" / "gcd_routing.def.gz"
     routed_def.parent.mkdir(parents=True)
     routed_def.write_text("", encoding="utf-8")
     step = EccStep(name="routing", output=EccOutput(def_=routed_def, verilog=tmp_path / "absent.v"))
@@ -24,7 +24,7 @@ def test_routing_without_a_clock_tree_is_published_with_a_warning(tmp_path):
 
     assert response == StepResponse(
         step="routing",
-        tool="ecc",
+        tool="placeopt",
         attempt_id="attempt-routing",
         status=ResponseStatus.SUCCESS,
         design=DesignFiles(def_=routed_def),
@@ -63,7 +63,7 @@ def test_a_declared_design_is_trusted_to_carry_what_the_chain_built(tmp_path):
 
 
 def test_a_response_from_another_run_of_the_upstream_step_is_not_trusted(tmp_path):
-    _publish(tmp_path, "legalization_dreamplace", _LEGALIZED)
+    _publish_placement(tmp_path)
     request = _route_request(tmp_path, "attempt-older")
 
     response = build_step_response(

@@ -1,4 +1,4 @@
-"""No imports, launches or trust in mutable version strings during identity capture."""
+"""Native build identity includes runtime content even when versions stay constant."""
 
 import os
 import re
@@ -35,7 +35,7 @@ def _environment(root, monkeypatch):
     monkeypatch.syspath_prepend(str(root / "site"))
     monkeypatch.setenv("PATH", str(root / "bin"))
     monkeypatch.setenv("CHIPCOMPILER_OSS_CAD_DIR", str(root / "oss"))
-    monkeypatch.setenv("CHIPCOMPILER_ECC_SIZER_ROOT", str(root / "sizing"))
+    monkeypatch.setenv("ECC_PLACEOPT_BINARY", str(root / "bin/ecc-placeopt"))
     monkeypatch.setenv("CHIPCOMPILER_KEPLER_FORMAL_ROOT", str(root / "formal"))
     monkeypatch.setenv("KLAYOUT_BIN", str(root / "bin/klayout"))
     monkeypatch.delenv("YOSYS_PLUGINPATH", raising=False)
@@ -46,16 +46,14 @@ def installed(tmp_path, monkeypatch):
     root = tmp_path / "install"
     ws = Workspace(tmp_path / "project/device")
     ws.directory.mkdir(parents=True)
-    for package in ("ecc_tools_bin", "dreamplace", "klayout"):
+    for package in ("ecc_tools_bin", "klayout"):
         _write(root / "site" / package / "__init__.py", b"raise AssertionError('no imports')\n")
     _write(root / "site/ecc_tools_bin" / ("ecc_py" + EXTENSION_SUFFIXES[0]))
     _write(root / "site/ecc_tools_bin/lib/libcompiler.so")
-    _write(root / "site/dreamplace/Placer.py", b"raise AssertionError('no imports')\n")
-    _write(root / "site/dreamplace/ops/place/kernel.so")
-    _write(root / "site/thirdparty/xplace/cpp/libxplace.so")
-    _write(root / "sizing/bin/Sizer")
-    _write(root / "sizing/src/sizer_os.tcl", b"set setting 1\n")
-    _write(root / "sizing/submit/env_base_file", b"default\n")
+    _write(root / "bin/ecc-placeopt")
+    _write(root / "share/ecc-placeopt/build-manifest.json", b'{"version":"1.2.3"}')
+    _write(root / "lib/ecc-placeopt/libplaceopt.so")
+    _write(root / "lib/ecc-placeopt/libsolver.so")
     _wrapped(root / "oss", "yosys")
     _wrapped(root / "oss", "yosys-abc")
     _write(root / "oss/share/yosys/plugins/slang.so")
@@ -74,6 +72,15 @@ def installed(tmp_path, monkeypatch):
     return ws, root
 
 
+def test_placeopt_version_changes_the_identity(installed, monkeypatch):
+    ws, _ = installed
+    initial = tool_identity.native_identities(ws, {ToolName.PLACEOPT})[ToolName.PLACEOPT]
+    monkeypatch.setattr(
+        "chipcompiler.tools.ecc_placeopt.utility.query_version", lambda binary: "1.2.4"
+    )
+    assert tool_identity.native_identities(ws, {ToolName.PLACEOPT})[ToolName.PLACEOPT] != initial
+
+
 def test_relocation_and_cache_files_do_not_change_the_build(installed, monkeypatch):
     ws, root = installed
     env = dict(os.environ)
@@ -83,7 +90,7 @@ def test_relocation_and_cache_files_do_not_change_the_build(installed, monkeypat
     assert dict(os.environ) == env and not list(ws.directory.iterdir())
     copy = root.with_name("copy")
     shutil.copytree(root, copy)
-    _write(copy / "site/dreamplace/__pycache__/Placer.pyc", b"local cache")
+    _write(copy / "site/ecc_tools_bin/__pycache__/__init__.pyc", b"local cache")
     _write(copy / "site/ecc_tools_bin-1.dist-info/METADATA", b"Version: changed\n")
     _environment(copy, monkeypatch)
     assert tool_identity.native_identities(ws, _TOOLS) == values
@@ -93,12 +100,9 @@ def test_relocation_and_cache_files_do_not_change_the_build(installed, monkeypat
     ("tool", "path"),
     [
         ("ecc", "site/ecc_tools_bin/lib/libcompiler.so"),
-        ("dreamplace", "site/dreamplace/Placer.py"),
-        ("dreamplace", "site/dreamplace/ops/place/kernel.so"),
-        ("dreamplace", "site/thirdparty/xplace/cpp/libxplace.so"),
-        ("sizer", "sizing/bin/Sizer"),
-        ("sizer", "sizing/src/sizer_os.tcl"),
-        ("sizer", "sizing/submit/env_base_file"),
+        ("placeopt", "bin/ecc-placeopt"),
+        ("placeopt", "share/ecc-placeopt/build-manifest.json"),
+        ("placeopt", "lib/ecc-placeopt/libplaceopt.so"),
         ("yosys", "oss/libexec/yosys"),
         ("yosys", "oss/libexec/yosys-abc"),
         ("yosys", "oss/share/yosys/plugins/slang.so"),
@@ -123,7 +127,7 @@ def test_content_changes_without_a_version_bump_are_visible(installed, tool, pat
 )
 def test_ambiguous_or_unstable_native_files_omit_only_that_tool(installed, monkeypatch, issue):
     ws, root = installed
-    expected = tool_identity.native_identities(ws, {"sizer"})
+    expected = tool_identity.native_identities(ws, {"placeopt"})
     target = root / "oss/libexec/yosys"
     plugin = root / "oss/share/yosys/plugins/slang.so"
     if issue == "unknown_launcher":
@@ -150,7 +154,7 @@ def test_ambiguous_or_unstable_native_files_omit_only_that_tool(installed, monke
             return data
 
         monkeypatch.setattr(os, "read", replace_during_read)
-    assert tool_identity.native_identities(ws, {"yosys", "sizer"}) == expected
+    assert tool_identity.native_identities(ws, {"yosys", "placeopt"}) == expected
 
 
 def test_bounded_and_scoped_probes(installed, monkeypatch):
@@ -162,5 +166,5 @@ def test_bounded_and_scoped_probes(installed, monkeypatch):
         assert not tool_identity.native_identities(ws, _TOOLS)
     with monkeypatch.context() as guard:
         guard.setattr(tool_identity, "_MAX_ENTRIES", 1)
-        assert not tool_identity.native_identities(ws, {"dreamplace"})
+        assert not tool_identity.native_identities(ws, {"placeopt"})
     assert not tool_identity.native_identities(ws, {"unknown"})

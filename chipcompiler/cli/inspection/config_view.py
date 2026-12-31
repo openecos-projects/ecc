@@ -421,7 +421,7 @@ def build_step_config_items(
             ("workspace_config", str(path))
             for path in step_config_paths(run_dir, data_step, tool, existing_only=True)
         ]
-    # A step that resolves its own config (DreamPlace) keeps it in <step dir>/config.
+    # Include resolved step configs alongside the workspace baselines.
     step_config_dir = os.path.join(step_dir, "config") if step_dir is not None else ""
     if step_config_dir and os.path.isdir(step_config_dir):
         config_paths.extend(

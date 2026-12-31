@@ -4,6 +4,7 @@
 from collections.abc import Mapping, Sequence
 from typing import Final, cast
 
+from chipcompiler.data.flow.chain import uses_frozen_filler
 from chipcompiler.data.flow.document import (
     FLOW_TOPOLOGY_FIELD,
     FlowDocument,
@@ -69,7 +70,9 @@ def build_flow_topology(records: Sequence[Mapping[str, object]]) -> FlowTopology
     for index, name in enumerate(names):
         steps[name] = {
             "stage": stages[index],
-            "design_source": resolver.input_step_name(index),
+            "design_source": None
+            if uses_frozen_filler(records, records[index])
+            else resolver.input_step_name(index),
             "needs": dict(step_needs[index].producers),
         }
     return {

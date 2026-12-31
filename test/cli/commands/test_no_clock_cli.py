@@ -29,8 +29,7 @@ from chipcompiler.data.workspace.sdc_inputs import SdcInputs
 from chipcompiler.rtl2gds import NoClockDecision, resolve_skip_steps
 
 _DEFAULT_SKIPS = resolve_skip_steps(None)
-_NO_CLOCK_SKIPS = ("preplace", "diff_opt", "diff_sizing", "cts", "timing_optimization")
-_NO_CLOCK_ADDED_SKIPS = frozenset(_NO_CLOCK_SKIPS).difference(_DEFAULT_SKIPS)
+_NO_CLOCK_SKIPS = ("cts",)
 _CLOCK_ERRORS = ("design.clock_port", "design.frequency_mhz")
 
 
@@ -211,8 +210,8 @@ def test_preflight_paths_apply_inferred_and_explicit_no_clock(
 
     assert _preflight_flow_range(flow_config, None, cfg) is None
     assert _preflight_environment("rtl2gds", None, flow_config, cfg) is None
-    expected = _NO_CLOCK_ADDED_SKIPS if expect_clock_steps else frozenset()
-    assert [set(steps) & _NO_CLOCK_ADDED_SKIPS for steps in captured] == [expected, expected]
+    expected = {"cts", "routing"} if expect_clock_steps else {"routing"}
+    assert [set(steps) & {"cts", "routing"} for steps in captured] == [expected, expected]
 
 
 def test_preflight_paths_without_config_keep_no_material_behavior(monkeypatch):
@@ -221,15 +220,15 @@ def test_preflight_paths_without_config_keep_no_material_behavior(monkeypatch):
 
     assert _preflight_flow_range(flow_config, None) is None
     assert _preflight_environment("rtl2gds", None, flow_config) is None
-    assert [set(steps) & _NO_CLOCK_ADDED_SKIPS for steps in captured] == [
-        _NO_CLOCK_ADDED_SKIPS,
-        _NO_CLOCK_ADDED_SKIPS,
+    assert [set(steps) & {"cts", "routing"} for steps in captured] == [
+        {"cts", "routing"},
+        {"cts", "routing"},
     ]
 
 
 @pytest.mark.parametrize(
     ("start_step", "end_step"),
-    [("preplace", "harden"), ("synthesis", "cts"), ("diff_sizing", "cts")],
+    [("cts", "harden"), ("synthesis", "cts"), ("cts", "cts")],
     ids=["skipped-start", "skipped-end", "clock-steps-only"],
 )
 def test_no_clock_flow_range_with_skipped_boundaries_degrades_to_no_preflight(
@@ -348,6 +347,7 @@ def test_virgin_project_persists_inferred_policy_and_filters_initial_ledger(
 
     (flow,) = flow_mocks.flow.instances
     step_names = [str(step) for step, _tool, _state in flow.added_steps]
+    assert "routing" in step_names
     assert set(step_names).isdisjoint(_NO_CLOCK_SKIPS)
     assert flow.workspace.parameters.data["_flow"] == {
         "preset": "rtl2gds",
@@ -432,7 +432,7 @@ def test_invalid_project_values_fail_before_workspace_creation(
 
 @pytest.mark.parametrize(
     ("start_step", "end_step"),
-    [("preplace", "harden"), ("synthesis", "cts"), ("diff_sizing", "cts")],
+    [("cts", "harden"), ("synthesis", "cts"), ("cts", "cts")],
     ids=["skipped-start", "skipped-end", "no-runnable-steps"],
 )
 def test_no_clock_cli_range_rejects_skipped_boundaries_before_creation(

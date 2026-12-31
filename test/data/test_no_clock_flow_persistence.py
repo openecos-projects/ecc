@@ -14,7 +14,7 @@ from chipcompiler.data.workspace.config import (
 )
 from chipcompiler.rtl2gds import resolve_skip_steps
 
-_NO_CLOCK_SKIPS = ("preplace", "diff_opt", "diff_sizing", "cts", "timing_optimization")
+_NO_CLOCK_SKIPS = ("cts",)
 
 
 def test_validate_flow_config_preserves_explicit_true_and_folds_skips():
@@ -60,7 +60,7 @@ def test_validate_flow_config_preserves_explicit_false_as_policy():
             {"clock_port": "clk"},
             "clk",
             {"preset": "rtl2gds"},
-            ("diff_opt",),
+            (),
         ),
     ],
 )
@@ -106,7 +106,7 @@ def test_inferred_and_explicit_no_clock_build_the_same_ledger():
     assert inferred == explicit
     names = {step["name"] for step in inferred.get("steps", [])}
     assert names.isdisjoint(_NO_CLOCK_SKIPS)
-    assert {"placement", "legalization", "routing"} <= names
+    assert {"placement", "routing"} <= names
 
 
 def test_retained_clock_and_explicit_false_preserve_the_existing_ledger():
@@ -136,18 +136,14 @@ def test_no_clock_steps_cannot_bound_a_persisted_range(boundary):
     [
         (
             True,
-            ["placement", "legalization", "routing"],
+            ["placement", "routing"],
             list(_NO_CLOCK_SKIPS),
         ),
         (
             False,
             [
                 "placement",
-                "diff_opt",
-                "diff_sizing",
                 "cts",
-                "legalization",
-                "timing_optimization",
                 "routing",
             ],
             [],

@@ -8,7 +8,7 @@ Select the areas touched by this PR:
 
 - [ ] CLI - command behavior, Typer command surface, output formats, or workspace commands.
 - [ ] Flow/runtime - workspace lifecycle, EngineFlow, step execution, logs, metrics, or artifacts.
-- [ ] EDA integration - Yosys, ECC-Tools, DreamPlace, KLayout, PDKs, or native/runtime wrappers.
+- [ ] EDA integration - Yosys, ECC-Tools, ECC-PlaceOpt, KLayout, PDKs, or native/runtime wrappers.
 - [ ] Build/package - Nix, PyInstaller, wheels, `uv.lock`, or release artifacts.
 - [ ] CI/release - GitHub Actions, version checks, changelog, or release automation.
 - [ ] Tests/docs only
@@ -19,7 +19,7 @@ Select the areas touched by this PR:
 - [ ] CLI output or machine-readable contract changed
 - [ ] Workspace layout, flow state, or artifact paths changed
 - [ ] Native toolchain or wrapper behavior changed
-- [ ] `ecc-tools` or `ecc-dreamplace` dependency changed
+- [ ] `ecc-tools` or `ecc-placeopt` dependency changed
 - [ ] PyInstaller, Nix, or release artifact changed
 
 Notes:

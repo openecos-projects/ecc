@@ -85,6 +85,8 @@ printf '%s\n' '{"schema_version":2,"kind":"signoff_csv_manifest","gate":"PASS","
   cd "${ws}"
   EXPECTED_DESIGNS='["gcd","missing","invalid"]' GITHUB_STEP_SUMMARY="${summary_file}" node "${summary_js}"
 )
+# Markdown backticks in the expected summary are literal.
+# shellcheck disable=SC2016
 printf -v expected_summary '%s\n' \
   '## Signoff CSV Report' \
   '' \
@@ -177,12 +179,103 @@ mutate_json "${ws}/drc_ecc/analysis/qor_metrics.json" \
   '.metrics = [.metrics[] | select(.id != "drc_count")]'
 check_export "DRC missing metric fails" "${ws}" fail
 
-# 7. STA: a missing mandatory metric -> present=false fails.
+# 7. STA: undefined single-cycle Fmax is optional, timing evidence is required.
 ws="${tmp}/sta-missing"
+fresh_workspace "${ws}"
+corner_summary="${ws}/sta_ecc/feature/MAX_125/RCworst/qor_summary.json"
+mutate_json "${ws}/sta_ecc/analysis/qor_metrics.json" 'del(.metrics[] | select(.id == "sta_frequency_mhz"))'
+mutate_json "${corner_summary}" '.summary.setup.frequency_mhz = null'
+check_export "STA passes without single-cycle Fmax" "${ws}" pass
+jq -e '.checks.sta.status == "pass"' "${ws}/out/signoff_csv_manifest.json" >/dev/null ||
+  fail "STA should pass with undefined Fmax"
+grep -Fqx 'qor_metrics,,,sta_frequency_mhz,,MHz,sta_ecc/analysis/qor_metrics.json,false' \
+  "${ws}/out/sta.csv" || fail "missing STA Fmax was not marked absent"
+grep -Fqx 'corner_summary,MAX_125,RCworst,setup_frequency_mhz,,MHz,sta_ecc/feature/MAX_125/RCworst/qor_summary.json,false' \
+  "${ws}/out/sta.csv" || fail "null corner Fmax was not marked absent"
+
+rm -f "${corner_summary}"
+check_export "STA missing corner summary fails without single-cycle Fmax" "${ws}" fail
+
 fresh_workspace "${ws}"
 mutate_json "${ws}/sta_ecc/analysis/qor_metrics.json" \
   '.metrics = [.metrics[] | select(.id != "sta_setup_wns")]'
 check_export "STA missing metric fails" "${ws}" fail
+
+fresh_workspace "${ws}"
+mutate_json "${corner_summary}" 'del(.summary.hold.nvp)'
+check_export "STA missing corner hold NVP fails" "${ws}" fail
+
+fresh_workspace "${ws}"
+feature="${ws}/sta_ecc/feature"
+published="${feature}/sta_published_corners.json"
+printf '%s\n' '{"schema_version":1,"corners":["MAX_125/RCworst"]}' > "${published}"
+mkdir -p "${feature}/notes/review"
+cp "${corner_summary}" "${feature}/notes/review/qor_summary.json"
+check_export "STA ignores unrelated summaries alongside published corners" "${ws}" pass
+if grep -Fq 'notes/review' "${ws}/out/sta.csv"; then
+  fail "STA exported an unpublished corner"
+fi
+rm -f "${corner_summary}"
+check_export "STA unrelated summary cannot replace a missing published corner" "${ws}" fail
+ln -s "${feature}/notes/review/qor_summary.json" "${corner_summary}"
+check_export "STA rejects a symlink to an unpublished summary" "${ws}" fail
+
+for invalid in '{' '{"schema_version":2,"corners":["notes/review"]}' \
+               '{"schema_version":1,"corners":"notes/review"}' \
+               '{"schema_version":1,"corners":["notes/review","../bad"]}'; do
+  printf '%s\n' "${invalid}" > "${published}"
+  check_export "STA rejects invalid publication metadata ${invalid}" "${ws}" fail
+  if grep -q '^corner_summary,' "${ws}/out/sta.csv"; then
+    fail "invalid publication metadata yielded STA corners"
+  fi
+done
+
+for path in "${feature}" "${published}"; do
+  fresh_workspace "${ws}"
+  printf '%s\n' '{"schema_version":1,"corners":["MAX_125/RCworst"]}' > "${published}"
+  mv "${path}" "${ws}/target"
+  ln -s "${ws}/target" "${path}"
+  check_export "STA rejects symlinked ${path##*/}" "${ws}" fail
+done
+
+# The valid corner alone matches the expected count, so skipping the other would pass.
+for mode in manifest fallback; do
+  for invalid in corner rc summary directory; do
+    fresh_workspace "${ws}"
+    if [[ "${mode}" == manifest ]]; then
+      printf '%s\n' '{"schema_version":1,"corners":["MAX_125/RCworst","MIN_m40/RCworst"]}' > "${published}"
+    fi
+    other="${feature}/MIN_m40/RCworst"
+    case "${invalid}" in
+      corner) ln -s "${feature}/MAX_125" "${feature}/MIN_m40" ;;
+      rc) mkdir "${feature}/MIN_m40" && ln -s "${feature}/MAX_125/RCworst" "${other}" ;;
+      summary) mkdir -p "${other}" && ln -s "${corner_summary}" "${other}/qor_summary.json" ;;
+      directory) mkdir -p "${other}/qor_summary.json" ;;
+    esac
+    check_export "STA ${mode} rejects invalid ${invalid} alongside a valid corner" "${ws}" fail
+    awk -F, '
+      $1 == "corner_summary" && $2 == "MIN_m40" && $5 == "" && $8 == "false" { absent++ }
+      $1 == "corner_summary" && $2 == "MAX_125" && $8 == "true" { valid++ }
+      END { exit !(absent == 7 && valid == 7) }
+    ' "${ws}/out/sta.csv" || fail "STA ${mode} did not preserve both corners for ${invalid}"
+  done
+done
+
+# Exercise status_for on deleted CSV rows, independently of the collector's absent values.
+fresh_workspace "${ws}"
+mkdir -p "${feature}/MIN_m40/Cbest"
+cp "${corner_summary}" "${feature}/MIN_m40/Cbest/qor_summary.json"
+mutate_json "${ws}/sta_ecc/analysis/qor_metrics.json" \
+  '(.metrics[] | select(.id == "sta_corner_count" or .id == "sta_expected_corner_count").value) = 2'
+(
+  # shellcheck source=nix/scripts/signoff_csv/export.sh
+  source "${export_sh}" --workspace "${ws}" --out-dir "${ws}/out" --checks sta
+  for row in 'qor_metrics,,,sta_setup_wns' 'corner_summary,MIN_m40,Cbest,hold_nvp'; do
+    grep -v "^${row}," "${ws}/out/sta.csv" > "${ws}/incomplete.csv"
+    [[ "$(status_for sta "${ws}/incomplete.csv" 8)" == fail ]] || fail "STA accepted missing ${row}"
+    pass "STA rejects missing ${row}"
+  done
+)
 
 # 8. Harden: missing final artifact -> present=false fails.
 ws="${tmp}/harden-missing-artifact"

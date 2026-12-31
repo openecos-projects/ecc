@@ -24,6 +24,7 @@ from chipcompiler.data.flow.policy import FlowInputResolver, FlowInputStepError
 from chipcompiler.data.types import LEC_STEP_TOOLS, StateEnum, StepEnum, ToolName
 from chipcompiler.data.workspace.layout import EccOutput
 from chipcompiler.data.workspace.models import Workspace
+from chipcompiler.engine.flow.compatibility import historical_flow_hint, migration_hint
 from chipcompiler.engine.signoff.models import SIGNOFF_REQUIRED_QOR_STEPS, SignoffPackageIssue
 from chipcompiler.tools.chain import apply_info_spef_override, build_workspace_step_for_info
 
@@ -42,6 +43,9 @@ class CollectorAnalysisMixin:
             self.workspace.flow.path = workspace_dir / "home" / "flow.json"
         issues: list[SignoffPackageIssue] = []
         records = self.workspace.flow.steps()
+        if historical_flow_hint(records):
+            # Historical reports are served from their persisted summaries only.
+            return issues
         resolver = FlowInputResolver(records)
 
         for index, flow_step in enumerate(records):
@@ -108,21 +112,18 @@ class CollectorAnalysisMixin:
         return workspace_step
 
     def _refresh_step_analysis(self, step) -> None:
+        if migration_hint(step.name, step.tool):
+            return
         if step.tool == ToolName.YOSYS:
             from chipcompiler.tools.yosys.checklist import YosysChecklist
             from chipcompiler.tools.yosys.metrics import build_step_metrics
 
             checker_class = YosysChecklist
-        elif step.tool == ToolName.SIZER:
-            from chipcompiler.tools.ecc_sizer.checklist import SizerChecklist
-            from chipcompiler.tools.ecc_sizer.metrics import build_step_metrics
+        elif step.tool == ToolName.PLACEOPT:
+            from chipcompiler.tools.ecc_placeopt.checklist import PlaceOptChecklist
+            from chipcompiler.tools.ecc_placeopt.metrics import build_step_metrics
 
-            checker_class = SizerChecklist
-        elif step.tool == ToolName.DREAMPLACE:
-            from chipcompiler.tools.ecc.metrics import build_step_metrics
-            from chipcompiler.tools.ecc_dreamplace.checklist import DreamplaceChecklist
-
-            checker_class = DreamplaceChecklist
+            checker_class = PlaceOptChecklist
         else:
             from chipcompiler.tools.ecc.checklist import EccChecklist
             from chipcompiler.tools.ecc.metrics import build_step_metrics

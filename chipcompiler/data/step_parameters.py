@@ -1,15 +1,15 @@
-"""Per-step values of step-scoped parameters (the DreamPlace config).
+"""Per-step values of step-scoped parameters (the PlaceOpt placement config).
 
-Each DreamPlace step resolves its own config into its step directory, so a
-DreamPlace parameter holds one value per flow step instead of one workspace
+Each PlaceOpt step resolves its own config into its step directory, so a
+step-scoped parameter holds one value per flow step instead of one workspace
 value. Step values live in the parameter payload under ``step_params``
 (``[params.step_params.<step>]`` in ``params.toml``)::
 
-    step_params = {"placement": {"place.target_density": 0.7}, "diff_opt": {...}}
+    step_params = {"placement": {"place.target_density": 0.7}}
 
-The workspace ``config/dreamplace_ecc.json`` stays the baseline every step
-starts from; a step's values are replayed onto it as that step's direct
-config patch when the step builds its config.
+The workspace ``config/placement.json`` stays the baseline every step starts
+from; a step's values are replayed onto it as that step's direct config patch
+when the step builds its config.
 
 Project inputs name the step in the key, ``<step>:<param>``: ``[params.step.
 <step>]`` tables in ``ecc.toml`` and ``--set <step>:<param>=<value>``.
@@ -21,7 +21,6 @@ from copy import deepcopy
 from chipcompiler.data.config_params.scope import (
     STEP_KEY_SEPARATOR,
     STEP_PARAMS_KEY,
-    STEP_SCOPED_CONFIG,
     STEP_TABLE,
     ParameterStepError,
     check_parameter_step,
@@ -40,7 +39,6 @@ __all__ = [
     "ParameterStepError",
     "STEP_KEY_SEPARATOR",
     "STEP_PARAMS_KEY",
-    "STEP_SCOPED_CONFIG",
     "STEP_TABLE",
     "check_parameter_step",
     "is_step_scoped",

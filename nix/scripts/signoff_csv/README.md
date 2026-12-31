@@ -34,7 +34,9 @@ This is a collector skeleton, not a signoff gate:
 
 - Collector tests use the deterministic `nix/scripts/signoff-csv-fixture.sh` fixture without running real EDA tools;
   the integrated CI summary reads CSV products from the packaged E2E workspaces.
-- The STA check currently verifies row presence only; it does not enforce `WNS >= 0` or `TNS == 0`.
+- The STA check requires all mandatory rows, a positive expected corner count, and zero missing
+  corners. Both the reported corner count and the number of distinct `(corner, rc_corner)`
+  pairs in the summaries must match the expected count. Slack thresholds are not enforced.
 - The DRC check requires both `drc_count` presence and `qor.drc.clean == pass`.
 - The Harden gate requires the missing-count metric and final GDS/LEF/LIB artifacts. Optional Harden area
   metrics do not affect the gate, and `harden_artifact_missing_count == 0` is not enforced.
@@ -58,6 +60,9 @@ The `Signoff CSV collector` check is therefore not a substitute for reviewing th
 `kind` is `qor_metrics` or `corner_summary`. Step metrics use the canonical
 STA QoR metric ids; corner rows use `setup_wns`, `setup_tns`, `setup_nvp`,
 `setup_frequency_mhz`, `hold_wns`, `hold_tns`, and `hold_nvp`.
+Single-cycle Fmax (`sta_frequency_mhz` and `setup_frequency_mhz`) is report-only.
+When undefined, these rows have an empty value and `present=false`. All other
+STA rows remain mandatory.
 
 ### `drc.csv`
 

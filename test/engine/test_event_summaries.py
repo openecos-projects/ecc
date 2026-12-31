@@ -31,20 +31,20 @@ def _events(tmp_path):
 def test_the_run_summary_gives_the_reason_the_failed_step_recorded(tmp_path):
     failure = {
         "kind": "tool_crash",
-        "summary": "Sizer failed for step preplace: signal=SIGSEGV(11)",
-        "message": "preplace(sizer) worker reported failure: step preplace reported failure",
+        "summary": "PlaceOpt failed for step routing: signal=SIGSEGV(11)",
+        "message": "routing(placeopt) worker reported failure: step routing reported failure",
     }
-    ledger = [{"name": "preplace", "tool": "sizer", "state": "Incomplete", "failure": failure}]
+    ledger = [{"name": "routing", "tool": "placeopt", "state": "Incomplete", "failure": failure}]
     log = RunEventLog(_workspace(tmp_path, ledger), RUN_ID)
 
-    log.on_step_completed(_step(tmp_path, "preplace", "sizer"), StateEnum.Imcomplete)
+    log.on_step_completed(_step(tmp_path, "routing", "placeopt"), StateEnum.Imcomplete)
     # The engine's error names the step again and says only that it failed.
-    error = "preplace: preplace(sizer) worker reported failure: step preplace reported failure"
+    error = "routing: routing(placeopt) worker reported failure: step routing reported failure"
     log.on_execution_finished(StateEnum.Imcomplete.value, error)
 
     finished = _events(tmp_path)[-1]
     assert finished["message"] == (
-        "run failed at preplace (tool_crash): Sizer failed for step preplace: signal=SIGSEGV(11)"
+        "run failed at routing (tool_crash): PlaceOpt failed for step routing: signal=SIGSEGV(11)"
     )
     assert finished["data"]["error"] == error
 
@@ -71,20 +71,20 @@ def test_a_notice_about_a_default_is_an_info_event_with_its_numbers(tmp_path):
     notice = {
         "code": "place.target_density_ignored",
         "message": "place.target_density 0.4 (the default) is below the design utilization "
-        "0.557, so DreamPlace placed at 0.557 instead.",
+        "0.557, so PlaceOpt placed at 0.557 instead.",
         "level": "info",
         "param": "place.target_density",
         "values": {"target": 0.4, "utilization": 0.557},
     }
-    ledger = [{"name": "placement", "tool": "dreamplace", "state": "Success", "notices": [notice]}]
+    ledger = [{"name": "placement", "tool": "placeopt", "state": "Success", "notices": [notice]}]
     log = RunEventLog(_workspace(tmp_path, ledger), RUN_ID)
 
-    log.on_step_completed(_step(tmp_path, "placement", "dreamplace"), StateEnum.Success)
+    log.on_step_completed(_step(tmp_path, "placement", "placeopt"), StateEnum.Success)
 
     event = next(event for event in _events(tmp_path) if event["event"] == "step.notice")
     assert (event["level"], event["message"], event["data"]) == (
         "info",
-        f"placement (dreamplace): {notice['message']}",
+        f"placement (placeopt): {notice['message']}",
         {
             "code": "place.target_density_ignored",
             "param": "place.target_density",

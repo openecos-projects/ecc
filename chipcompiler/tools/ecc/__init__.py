@@ -32,13 +32,22 @@ else:
         return sorted(set(globals()) | _PLOT_EXPORTS)
 
 
+def _run_placeopt_macro_placement(
+    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule
+) -> bool:
+    # Bind the provider here because PlaceOpt uses ecc.runner for DB publication.
+    from chipcompiler.tools.ecc_placeopt.runner import run_macro_placement
+
+    return run_macro_placement(workspace, step, ecc_module)
+
+
 def run_step(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule | None = None) -> bool:
     from chipcompiler.analysis.diagnostics.origin import reported_tool_error
     from chipcompiler.tools.ecc.inputs import check_native_inputs
     from chipcompiler.utility.tool_log import LogMark, read_log_lines
 
     mark = LogMark.take(step.log.file)
-    ok = _run_step(workspace, step, ecc_module)
+    ok = _run_step(workspace, step, ecc_module, placeopt=_run_placeopt_macro_placement)
     if not ok:
         check_native_inputs(workspace, step)
         if step.name in {"post_floorplan", "rcx"} and (

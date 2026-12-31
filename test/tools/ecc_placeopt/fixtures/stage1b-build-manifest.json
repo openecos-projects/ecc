@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "version": "0.2.0",
+  "git_commit": "666362c88baa5823e8a7f2f1e1e54785d11a37d3",
+  "placeopt_commit": "666362c88baa5823e8a7f2f1e1e54785d11a37d3",
+  "ecc_tools_commit": "ead68db546b33454d3e7f56419da35e225f32494",
+  "ecc_tools_placeopt_api_version": 2,
+  "sta_backend": "opensta",
+  "opensta_linked": true,
+  "timing_backend_capabilities": ["opensta", "ista_inc"],
+  "abc_commit": "131a50dd773f21ebbfc51da1d182438382a04209",
+  "profile": "cpu-opensta",
+  "torch_version": "2.11.0",
+  "cuda_enabled": false,
+  "cuda_architectures": "",
+  "bundle_runtime": true,
+  "bundle_glibc": false,
+  "entrypoint_relpath": "bin/ecc-placeopt",
+  "elf_relpath": "bin/ecc-placeopt",
+  "elf_sha256": "063c91e03d6122eb041abf7c817ae77bb84cfb5dc0f52cebb8de23d53875c55c",
+  "flute_lut_sha256": {
+    "POWV9.dat": "9d9bd833e51358724502cf732917a9bb94f7d3a0ea4093ac6b3727f3a540cdfa",
+    "POST9.dat": "c0115478d16a14569b59edfe4c0eda9d9d358c7b4bbc8abab0d2d90c511ef67f"
+  },
+  "xplace_flute_lut_sha256": {
+    "POWV9.dat": "876eb7fd9b6e2f98fc4e5679545f7d563cf32dd44fd4b2c4b97893066bb3b699",
+    "POST9.dat": "20455530e0eb52c5b0b0405e3ae25c20f9f1e9af00e2a70290136e1243f94d01"
+  }
+}

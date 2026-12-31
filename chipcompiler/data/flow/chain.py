@@ -1,18 +1,26 @@
 """Select design inputs from the step records chosen by FlowInputResolver."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
 from chipcompiler.data.flow.document import FlowStepEntry
-from chipcompiler.data.flow.policy import FlowInputResolver
+from chipcompiler.data.flow.policy import (
+    FlowInputResolver,
+    explicit_input_step,
+    step_name,
+    step_tool,
+)
 from chipcompiler.data.types import (
     LEC_STEP_TOOLS,
     POST_HARDEN_GDS_STEPS,
     POST_HARDEN_STEPS,
+    DesignState,
+    FlowInputSource,
     SkippableStepEnum,
     StepEnum,
+    flow_step_policy,
     inserted_step_kind,
 )
 from chipcompiler.data.workspace.models import OriginDesign, WorkspaceStep
@@ -37,6 +45,21 @@ def _path(value: Path | str | None) -> Path | None:
     return Path(value) if value else None
 
 
+def uses_frozen_filler(
+    records: Sequence[Mapping[str, object]], record: Mapping[str, object]
+) -> bool:
+    """A range entering with a filled design reads it from origin across analysis steps."""
+    if not records or explicit_input_step(record):
+        return False
+    policy = flow_step_policy(step_name(record), tool=step_tool(record))
+    first = flow_step_policy(step_name(records[0]), tool=step_tool(records[0]))
+    return (
+        policy.input_source is FlowInputSource.FILLER
+        and DesignState.FILLED in first.requires
+        and not any(step_name(row) == StepEnum.FILLER.value for row in records)
+    )
+
+
 def input_verilog_source(records: Sequence[FlowStepEntry], index: int) -> str | None:
     """Trace a ledger input through GDS-only steps which pass their Verilog through."""
     resolver = FlowInputResolver(records)
@@ -44,7 +67,7 @@ def input_verilog_source(records: Sequence[FlowStepEntry], index: int) -> str | 
     while source in _PRESERVE_DEF_VERILOG_SOURCES:
         index = next(i for i in reversed(range(index)) if records[i]["name"] == source)
         source = resolver.input_step_name(index)
-    return source
+    return None if uses_frozen_filler(records, records[index]) else source
 
 
 def select_chain_inputs(

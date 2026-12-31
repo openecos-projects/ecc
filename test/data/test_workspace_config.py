@@ -76,7 +76,7 @@ def test_save_load_round_trip_preserves_reserved_payloads(tmp_path):
         "design": "gcd",
         "config_overrides": {
             "routing": {"RT": {"-thread_number": "16"}},
-            "dreamplace": {
+            "placeopt": {
                 "RePlAce_LOWER_PCOF": 1.2,
                 "global_place_stages": [{"Llambda_density_weight_iteration": 2}],
             },
@@ -109,7 +109,8 @@ def test_design_section_mirrors_identity_keys(tmp_path):
     assert "clock" not in document["params"]
 
 
-def test_save_moves_identity_to_sections_and_keeps_dreamplace_subtable(tmp_path):
+@pytest.mark.parametrize("key", ["placeopt", "dreamplace"])
+def test_save_moves_identity_to_sections_and_keeps_placement_subtable(tmp_path, key):
     payload = {
         "design": "gcd",
         "top_module": "gcd",
@@ -117,7 +118,7 @@ def test_save_moves_identity_to_sections_and_keeps_dreamplace_subtable(tmp_path)
         "frequency_max": 50.0,
         "pdk": "ics55",
         "pdk_root": "/abs/pdk",
-        "dreamplace": {"target_density": 0.2, "num_threads": 8},
+        key: {"target_density": 0.2, "num_threads": 8},
     }
 
     assert save_workspace_config(tmp_path, payload)
@@ -131,7 +132,7 @@ def test_save_moves_identity_to_sections_and_keeps_dreamplace_subtable(tmp_path)
         "frequency_mhz": 50.0,
     }
     assert document["pdk"] == {"name": "ics55", "root": "/abs/pdk"}
-    assert document["params"] == {"dreamplace": {"target_density": 0.2, "num_threads": 8}}
+    assert document["params"] == {key: {"target_density": 0.2, "num_threads": 8}}
 
     loaded = load_workspace_config(tmp_path)
     loaded.pop("_flow", None)
@@ -352,15 +353,15 @@ def test_flow_section_skip_steps_three_states_round_trip(tmp_path):
         "end": "harden",
         "skip_steps": [],
     }
-    assert _round_trip({"preset": "rtl2gds", "skip_steps": ["diff_opt"]}) == {
+    assert _round_trip({"preset": "rtl2gds", "skip_steps": ["cts"]}) == {
         "preset": "rtl2gds",
-        "skip_steps": ["diff_opt"],
+        "skip_steps": ["cts"],
     }
 
 
 def test_flow_section_policy_only_skip_steps_is_valid():
-    assert validate_flow_config({"skip_steps": ["diff_opt"]}) == {"skip_steps": ["diff_opt"]}
-    assert flow_range_of({"skip_steps": ["diff_opt"]}) is None
+    assert validate_flow_config({"skip_steps": ["cts"]}) == {"skip_steps": ["cts"]}
+    assert flow_range_of({"skip_steps": ["cts"]}) is None
 
 
 def test_flow_section_keeps_the_lec_engine():
@@ -402,12 +403,12 @@ def test_preset_section_may_skip_its_first_step_but_not_its_final_step():
 
 def test_flow_section_from_flow_config_carries_declared_skip():
     section = flow_section_from_flow_config(
-        {"start_step": "placement", "end_step": "routing", "skip_steps": ["timing_optimization"]}
+        {"start_step": "placement", "end_step": "routing", "skip_steps": ["cts"]}
     )
     assert section == {
         "start": "placement",
         "end": "routing",
-        "skip_steps": ["timing_optimization"],
+        "skip_steps": ["cts"],
     }
 
     # An undeclared policy stays absent; the code default keeps applying.
@@ -512,17 +513,17 @@ def test_save_drops_null_list_elements_with_a_warning(tmp_path):
 
 def test_flow_section_rejects_skipped_step_as_range_boundary():
     with pytest.raises(WorkspaceFlowTargetError, match="cannot bound the flow range"):
-        validate_flow_config({"start": "synthesis", "end": "diff_opt", "skip_steps": ["diff_opt"]})
+        validate_flow_config({"start": "synthesis", "end": "cts", "skip_steps": ["cts"]})
     # Same rule when the boundary step is the start.
     with pytest.raises(WorkspaceFlowTargetError, match="cannot bound the flow range"):
-        validate_flow_config({"start": "diff_opt", "end": "harden", "skip_steps": ["diff_opt"]})
+        validate_flow_config({"start": "cts", "end": "harden", "skip_steps": ["cts"]})
     # A skipped step INSIDE the range is fine.
     assert validate_flow_config(
-        {"start": "synthesis", "end": "cts", "skip_steps": ["diff_opt"]}
+        {"start": "synthesis", "end": "routing", "skip_steps": ["cts"]}
     ) == {
         "start": "synthesis",
-        "end": "cts",
-        "skip_steps": ["diff_opt"],
+        "end": "routing",
+        "skip_steps": ["cts"],
     }
 
 

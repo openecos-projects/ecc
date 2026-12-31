@@ -46,8 +46,8 @@ def _resolve_readonly_run_dir(command_input, ctx: CommandContext) -> str:
 
 def status(command_input: StatusInput, ctx: CommandContext) -> CommandResult:
     run_dir = _resolve_readonly_run_dir(command_input, ctx)
-    if ctx.config_error:
-        return _config_error_result(ctx, ctx.config_error)
+    if reason := ctx.config_read_error:
+        return _config_error_result(ctx, reason)
     if ctx.manifest_error:
         return _manifest_error_result(ctx)
 
@@ -181,8 +181,8 @@ def _stale_sources(stale_step) -> list[str]:
 
 def log(command_input: LogInput, ctx: CommandContext) -> CommandResult:
     run_dir = _resolve_readonly_run_dir(command_input, ctx)
-    if ctx.config_error:
-        return _config_error_result(ctx, ctx.config_error)
+    if reason := ctx.config_read_error:
+        return _config_error_result(ctx, reason)
     if ctx.manifest_error:
         return _manifest_error_result(ctx)
 

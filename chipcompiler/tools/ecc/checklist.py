@@ -30,8 +30,6 @@ class EccChecklist:
             ("Timing", "check clock transition"),
             ("Timing", "check clock capacitance"),
             ("Tree", "check clock sink coverage"),
-        ],
-        StepEnum.LEGALIZATION: [
             ("Legality", "check cell overlap"),
             ("Legality", "check off-row placement"),
             ("Legality", "check site alignment"),

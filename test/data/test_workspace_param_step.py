@@ -25,11 +25,14 @@ def test_a_flow_wide_parameter_invalidates_from_the_first_flow_step() -> None:
 
 
 def test_a_multi_step_parameter_picks_the_earliest_matching_flow_step() -> None:
-    schema = _schema("place.timing_sizing_action")
+    schema = _schema("place.random_seed")
 
-    assert schema.applies == "placement,diff_opt"
-    assert workspace_param_step(schema, _workspace("diff_opt", "placement")) == "diff_opt"
-    assert workspace_param_step(schema, _workspace("placement", "diff_opt")) == "placement"
+    assert schema.applies == "macro_placement,placement"
+    assert (
+        workspace_param_step(schema, _workspace("macro_placement", "placement"))
+        == "macro_placement"
+    )
+    assert workspace_param_step(schema, _workspace("placement", "macro_placement")) == "placement"
 
 
 def test_a_flow_wide_parameter_is_settable_without_a_workspace() -> None:
@@ -59,9 +62,9 @@ def test_a_workspace_value_invalidates_from_the_first_step_reading_one_of_its_co
             ("synthesis", "yosys"),
             ("pre_floorplan", "ecc"),
             ("macro_placement", "ecc"),
-            ("placement", "dreamplace"),
-            ("cts", "ecc"),
-            ("routing", "ecc"),
+            ("placement", "placeopt"),
+            ("cts", "placeopt"),
+            ("routing", "placeopt"),
         )
     ]
     workspace = SimpleNamespace(flow=SimpleNamespace(steps=lambda: steps))

@@ -27,11 +27,8 @@ class StepEnum(StepBaseEnum):
     PRE_FLOORPLAN = "pre_floorplan"
     MACRO_PLACEMENT = "macro_placement"
     POST_FLOORPLAN = "post_floorplan"
-    PREPLACE = "preplace"
     PLACEMENT = "placement"
-    DIFF_SIZING = "diff_sizing"
     CTS = "cts"
-    LEGALIZATION = "legalization"
     ROUTING = "routing"
     FILLER = "filler"
     GDS = "gds"
@@ -58,9 +55,7 @@ class SkippableStepEnum(StepBaseEnum):
     do without.
     """
 
-    DIFF_OPT = "diff_opt"
     POST_ROUTE_LEC = "post_route_lec"
-    TIMING_OPT = "timing_optimization"
     CHIP_FINISH = "chip_finish"
     DUMMY_FILL = "dummy_fill"
     GDS_DRC = "gds_drc"
@@ -72,9 +67,24 @@ class SkippableStepEnum(StepBaseEnum):
         return True
 
 
-# New flows skip placement-parasitic diff_opt by default. An explicit skip
-# list replaces this policy; existing ledgers are preserved.
-DEFAULT_SKIP_STEPS: Final = (SkippableStepEnum.DIFF_OPT.value,)
+#: Steps retired when migrating from DreamPlace + Sizer to the 17-step PlaceOpt
+#: chain, mapped to their replacement step for actionable error messages and
+#: read-only inspection of historical workspaces.
+RETIRED_STEP_MIGRATIONS: Final[dict[str, str]] = {
+    "preplace": StepEnum.PLACEMENT.value,
+    "diff_opt": StepEnum.PLACEMENT.value,
+    "diff_sizing": StepEnum.PLACEMENT.value,
+    "legalization": StepEnum.CTS.value,
+    "timing_optimization": StepEnum.ROUTING.value,
+}
+
+RETIRED_FLOW_STEPS: Final[frozenset[str]] = frozenset(RETIRED_STEP_MIGRATIONS)
+
+#: Legacy tool identifiers recognized only when reading historical workspaces.
+LEGACY_TOOL_NAMES: Final[frozenset[str]] = frozenset({"dreamplace", "sizer"})
+
+# All 17 active RTL2GDS steps run by default unless explicitly skipped.
+DEFAULT_SKIP_STEPS: Final[tuple[str, ...]] = ()
 
 #: The post-harden steps that write a new tapeout GDS, in chain order.
 POST_HARDEN_GDS_STEPS: Final[tuple[str, ...]] = (
@@ -102,8 +112,7 @@ class ToolName(StrEnum):
 
     YOSYS = "yosys"
     ECC = "ecc"
-    DREAMPLACE = "dreamplace"
-    SIZER = "sizer"
+    PLACEOPT = "placeopt"
     KEPLER_FORMAL = "kepler_formal"
     # Post-harden physical signoff/finishing tool and layout-image backend.
     KLAYOUT = "klayout"
@@ -151,21 +160,17 @@ class StateEnum(StrEnum):
     # Ignored = "Ignored" # step result do not affect flow step
 
 
-#: The canonical rtl2gds chain as (step, tool); ``None`` takes the LEC engine.
+#: The canonical 17-step rtl2gds chain (+ 6 optional KLayout signoff steps) as
+#: (step, tool); ``None`` takes the LEC engine.
 #: Skip policies validate against this data, never a (patched) builder call.
 _RTL2GDS_CHAIN: Final[tuple[tuple[StepBaseEnum, str | None], ...]] = (
     (StepEnum.SYNTHESIS, ToolName.YOSYS.value),
     (StepEnum.PRE_FLOORPLAN, ToolName.ECC.value),
     (StepEnum.MACRO_PLACEMENT, ToolName.ECC.value),
     (StepEnum.POST_FLOORPLAN, ToolName.ECC.value),
-    (StepEnum.PREPLACE, ToolName.SIZER.value),
-    (StepEnum.PLACEMENT, ToolName.DREAMPLACE.value),
-    (SkippableStepEnum.DIFF_OPT, ToolName.DREAMPLACE.value),
-    (StepEnum.DIFF_SIZING, ToolName.DREAMPLACE.value),
-    (StepEnum.CTS, ToolName.ECC.value),
-    (StepEnum.LEGALIZATION, ToolName.DREAMPLACE.value),
-    (SkippableStepEnum.TIMING_OPT, ToolName.SIZER.value),
-    (StepEnum.ROUTING, ToolName.ECC.value),
+    (StepEnum.PLACEMENT, ToolName.PLACEOPT.value),
+    (StepEnum.CTS, ToolName.PLACEOPT.value),
+    (StepEnum.ROUTING, ToolName.PLACEOPT.value),
     (StepEnum.FILLER, ToolName.ECC.value),
     (StepEnum.LVS, ToolName.ECC.value),
     (StepEnum.DRC, ToolName.ECC.value),
@@ -183,6 +188,18 @@ _RTL2GDS_CHAIN: Final[tuple[tuple[StepBaseEnum, str | None], ...]] = (
     (SkippableStepEnum.GDS_ANTENNA, ToolName.KLAYOUT.value),
     (SkippableStepEnum.GDS_LVS, ToolName.KLAYOUT.value),
 )
+
+
+def retired_step_migration_hint(step_name: str) -> str | None:
+    """Return an actionable migration message if *step_name* was retired."""
+    replacement = RETIRED_STEP_MIGRATIONS.get(step_name)
+    if replacement is None:
+        return None
+    return (
+        f"retired flow step {step_name!r} was folded into {replacement!r} in the "
+        "17-step PlaceOpt flow; historical workspaces remain read-only, create a new "
+        f"workspace and target {replacement!r} instead"
+    )
 
 
 def rtl2gds_step_names() -> tuple[str, ...]:

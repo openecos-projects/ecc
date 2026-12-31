@@ -64,6 +64,7 @@ class TestRunSet:
         from types import SimpleNamespace
 
         project_dir = create_cli_project()
+        (tmp_path / "process.tech").touch()
         capture: dict[str, Any] = {"kwargs": None}
 
         def fake_create(**kwargs):

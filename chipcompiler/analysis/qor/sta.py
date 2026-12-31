@@ -16,7 +16,7 @@ from chipcompiler.data.artifacts.names import (
 from chipcompiler.data.types import StepEnum
 from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.data.workspace.sdc_inputs import clock_frequency
-from chipcompiler.utility import json_read
+from chipcompiler.utility import JsonObject, json_read
 from chipcompiler.utility.json import finite_number
 
 
@@ -29,9 +29,8 @@ class StaTimingPaths:
 
 
 def _sdc_target_frequency_mhz(feature: object) -> float | None:
-    constraints = feature.get("constraints") if isinstance(feature, dict) else None
-    sdc = constraints.get("sdc") if isinstance(constraints, dict) else None
-    if not isinstance(sdc, dict) or sdc.get("availability") != "available":
+    sdc = JsonObject(feature).get_obj("constraints").get_obj("sdc")
+    if sdc.get("availability") != "available":
         return None
     try:
         return clock_frequency(sdc.get("target_frequency_mhz"))
@@ -468,7 +467,9 @@ def read_sta_qor_summary(
     setup_wns = finite_number(setup.get("wns"))
     setup_tns = finite_number(setup.get("tns"))
     setup_nvp = _nonnegative_int(setup.get("nvp"))
-    frequency_mhz = finite_number(setup.get("frequency_mhz"))
+    # iSTA reports no Fmax when the worst setup path is not single-cycle on one clock.
+    raw_frequency_mhz = setup.get("frequency_mhz")
+    frequency_mhz = finite_number(raw_frequency_mhz)
     hold_wns = finite_number(hold.get("wns")) if isinstance(hold, dict) else None
     hold_tns = finite_number(hold.get("tns")) if isinstance(hold, dict) else None
     hold_nvp = _nonnegative_int(hold.get("nvp")) if isinstance(hold, dict) else None
@@ -479,7 +480,7 @@ def read_sta_qor_summary(
         setup_wns is None
         or setup_tns is None
         or setup_nvp is None
-        or (require_hold and (frequency_mhz is None or frequency_mhz <= 0))
+        or (raw_frequency_mhz is not None and (frequency_mhz is None or frequency_mhz <= 0))
         or (require_hold and (hold_wns is None or hold_tns is None or hold_nvp is None))
     ):
         return None

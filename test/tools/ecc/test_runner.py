@@ -15,7 +15,6 @@ from chipcompiler.data import (
     EccStep,
     OriginDesign,
     Parameters,
-    SkippableStepEnum,
     StepEnum,
     StepInput,
     Workspace,
@@ -250,8 +249,8 @@ def test_create_db_engine_uses_def_input_for_lvs_even_when_db_exists(tmp_path, m
 
 def test_create_db_engine_reads_replaced_step_input_despite_db(tmp_path, monkeypatch):
     step_def = tmp_path / "step" / "old.def"
-    staging_def = tmp_path / "data" / "to" / "sizer.def.gz"
-    staging_verilog = tmp_path / "data" / "to" / "sizer.v.gz"
+    staging_def = tmp_path / "data" / "rt" / "placeopt.def.gz"
+    staging_verilog = tmp_path / "data" / "rt" / "placeopt.v.gz"
     step_def.parent.mkdir()
     staging_def.parent.mkdir(parents=True)
     step_def.write_text("VERSION 5.8 ;\nDESIGN gcd ;\nEND DESIGN\n")
@@ -265,14 +264,15 @@ def test_create_db_engine_reads_replaced_step_input_despite_db(tmp_path, monkeyp
         config={"db": tmp_path / "config" / "db_ecc.json"},
     )
     step = EccStep(
-        name=SkippableStepEnum.TIMING_OPT.value,
+        name=StepEnum.ROUTING.value,
+        tool="placeopt",
         input=StepInput(
             def_=staging_def,
             verilog=staging_verilog,
             db=tmp_path / "input_db",
         ),
-        data=EccData(dir=tmp_path / "timing_optimization_sizer" / "data"),
-        feature=EccFeature(dir=tmp_path / "timing_optimization_sizer" / "feature"),
+        data=EccData(dir=tmp_path / "routing_placeopt" / "data"),
+        feature=EccFeature(dir=tmp_path / "routing_placeopt" / "feature"),
     )
     FakeEccModule.instances = []
     monkeypatch.setattr(ecc_runner, "is_eda_exist", lambda: True)
@@ -300,10 +300,11 @@ def test_create_db_engine_raises_and_closes_when_def_master_resolution_fails(tmp
         config={"db": tmp_path / "config" / "db_ecc.json"},
     )
     step = EccStep(
-        name=SkippableStepEnum.TIMING_OPT.value,
+        name=StepEnum.ROUTING.value,
+        tool="placeopt",
         input=StepInput(def_=design_def, verilog=tmp_path / "origin" / "gcd.v", db=None),
-        data=EccData(dir=tmp_path / "timing_optimization_sizer" / "data"),
-        feature=EccFeature(dir=tmp_path / "timing_optimization_sizer" / "feature"),
+        data=EccData(dir=tmp_path / "routing_placeopt" / "data"),
+        feature=EccFeature(dir=tmp_path / "routing_placeopt" / "feature"),
     )
     FakeEccModule.instances = []
     monkeypatch.setattr(ecc_runner, "is_eda_exist", lambda: True)
@@ -371,10 +372,11 @@ def test_create_db_engine_without_input_db_does_not_retry_load_design(tmp_path, 
         logger=_fake_logger(),
     )
     step = EccStep(
-        name=SkippableStepEnum.TIMING_OPT.value,
+        name=StepEnum.ROUTING.value,
+        tool="placeopt",
         input=StepInput(def_=design_def, db=None),
-        data=EccData(dir=tmp_path / "timing_optimization_sizer" / "data"),
-        feature=EccFeature(dir=tmp_path / "timing_optimization_sizer" / "feature"),
+        data=EccData(dir=tmp_path / "routing_placeopt" / "data"),
+        feature=EccFeature(dir=tmp_path / "routing_placeopt" / "feature"),
     )
     constructions = []
     monkeypatch.setattr(ecc_runner, "is_eda_exist", lambda: True)

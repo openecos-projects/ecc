@@ -133,8 +133,10 @@ def _flow_items(workspace: Workspace, *, require_lec: bool | None = None) -> lis
                 require_lec = step in states and _requires_post_route_lec(workspace)
             if not require_lec:
                 continue
-        state = "pass" if states.get(step) == StateEnum.Success.value else "failed"
         advisory = step in ADVISORY_FLOW_STEPS or skipped
+        state = "pass"
+        if states.get(step) != StateEnum.Success.value:
+            state = "warning" if advisory else "failed"
         if skipped:
             summary = (
                 "Step was deliberately skipped for this flow run; "
@@ -160,7 +162,7 @@ def _flow_items(workspace: Workspace, *, require_lec: bool | None = None) -> lis
                 category="flow",
                 owner="checklist",
                 policy="warn" if advisory else "block",
-                state="warning" if advisory else state,
+                state=state,
                 title=f"{step} flow completed",
                 summary=summary,
                 source={"kind": "flow", "path": "home/flow.json", "step": step},

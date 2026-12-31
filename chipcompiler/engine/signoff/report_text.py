@@ -157,7 +157,8 @@ def format_text_report(
             f"Target freq: {_fmt(timing.target_frequency_mhz, 'MHz')}",
         )
     )
-    lines.append(_row("Achieved Fmax", _fmt(timing.fmax_mhz, "MHz"), "Max operating frequency"))
+    fmax = _fmt(timing.fmax_mhz, "MHz") if timing.fmax_mhz is not None else "N/A"
+    lines.append(_row("Achieved Fmax", fmax, "Max operating frequency"))
     if timing.suggested_frequency_mhz is not None:
         lines.append(
             _row(

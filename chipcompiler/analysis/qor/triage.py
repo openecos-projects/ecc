@@ -7,7 +7,7 @@ from chipcompiler.analysis.qor.models import CriticalPathAnatomy
 from chipcompiler.analysis.qor.physical import measured_la
 from chipcompiler.analysis.qor.priors import PriorsOverlay
 from chipcompiler.data.flow.definition import rtl2gds_step_names
-from chipcompiler.data.types import StateEnum, StepEnum
+from chipcompiler.data.types import RETIRED_FLOW_STEPS, StateEnum, StepEnum
 from chipcompiler.utility.json import JsonObject, finite_number
 
 _INCOMPLETE_STATES = frozenset({StateEnum.Imcomplete, StateEnum.Invalid, "Failed", "Error"})
@@ -101,7 +101,7 @@ def density_measurement(step: str, scope: object, unit: object, value: object) -
     """A signoff or filler sample is not the pre-filler utilization of a PNR stage."""
     alias = {"routing": "final_route", "post_floorplan": "floorplan"}.get(step)
     if (
-        step not in PNR_FLOW_STEPS
+        (step not in PNR_FLOW_STEPS and step not in RETIRED_FLOW_STEPS)
         or scope not in (None, "", "project", step, alias)
         or unit not in (None, "", "ratio")
     ):
@@ -183,8 +183,8 @@ def classify_setup_root_cause(
         and inputs.value("sta_hold_violation_count") == 0
         and hold_margin is not None
         and hold_margin >= 0.08
-        and inputs.step_state("timing_optimization") == StateEnum.Success
-        and "timing_optimization" not in inputs.skipped_steps
+        and inputs.step_state(StepEnum.ROUTING.value) == StateEnum.Success
+        and StepEnum.ROUTING.value not in inputs.skipped_steps
     ):
         return "setup.caused_by_hold_bloat"
 

@@ -37,6 +37,8 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from chipcompiler.engine.flow.compatibility import historical_flow_hint, migration_hint
+
 logger = logging.getLogger(__name__)
 
 
@@ -131,7 +133,7 @@ def _relation_with_skipped_steps(
 ) -> str:
     """Compatibility relation treating policy-skipped ledger steps as inert.
 
-    A ledger written under a wider policy (e.g. with diff_opt enabled)
+    A ledger written under a wider policy (e.g. with post-route LEC enabled)
     stays runnable when the effective policy excludes those
     steps: the excluded entries are ignored for comparison and never
     removed from the ledger. An entry only counts as a skipped step when
@@ -254,7 +256,7 @@ def _target_entries(flow_section: dict) -> list[tuple[str, str]]:
     """
     from chipcompiler.data.flow.build import _flow_entries_for_config
     from chipcompiler.data.flow.selection import _canonical_rtl2gds_flow_entries
-    from chipcompiler.data.workspace.config import flow_range_of
+    from chipcompiler.data.workspace.config import WorkspaceFlowTargetError, flow_range_of
     from chipcompiler.rtl2gds import (
         filter_flow_steps,
         insert_flow_steps,
@@ -263,6 +265,9 @@ def _target_entries(flow_section: dict) -> list[tuple[str, str]]:
         resolve_lec_engine,
     )
 
+    for key in ("start", "end"):
+        if hint := migration_hint(str(flow_section.get(key, ""))):
+            raise WorkspaceFlowTargetError(hint)
     flow_range = flow_range_of(flow_section)
     if flow_range is None:
         return []
@@ -357,6 +362,11 @@ def _probe_workspace(
     except ValueError as exc:
         return ReconcileResult(outcome="mismatch", error=f"workspace_config_invalid: {exc}"), {}
     persisted = _persisted_entries(flow_data)
+    hint = migration_hint(extend_to or "") or historical_flow_hint(flow_data.get("steps", []))
+    if hint:
+        return ReconcileResult(
+            outcome="mismatch", persisted=_entry_names(persisted), error=hint
+        ), {}
     if _built_with_removed_lec(workspace_dir, persisted):
         return (
             ReconcileResult(

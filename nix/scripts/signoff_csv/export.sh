@@ -191,6 +191,46 @@ csv_row() {
   printf '%s\n' "$out"
 }
 
+sta_summary_paths() {
+  local feature="$1" published="$1/sta_published_corners.json" link
+  [[ ! -L "${published}" ]] || return 0
+  if [[ ! -e "${published}" ]]; then
+    {
+      find "${feature}" -mindepth 3 -maxdepth 3 -name qor_summary.json -print0
+      # find never descends through links. Keep a missing row even when the RC name is unknown.
+      find "${feature}" -mindepth 1 -maxdepth 2 -type l -printf '%P\0' |
+        while IFS= read -r -d '' link; do
+          [[ "${link}" == */* ]] || link+=/
+          printf '%s/%s/qor_summary.json\0' "${feature}" "${link}"
+        done
+    } | sort -z
+    return
+  fi
+
+  # Validate the entire publication before emitting any paths. Invalid metadata owns no corners.
+  [[ -f "${published}" ]] || return 0
+  jq -sj --arg feature "${feature}" '
+    def safe_segment:
+      . != "" and . != "." and . != ".." and (test("[[:cntrl:]\\\\]") | not);
+    def valid_corner:
+      type == "string" and (split("/") | length == 2 and all(.[]; safe_segment));
+    select(length == 1) | .[0]
+    | select(.schema_version == 1 and (.corners | type == "array" and all(.[]; valid_corner)))
+    | .corners | unique[] | "\($feature)/\(.)/qor_summary.json\u0000"
+  ' "${published}" 2>/dev/null || true
+}
+
+sta_qor_metrics=(
+  sta_setup_wns:ns sta_setup_tns:ns sta_setup_violation_count:count
+  sta_hold_wns:ns sta_hold_tns:ns sta_hold_violation_count:count
+  sta_frequency_mhz:MHz
+  sta_corner_count:count sta_expected_corner_count:count sta_missing_corner_count:count
+)
+sta_corner_metrics=(
+  setup_wns:ns setup_tns:ns setup_nvp:count
+  hold_wns:ns hold_tns:ns hold_nvp:count setup_frequency_mhz:MHz
+)
+
 collect_sta() {
   csv_row kind corner rc_corner metric value unit source present
 
@@ -201,49 +241,40 @@ collect_sta() {
   source="$(relative_path "${metrics}")"
 
   local item id unit value present
-  for item in \
-    sta_setup_wns:ns \
-    sta_setup_tns:ns \
-    sta_setup_violation_count:count \
-    sta_hold_wns:ns \
-    sta_hold_tns:ns \
-    sta_hold_violation_count:count \
-    sta_frequency_mhz:MHz \
-    sta_corner_count:count \
-    sta_expected_corner_count:count \
-    sta_missing_corner_count:count; do
+  for item in "${sta_qor_metrics[@]}"; do
     id="${item%%:*}"
     unit="${item#*:}"
     value="$(json_metric_value "${metrics}" "${id}")"
-    present="$(json_metric_present "${metrics}" "${id}")"
+    present=false
+    [[ -n "$value" ]] && present=true
     csv_row qor_metrics "" "" "$id" "$value" "$unit" "$source" "$present"
   done
 
   local feature="${workspace}/${sta_dir}/feature"
-  [[ -d "${feature}" ]] || return 0
+  [[ ! -L "${feature}" && -d "${feature}" ]] || return 0
 
-  local summary_path corner rc_corner group field value
+  local summary_path corner_dir rc_dir corner rc_corner valid_summary
   while IFS= read -r -d '' summary_path; do
-    rc_corner="$(basename "$(dirname "${summary_path}")")"
-    corner="$(basename "$(dirname "$(dirname "${summary_path}")")")"
+    rc_dir="${summary_path%/*}"
+    corner_dir="${rc_dir%/*}"
+    valid_summary=false
+    [[ ! -L "${corner_dir}" && ! -L "${rc_dir}" && ! -L "${summary_path}" && -f "${summary_path}" ]] && valid_summary=true
+    corner="${corner_dir##*/}"
+    rc_corner="${rc_dir##*/}"
     source="$(relative_path "${summary_path}")"
-    for group in setup hold; do
-      for field in wns tns nvp; do
-        case "${field}" in
-          wns) unit=ns ;;
-          tns) unit=ns ;;
-          nvp) unit=count ;;
-        esac
-        value="$(jq -r --arg group "${group}" --arg field "${field}" \
+    for item in "${sta_corner_metrics[@]}"; do
+      id="${item%%:*}"
+      unit="${item#*:}"
+      value=""
+      if [[ "${valid_summary}" == true ]]; then
+        value="$(jq -r --arg group "${id%%_*}" --arg field "${id#*_}" \
           '.summary[$group][$field] // ""' "${summary_path}" 2>/dev/null || true)"
-        csv_row corner_summary "$corner" "$rc_corner" "${group}_${field}" "$value" "$unit" "$source" true
-      done
+      fi
+      present=false
+      [[ -n "$value" ]] && present=true
+      csv_row corner_summary "$corner" "$rc_corner" "$id" "$value" "$unit" "$source" "$present"
     done
-    if jq -e '.summary.setup | has("frequency_mhz")' "${summary_path}" >/dev/null 2>&1; then
-      value="$(jq -r '.summary.setup.frequency_mhz // ""' "${summary_path}" 2>/dev/null || true)"
-      csv_row corner_summary "$corner" "$rc_corner" setup_frequency_mhz "$value" MHz "$source" true
-    fi
-  done < <(find "${feature}" -mindepth 3 -maxdepth 3 -type f -name qor_summary.json -print0 | sort -z)
+  done < <(sta_summary_paths "${feature}")
 }
 
 collect_drc() {
@@ -400,16 +431,6 @@ collect_frequency() {
   csv_row frequency target_frequency_mhz "$value" MHz "$status" "$detail" "$source" "$present"
 }
 
-contains_check() {
-  local wanted="$1"
-  local c
-  for c in "${check_array[@]}"; do
-    [[ "$c" == "$wanted" ]] && return 0
-  done
-  return 1
-}
-
-declare -A statuses rows files
 sta_selected=0
 drc_selected=0
 lec_selected=0
@@ -495,6 +516,37 @@ status_for() {
       else
         printf 'fail'
       fi
+      ;;
+    sta)
+      awk -F, -v p="$present_field" -v qor_ids="${sta_qor_metrics[*]%%:*}" \
+          -v corner_ids="${sta_corner_metrics[*]%%:*}" '
+        BEGIN {
+          split(qor_ids, qor, " ")
+          split(corner_ids, corner, " ")
+        }
+        $1 == "qor_metrics" && $4 == "sta_frequency_mhz" { next }
+        $1 == "qor_metrics" { metrics[$4] = $5 }
+        $1 == "corner_summary" {
+          pair = $2 SUBSEP $3
+          if (!pairs[pair]++) collected++
+          if ($4 == "setup_frequency_mhz") next
+          seen[pair, $4] = 1
+        }
+        NR > 1 && $p != "true" { failed = 1 }
+        END {
+          for (i in qor)
+            if (qor[i] != "sta_frequency_mhz" && !(qor[i] in metrics)) failed = 1
+          for (pair in pairs)
+            for (i in corner)
+              if (corner[i] != "setup_frequency_mhz" && !seen[pair, corner[i]]) failed = 1
+          expected = metrics["sta_expected_corner_count"]
+          actual = metrics["sta_corner_count"]
+          missing = metrics["sta_missing_corner_count"]
+          complete = expected ~ /^[0-9]+([.]0+)?$/ && expected > 0 &&
+                     actual == expected && missing == 0 && collected == expected
+          print !failed && complete ? "pass" : "fail"
+        }
+      ' "${file}"
       ;;
     harden)
       # Area metrics are report-only; only final artifact evidence is mandatory.
@@ -595,7 +647,4 @@ manifest="$(
 
 printf '%s\n' "${manifest}" > "${out_dir}/signoff_csv_manifest.json"
 
-if [[ "${gate}" == PASS ]]; then
-  exit 0
-fi
-exit 1
+[[ "${gate}" == PASS ]]

@@ -131,7 +131,7 @@ def _ongoing(create_flow_json, workspace, run_id):
         [
             {
                 "name": "cts",
-                "tool": "ecc",
+                "tool": "placeopt",
                 "state": "Ongoing",
                 "info": {"execution": {"schema_version": 1, "run_id": run_id}},
             }

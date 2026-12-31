@@ -2,6 +2,8 @@ import json
 import os
 import shlex
 
+import pytest
+
 from chipcompiler.cli import main as cli_main
 
 
@@ -20,18 +22,18 @@ class TestConfigStepResolved:
             run_dir,
             [
                 {
-                    "name": "timing_optimization",
-                    "tool": "sizer",
+                    "name": "post_floorplan",
+                    "tool": "ecc",
                     "state": "Unstart",
                 }
             ],
         )
 
-        rc = cli_main.run(["config", "timing_optimization", "--plain", "--project", project_dir])
+        rc = cli_main.run(["config", "post_floorplan", "--plain", "--project", project_dir])
 
         assert rc == 0
         assert plain_records(capsys.readouterr().out) == [
-            {"step": "timing_optimization", "config_status": "none"}
+            {"step": "post_floorplan", "config_status": "none"}
         ]
 
     def test_config_step_lists_files(
@@ -49,7 +51,7 @@ class TestConfigStepResolved:
         project_dir = create_cli_project()
         run_dir = os.path.join(project_dir, "default")
         create_flow_json(run_dir)
-        create_step_dir(run_dir, "cts", "ecc", subdirs=["output"])
+        create_step_dir(run_dir, "cts", "placeopt", subdirs=["output"])
         create_workspace_config(
             run_dir,
             {
@@ -82,7 +84,7 @@ class TestConfigStepResolved:
         project_dir = create_cli_project()
         run_dir = os.path.join(project_dir, "default")
         create_flow_json(run_dir)
-        create_step_dir(run_dir, "cts", "ecc", subdirs=["output"])
+        create_step_dir(run_dir, "cts", "placeopt", subdirs=["output"])
         create_workspace_config(
             run_dir,
             {
@@ -118,7 +120,7 @@ class TestConfigStepResolved:
         project_dir = create_cli_project()
         run_dir = os.path.join(project_dir, "default")
         create_flow_json(run_dir)
-        create_step_dir(run_dir, "cts", "ecc", subdirs=["output"])
+        create_step_dir(run_dir, "cts", "placeopt", subdirs=["output"])
         create_cts_workspace_config(run_dir)
 
         rc = cli_main.run(["config", "cts", "--plain", "--project", project_dir])
@@ -220,132 +222,65 @@ class TestConfigStepResolved:
         project_dir = create_cli_project()
         run_dir = os.path.join(project_dir, "default")
         create_flow_json(run_dir)
-        create_step_dir(run_dir, "cts", "ecc", subdirs=["output"])
+        create_step_dir(run_dir, "cts", "placeopt", subdirs=["output"])
 
         rc = cli_main.run(["config", "cts", "--project", project_dir])
         assert rc == 0
 
-    def test_config_dreamplace_legalization_uses_dreamplace_config(
+    @pytest.mark.parametrize(
+        ("step", "files"),
+        [
+            (
+                "placement",
+                [
+                    "db_ecc.json",
+                    "placement.json",
+                    "optimization.json",
+                    "sta_ecc.json",
+                    "routing_ecc.json",
+                ],
+            ),
+            ("cts", ["db_ecc.json", "cts_ecc.json", "optimization.json", "sta_ecc.json"]),
+            ("routing", ["db_ecc.json", "routing_ecc.json", "optimization.json", "sta_ecc.json"]),
+        ],
+    )
+    def test_config_lists_placeopt_inputs_in_read_order(
         self,
-        tmp_path,
-        capsys,
-        monkeypatch,
-        create_cli_project,
-        create_flow_json,
-        create_step_dir,
-        create_dreamplace_workspace_config,
-        mock_pdk_validation,
-        plain_records,
-    ):
-        mock_pdk_validation()
-        project_dir = create_cli_project()
-        run_dir = os.path.join(project_dir, "default")
-        create_flow_json(
-            run_dir,
-            [
-                {
-                    "name": "legalization",
-                    "tool": "dreamplace",
-                    "state": "Success",
-                    "runtime": "0:00:04",
-                },
-            ],
-        )
-        create_step_dir(run_dir, "legalization", "dreamplace", subdirs=["output"])
-        create_dreamplace_workspace_config(run_dir)
-
-        rc = cli_main.run(["config", "legalization", "--plain", "--project", project_dir])
-        assert rc == 0
-        records = plain_records(capsys.readouterr().out)
-        assert [item["path"] for item in records] == [
-            "default/config/dreamplace_ecc.json",
-        ]
-        assert records[0]["source"] == "workspace_config"
-
-    def test_config_sizer_timing_opt_uses_sizer_db_and_dreamplace_configs(
-        self,
-        tmp_path,
         capsys,
         create_cli_project,
         create_flow_json,
         create_step_dir,
         create_workspace_config,
         plain_records,
+        step,
+        files,
     ):
         project_dir = create_cli_project()
         run_dir = os.path.join(project_dir, "default")
-        create_flow_json(
-            run_dir,
-            [
-                {
-                    "name": "timing_optimization",
-                    "tool": "sizer",
-                    "state": "Success",
-                    "runtime": "0:00:04",
-                },
-            ],
-        )
-        create_step_dir(run_dir, "timing_optimization", "sizer", subdirs=["output"])
+        create_flow_json(run_dir, [{"name": step, "tool": "placeopt", "state": "Success"}])
+        create_step_dir(run_dir, step, "placeopt", subdirs=["output"])
         create_workspace_config(
             run_dir,
             {
-                "db_ecc.json": "{}",
-                "sizer_ecc.json": "{}",
-                "dreamplace_ecc.json": "{}",
+                name: "{}"
+                for name in (
+                    "db_ecc.json",
+                    "placement.json",
+                    "optimization.json",
+                    "sta_ecc.json",
+                    "cts_ecc.json",
+                    "routing_ecc.json",
+                )
             },
         )
 
-        rc = cli_main.run(["config", "timing_optimization", "--plain", "--project", project_dir])
+        rc = cli_main.run(["config", step, "--plain", "--project", project_dir])
+
         assert rc == 0
         records = plain_records(capsys.readouterr().out)
-        assert [item["path"] for item in records] == [
-            "default/config/db_ecc.json",
-            "default/config/sizer_ecc.json",
-            "default/config/dreamplace_ecc.json",
+        assert [(item["step"], item["source"], item["path"]) for item in records] == [
+            (step, "workspace_config", f"default/config/{name}") for name in files
         ]
-        assert all(item["source"] == "workspace_config" for item in records)
-        assert all(item["step"] == "timing_optimization" for item in records)
-
-    def test_config_cli_tokens_use_internal_flow_step_names(
-        self,
-        capsys,
-        create_cli_project,
-        create_flow_json,
-        create_step_dir,
-        create_ecc_workspace_config,
-        plain_records,
-    ):
-        cases = [
-            ("placement", "placement", None),
-            ("routing", "routing", "routing_ecc.json"),
-        ]
-        for step_name, step_token, step_config in cases:
-            project_dir = create_cli_project(name=f"gcd_{step_token}")
-            run_dir = os.path.join(project_dir, "default")
-            create_flow_json(
-                run_dir,
-                [
-                    {
-                        "name": step_name,
-                        "tool": "ecc",
-                        "state": "Success",
-                        "runtime": "0:00:04",
-                    },
-                ],
-            )
-            create_step_dir(run_dir, step_name, "ecc", subdirs=["output"])
-            create_ecc_workspace_config(run_dir, step_config or "filler_ecc.json")
-
-            rc = cli_main.run(["config", step_token, "--plain", "--project", project_dir])
-            assert rc == 0
-            records = plain_records(capsys.readouterr().out)
-            expected = [
-                "default/config/db_ecc.json",
-            ]
-            if step_config:
-                expected.append(f"default/config/{step_config}")
-            assert [item["path"] for item in records] == expected
-            assert all(item["step"] == step_token for item in records)
 
     def test_config_sta_uses_rcx_and_sta_workspace_configs(
         self,
@@ -431,7 +366,7 @@ class TestEmptyStepConfigSentinel:
         project_dir = create_cli_project()
         run_dir = os.path.join(project_dir, "default")
         create_flow_json(run_dir)
-        create_step_dir(run_dir, "cts", "ecc", subdirs=["output"])
+        create_step_dir(run_dir, "cts", "placeopt", subdirs=["output"])
 
         rc = cli_main.run(["config", "cts", "--project", project_dir])
         assert rc == 0
@@ -453,7 +388,7 @@ class TestEmptyStepConfigSentinel:
         project_dir = create_cli_project()
         run_dir = os.path.join(project_dir, "default")
         create_flow_json(run_dir)
-        create_step_dir(run_dir, "cts", "ecc", subdirs=["output"])
+        create_step_dir(run_dir, "cts", "placeopt", subdirs=["output"])
 
         rc = cli_main.run(["config", "cts", "--plain", "--project", project_dir])
         assert rc == 0
@@ -482,7 +417,7 @@ class TestDirectoryOnlyStepConfig:
                 {"name": "synthesis", "tool": "yosys", "state": "Success", "runtime": "0:00:05"},
             ],
         )
-        create_step_dir(run_dir, "cts", "ecc", subdirs=["output"])
+        create_step_dir(run_dir, "cts", "placeopt", subdirs=["output"])
         create_cts_workspace_config(run_dir)
 
         rc = cli_main.run(["config", "cts", "--plain", "--project", project_dir])
@@ -510,7 +445,7 @@ class TestDirectoryOnlyStepConfig:
                 {"name": "synthesis", "tool": "yosys", "state": "Success", "runtime": "0:00:05"},
             ],
         )
-        create_step_dir(run_dir, "routing", "ecc", subdirs=["output"])
+        create_step_dir(run_dir, "routing", "placeopt", subdirs=["output"])
         create_ecc_workspace_config(run_dir, "routing_ecc.json")
 
         rc = cli_main.run(["config", "routing", "--plain", "--project", project_dir])

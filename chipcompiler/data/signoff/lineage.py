@@ -1,20 +1,43 @@
-"""Pure validation of a continuation's producer, boundaries and original output names."""
+"""Validate inherited producers, fork boundaries and original output names."""
 
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from chipcompiler.data.flow.definition import rtl2gds_step_names
 from chipcompiler.data.step.names import is_step_directory_name
-from chipcompiler.data.types import StateEnum
+from chipcompiler.data.types import StateEnum, StepEnum
 from chipcompiler.data.workspace.provenance import UPSTREAM_PROVENANCE_SCHEMA_VERSION
 
 if TYPE_CHECKING:
     from chipcompiler.data.handshake.messages import StepResponse
 
 
-def _source_root(chain: object, owner: object, last: dict, boundaries: set[str]) -> Path | None:
+def _source_root(
+    doc: Mapping[str, Any], entry: Mapping[str, Any], boundaries: set[str]
+) -> Path | None:
+    chain = doc.get("lineage_chain")
+    last = {
+        "workspace_id": doc.get("source_workspace_id"),
+        "workspace_path": doc.get("source_workspace_path"),
+        "branch_step": doc.get("branch_step"),
+        "mode": doc["mode"],
+    }
     if not isinstance(chain, list) or not chain or chain[-1] != last:
         return None
+    if doc["mode"] == "bounded":
+        # A later analysis-only fork can retain a provider produced after the
+        # physical handoff. Its chain must extend the same verified prefix.
+        extended = entry.get("provider_chain", chain)
+        if (
+            not isinstance(extended, list)
+            or extended[: len(chain)] != chain
+            or not isinstance(extended[-1], dict)
+            or extended[-1].get("mode") != "bounded"
+        ):
+            return None
+        chain = extended
+    owner = entry.get("source_workspace_id")
     source = None
     seen: set[str] = set()
     for item in chain:
@@ -43,9 +66,40 @@ def _source_root(chain: object, owner: object, last: dict, boundaries: set[str])
             source = root
         # Earlier branches may have reset this step or selected a bounded flow.
         # From its actual producer onward every hop must have retained it.
-        if source is not None and (hop["mode"] != "continuation" or branch not in boundaries):
+        if source is not None and (
+            branch not in boundaries
+            or (doc["mode"] == "continuation" and hop["mode"] != "continuation")
+        ):
             return None
     return source
+
+
+def retained_provider_directory(
+    origin: Mapping[str, Any],
+    *,
+    step: str,
+    directory: str,
+    generation_id: str,
+    manifest_sha256: str,
+) -> Path | None:
+    """Only bounded analysis providers may be read outside the local ledger."""
+    if step not in (StepEnum.RCX.value, StepEnum.POWER_ANALYSIS.value):
+        return None
+    entries = origin.get("inherited_steps")
+    entry = entries.get(step) if isinstance(entries, Mapping) else None
+    if (
+        origin.get("schema_version") != UPSTREAM_PROVENANCE_SCHEMA_VERSION
+        or origin.get("mode") != "bounded"
+        or not isinstance(entry, Mapping)
+        or entry.get("state") != StateEnum.Success.value
+        or entry.get("directory") != directory
+        or entry.get("active_generation_id") != generation_id
+        or entry.get("manifest_sha256") != manifest_sha256
+    ):
+        return None
+    order = rtl2gds_step_names()
+    root = _source_root(origin, entry, set(order[order.index(step) + 1 :]))
+    return root / directory if root else None
 
 
 def inherited_directory(
@@ -96,18 +150,7 @@ def inherited_directory(
             or record.get("manifest_sha256") != manifest_sha256
         ):
             return None
-    last = {
-        "workspace_id": doc.get("source_workspace_id"),
-        "workspace_path": doc.get("source_workspace_path"),
-        "branch_step": branch,
-        "mode": "continuation",
-    }
-    root = _source_root(
-        doc.get("lineage_chain"),
-        prior.get("source_workspace_id"),
-        last,
-        set(names[names.index(step) + 1 :]),
-    )
+    root = _source_root(doc, prior, set(names[names.index(step) + 1 :]))
     return root / directory if root else None
 
 

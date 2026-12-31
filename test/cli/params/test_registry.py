@@ -87,7 +87,7 @@ class TestSchemaRegistry:
 
     def test_cli_keys_map_to_backend_names(self):
         density = _required_schema("place.target_density")
-        assert density.config_target == ConfigTarget("dreamplace", ("target_density",))
+        assert density.config_target == ConfigTarget("placeopt", ("target_density",))
 
         fanout = _required_schema("cts.max_fanout")
         assert fanout.config_target == ConfigTarget("cts", ("max_fanout",))
@@ -370,7 +370,7 @@ class TestBackendMapping:
         assert build_backend_overrides([rp]) == {}
         # A step-scoped value replays per step, never onto the workspace baseline.
         assert build_config_overrides([rp]) == {}
-        assert config_patch([rp]) == {"dreamplace": {"target_density": 0.65}}
+        assert config_patch([rp]) == {"placeopt": {"target_density": 0.65}}
 
     def test_nested_key_mapping(self):
         schema = _required_schema("floorplan.core_util")
@@ -408,7 +408,7 @@ class TestBackendMapping:
         assert build_backend_overrides([rp]) == {}
         assert build_config_overrides([rp]) == {
             "routing": {"RT": {"-top_routing_layer": "MET4"}},
-            "dreamplace": {"gpugr_top_routing_layer": "MET4"},
+            "placeopt": {"gpugr_top_routing_layer": "MET4"},
         }
 
     def test_flow_bool_top_level_mapping(self):

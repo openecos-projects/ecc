@@ -107,7 +107,7 @@ def test_disabled_replay_never_starts_log_observer(tmp_path, monkeypatch):
     )
     step = SimpleNamespace(
         name="placement",
-        tool="dreamplace",
+        tool="placeopt",
         output=SimpleNamespace(geometry=tmp_path / "output/geometry"),
         log=SimpleNamespace(file=tmp_path / "log/place.log"),
     )
@@ -145,7 +145,7 @@ def test_complete_attempt_publishes_log_index_with_geometry(tmp_path):
     )
     step = SimpleNamespace(
         name="placement",
-        tool="dreamplace",
+        tool="placeopt",
         output=SimpleNamespace(geometry=tmp_path / "output/geometry"),
         log=SimpleNamespace(file=source),
     )

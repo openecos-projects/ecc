@@ -313,8 +313,6 @@ def test_routability_only_run_and_resume(
 ):
     mock_pdk_validation()
     project = Path(create_cli_project(pdk_root=minimal_ics55_pdk_factory(tmp_path / "pdk")))
-    with (project / "ecc.toml").open("a") as config:
-        config.write('skip_steps = ["diff_opt"]\n')
     create_steps = EngineFlow.create_step_workspaces
     monkeypatch.setattr(
         EngineFlow,
@@ -328,10 +326,9 @@ def test_routability_only_run_and_resume(
     bounds = ["--from", "synthesis", "--to", "routing"]
     assert cli_main.run([*run, "--routability-only", *bounds, "--plain"]) == 0
     params = load_workspace_config(workspace)
-    skipped = ["preplace", "diff_opt", "diff_sizing", "timing_optimization"]
-    assert params["_flow"] == {"start": "synthesis", "end": "routing", "skip_steps": skipped}
+    assert params["_flow"] == {"start": "synthesis", "end": "routing"}
     assert params["step_params"]["placement"] == ROUTABILITY_ONLY_PLACEMENT
-    expected = build_flow_range("synthesis", "routing", skip=skipped)
+    expected = build_flow_range("synthesis", "routing")
     steps = json_read(workspace / "home" / "flow.json")["steps"]
     assert [step["name"] for step in steps] == [str(name) for name, _, _ in expected]
     assert cli_main.run([*run, "--resume", "--plain"]) == 0

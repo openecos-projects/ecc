@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 
 from chipcompiler.data.step.failure_types import Cause, FailureKind
+from chipcompiler.data.types import RETIRED_STEP_MIGRATIONS
 from chipcompiler.diagnostics.core.model import ActionTier, make_action
 
 from .context import StepDiagnosticContext
@@ -36,7 +37,9 @@ def diagnosed(
             facts,
             [action],
         )
-    label = f"Review {code.replace('.', ' ').replace('_', ' ')}"
+    step = RETIRED_STEP_MIGRATIONS.get(step, step)
+    topic = code.removeprefix("sizer.").removeprefix("legalization.")
+    label = f"Review {topic.replace('.', ' ').replace('_', ' ')}"
     hint = label
     action_params: dict[str, object] = facts
     cli_command = f"ecc run --only {step}"

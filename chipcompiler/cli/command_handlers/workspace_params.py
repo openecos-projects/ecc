@@ -298,7 +298,7 @@ def _mutate(
                 return CommandResult.ok([_record(ctx, _key(schema, scope), None, "no_override")])
             value, step = result
             if scope == StepEnum.PLACEMENT.value:
-                from chipcompiler.tools.ecc_dreamplace.builder import (
+                from chipcompiler.tools.ecc_placeopt.config import (
                     validate_workspace_placement_parameters,
                 )
 
@@ -497,7 +497,7 @@ def _key(schema, step: str | None) -> str:
 def _schema_and_workspace_error(key: str, ctx: CommandContext):
     """The schema and step of a (possibly ``<step>:``-qualified) parameter *key*.
 
-    A step-scoped (DreamPlace) parameter must name its step, to be read or changed.
+    A step-scoped parameter must name its step, to be read or changed.
     """
     step, schema, key_error = parse_step_key(key)
     if schema is None:

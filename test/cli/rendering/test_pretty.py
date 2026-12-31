@@ -298,14 +298,14 @@ class TestPrettyDefaultOutput:
             os.path.join(project_dir, "default"),
             [
                 {"name": "synthesis", "tool": "yosys", "state": "Success", "runtime": "0:00:05"},
-                {"name": "cts", "tool": "ecc", "state": "Success", "runtime": "0:00:04"},
+                {"name": "cts", "tool": "placeopt", "state": "Success", "runtime": "0:00:04"},
             ],
         )
         rc = cli_main.run(["status", "--project", project_dir])
         assert rc == 0
         out = capsys.readouterr().out
         assert "synthesis (yosys)" in out
-        assert "cts (ecc)" in out
+        assert "cts (placeopt)" in out
 
     def test_error_output_has_error_header(self, tmp_path, capsys):
         rc = cli_main.run(["check", "--project", str(tmp_path)])

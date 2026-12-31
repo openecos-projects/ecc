@@ -103,7 +103,7 @@ def test_render_step_completion_skips_failure_context_only_for_advisory_incomple
     # Non-advisory step Incomplete -> real failure marker + failure-context dump.
     buf_non_adv = _Buffer()
     renderer_non_adv = progress.RunProgressRenderer(buf_non_adv, width_fn=lambda: 80, color=False)
-    place = SimpleNamespace(name="placement", tool="dreamplace", log=SimpleNamespace(file=""))
+    place = SimpleNamespace(name="placement", tool="placeopt", log=SimpleNamespace(file=""))
     progress._render_step_completion(
         renderer_non_adv,
         workspace,
@@ -115,5 +115,5 @@ def test_render_step_completion_skips_failure_context_only_for_advisory_incomple
         verbose=True,
         runtime="0:00:03",
     )
-    assert "x placement (dreamplace) incomplete 0:00:03\n" in "".join(buf_non_adv.written)
+    assert "x placement (placeopt) incomplete 0:00:03\n" in "".join(buf_non_adv.written)
     assert failure_calls == ["emir", "placement"]

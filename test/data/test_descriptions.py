@@ -1,45 +1,18 @@
-import json
-from pathlib import Path
-
 from chipcompiler.data.config_params import CONFIG_PARAM_SCHEMAS
-
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-_DREAMPLACE_PARAMETERS = (
-    _REPO_ROOT / "chipcompiler/thirdparty/ecc-dreamplace/dreamplace/params.json"
-)
-# These ECC flow-controller controls are translated by the ECC builders and are
-# not declared in upstream Params metadata. Keep the set explicit so unknown
-# fields still fail.
-_ECC_OWNED_DREAMPLACE_PARAMETERS = {
-    "buffering_candidate_strategy",
-    "diff_optimization_flows",
-    "diff_optimization_mode",
-    "diff_sizing_continuous_steps",
-    "diff_sizing_terminal_gr_sta_enabled",
-    "diff_sizing_coefficients",
-}
+from chipcompiler.data.config_params.placeopt_governance import LEGACY_PARAM_GOVERNANCE
+from chipcompiler.data.parameter_schema import PARAM_REGISTRY
 
 
-def test_canonical_dreamplace_descriptions_match_upstream_metadata():
-    metadata = json.loads(_DREAMPLACE_PARAMETERS.read_text(encoding="utf-8"))
-    schemas = [
-        schema
-        for schema in CONFIG_PARAM_SCHEMAS
-        if schema.config_target is not None
-        and schema.config_target.config_key == "dreamplace"
-        and schema.name == schema.config_target.json_path[-1]
-    ]
+def test_placeopt_parameters_have_descriptions_and_governance():
+    governed_prefixes = ("place.", "legalization.", "timing_opt.")
+    schemas = [schema for schema in PARAM_REGISTRY if schema.param.startswith(governed_prefixes)]
 
     assert schemas
-    descriptions = {}
-    for schema in schemas:
-        target = schema.config_target
-        assert target is not None
-        (key,) = target.json_path
-        descriptions[key] = schema.description
-
-    assert descriptions.keys() - metadata.keys() == _ECC_OWNED_DREAMPLACE_PARAMETERS
-    upstream_keys = descriptions.keys() - _ECC_OWNED_DREAMPLACE_PARAMETERS
-    assert {key: descriptions[key] for key in upstream_keys} == {
-        key: metadata[key]["description"] for key in upstream_keys
-    }
+    assert all(schema.description.strip() for schema in schemas)
+    assert {schema.param for schema in schemas} == set(LEGACY_PARAM_GOVERNANCE)
+    assert all(
+        schema.description.strip()
+        for schema in CONFIG_PARAM_SCHEMAS
+        if schema.config_target is not None
+        and schema.config_target.config_key in {"placeopt", "optimization"}
+    )

@@ -68,10 +68,12 @@ def test_root_version_returns_single_line(capsys):
 
 
 def test_version_command_returns_stable_text_lines(monkeypatch, capsys):
-    monkeypatch.setattr(
-        "chipcompiler.cli.app.tool_versions",
-        lambda: {"yosys": "0.68", "sizer": "not installed", "klayout": "0.30.2"},
-    )
+    from chipcompiler.cli.inspection import tool_versions
+
+    monkeypatch.setattr(tool_versions, "yosys_version", lambda: "0.68")
+    monkeypatch.setattr(tool_versions, "placeopt_version", lambda: "not installed")
+    monkeypatch.setattr(tool_versions, "klayout_version", lambda: "0.30.2")
+    monkeypatch.setattr(tool_versions, "kepler_formal_version", lambda: "0.3.0")
 
     rc = cli_main.run(["version"])
 
@@ -79,12 +81,14 @@ def test_version_command_returns_stable_text_lines(monkeypatch, capsys):
     assert rc == 0
     assert len(lines) == 7
     assert lines[0].startswith("ecc ")
-    assert lines[1].startswith("dreamplace ")
-    assert lines[2].startswith("ecc_tools ")
-    assert lines[3] == "runtime ECC CLI"
-    assert lines[4] == "yosys 0.68"
-    assert lines[5] == "sizer not installed"
-    assert lines[6] == "klayout 0.30.2"
+    assert lines[1].startswith("ecc_tools ")
+    assert lines[2:] == [
+        "runtime ECC CLI",
+        "yosys 0.68",
+        "placeopt not installed",
+        "klayout 0.30.2",
+        "kepler_formal 0.3.0",
+    ]
 
 
 def test_version_command_returns_json_payload(capsys):

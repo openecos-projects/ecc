@@ -134,12 +134,7 @@ def pdk_problem_for_project(
 
 
 def whitespace_path_problem(cfg, flow_config, path: str, *, selected_steps=None) -> str | None:
-    """Say why a workspace at *path* cannot run the project's flow; None when it can.
-
-    Sizer reads its inputs from a command file whose values cannot hold
-    whitespace, so a flow with a Sizer step needs a workspace path without any.
-    A flow without such a step (``syn_sta``) runs in any directory.
-    """
+    """Check the workspace path only for selected PlaceOpt steps."""
     if not any(char.isspace() for char in path):
         return None
     from chipcompiler.data.types import ToolName
@@ -153,12 +148,12 @@ def whitespace_path_problem(cfg, flow_config, path: str, *, selected_steps=None)
         if plan is None:
             return None
         selected_steps = [step for step in plan.steps if step.enabled]
-    steps = [step.name for step in selected_steps if step.tool == ToolName.SIZER.value]
+    steps = [step.name for step in selected_steps if step.tool == ToolName.PLACEOPT]
     if not steps:
         return None
     return (
-        f"the path contains whitespace, which Sizer ({', '.join(steps)}) cannot read: {path}; "
-        "use a project directory and a workspace name without spaces"
+        f"The workspace path {path!r} contains whitespace. "
+        f"Use a path without spaces for PlaceOpt ({', '.join(steps)})."
     )
 
 
@@ -282,17 +277,10 @@ def pdk_issues(
     return issues
 
 
-def emir_technology_remediation(emir) -> str | None:
-    """Check the effective configuration before a fresh run or a rerun."""
-    from chipcompiler.data.config_params.emir import technology_file_problem
+def emir_technology_remediation(emir: dict) -> str | None:
+    from chipcompiler.project.config.checks import emir_file_remediation
 
-    value = emir.get("technology_file_path") if isinstance(emir, dict) else None
-    if problem := technology_file_problem(value):
-        return (
-            f"{problem} Run `ecc param set emir.technology_file_path /path/to/process.tech`"
-            " and add `--workspace NAME` for an existing workspace."
-        )
-    return None
+    return emir_file_remediation(emir.get("technology_file_path"))
 
 
 def config_issues(workspace, selected_steps) -> list[dict]:

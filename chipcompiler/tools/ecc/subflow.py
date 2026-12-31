@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 from enum import Enum
 
-from chipcompiler.data.types import SkippableStepEnum, StepBaseEnum, StepEnum, step_from_value
+from chipcompiler.data.types import StepBaseEnum, StepEnum, step_from_value
 from chipcompiler.tools.subflow import SubFlow, stage_template
 
 
@@ -17,10 +17,7 @@ class EccSubFlowEnum(Enum):
     PDN = "PDN"
     set_clock_net = "set clock net"
     run_placement = "run placement"
-    run_diff_opt = "run diff opt"
-    run_diff_sizing = "run diff sizing"
     run_CTS = "run CTS"
-    run_legalization = "run legalization"
     run_routing = "run routing"
     run_filler = "run filler"
     repair_antenna = "repair antenna"
@@ -62,25 +59,9 @@ _STAGES: dict[StepBaseEnum, tuple[EccSubFlowEnum, ...]] = {
         EccSubFlowEnum.save_data,
         EccSubFlowEnum.analysis,
     ),
-    SkippableStepEnum.DIFF_OPT: (
-        EccSubFlowEnum.load_data,
-        EccSubFlowEnum.run_diff_opt,
-        EccSubFlowEnum.save_data,
-    ),
-    StepEnum.DIFF_SIZING: (
-        EccSubFlowEnum.load_data,
-        EccSubFlowEnum.run_diff_sizing,
-        EccSubFlowEnum.save_data,
-    ),
     StepEnum.CTS: (
         EccSubFlowEnum.load_data,
         EccSubFlowEnum.run_CTS,
-        EccSubFlowEnum.save_data,
-        EccSubFlowEnum.analysis,
-    ),
-    StepEnum.LEGALIZATION: (
-        EccSubFlowEnum.load_data,
-        EccSubFlowEnum.run_legalization,
         EccSubFlowEnum.save_data,
         EccSubFlowEnum.analysis,
     ),

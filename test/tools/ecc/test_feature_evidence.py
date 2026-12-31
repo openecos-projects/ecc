@@ -109,7 +109,7 @@ def test_run_actions_only_from_matched_def_pair(tmp_path):
     from chipcompiler.engine.flow.workspace import FlowWorkspace
     from chipcompiler.tools.ecc.phase_actions import phase_actions
 
-    ws, step = make_step(tmp_path, "legalization")
+    ws, step = make_step(tmp_path, "cts")
     step.input.def_ = tmp_path / "in.def"
     step.output.def_ = tmp_path / "out.def"
     assert step.input.def_ and step.output.def_
@@ -149,7 +149,7 @@ END COMPONENTS
         "displacement_p95_um": 2,
     }
     result = records(ws, step)
-    assert result["legalization_displacement_p95_um"]["unit"] == "um"
+    assert result["cts_displacement_p95_um"]["unit"] == "um"
     step.output.def_.write_text(prefix)
     assert phase_actions(step, tmp_path) == {"reason": "unsupported_or_incomplete_def"}
     assert records(ws, step) == result
@@ -163,18 +163,17 @@ END COMPONENTS
         ("pre_floorplan", {}, "core_bounding_width", 12.5),
         ("macro_placement", {}, "macro_overlap_pairs", 2),
         ("post_floorplan", {}, "unplaced_io_pins", 1),
-        ("preplace", {"actions": {"changed_masters": 2}}, "changed_masters", 2),
+        ("placement", {"actions": {"changed_masters": 2}}, "changed_masters", 2),
         ("placement", {}, "unplaced_std_cells", 1),
-        ("diff_opt", {"actions": {"added_instances": 0}}, "added_instances", 0),
-        ("diff_sizing", {"actions": {"accepted_count": 3}}, "accepted_count", 3),
+        ("cts", {"actions": {"added_instances": 0}}, "added_instances", 0),
         (
             "cts",
             {"cts": {"timing_quality": {"availability": "available", "target_unmet_count": 1}}},
             "target_unmet_count",
             1,
         ),
-        ("legalization", {}, "std_cell_blocked_area", 0),
-        ("timing_optimization", {"actions": {"changed_masters": 3}}, "changed_masters", 3),
+        ("cts", {}, "std_cell_blocked_area", 0),
+        ("routing", {"actions": {"changed_masters": 3}}, "changed_masters", 3),
         (
             "routing",
             {"routing": {"stage_measured": {"VR": True}, "VR": {"total_patch_num": 1}}},
@@ -268,104 +267,3 @@ def test_map_ignores_escaped_or_stale_local_db(tmp_path):
     step.feature.db.rename(external)
     step.feature.db.symlink_to(external)
     assert "place_hpwl" not in records(ws, step)
-
-
-def test_sizer_reports_ignore_old_files_and_separate_hold_actions(tmp_path):
-    from chipcompiler.tools.ecc_sizer.measurements import SizerReports
-
-    ws, step = make_step(tmp_path, "timing_optimization")
-    assert step.directory and step.log.file
-    directory = step.directory / "data/to"
-    directory.mkdir(parents=True, exist_ok=True)
-    header = "Cell name, Pin name, rtran, ftran, rslk, fslk\n"
-    (directory / "before_tran.csv").write_text(header)
-    step.log.file.write_text("[INFO RSZ-0032] Inserted 15 hold buffers.\n")
-    reports = SizerReports(step, directory)
-    reports.collect_slew()
-    reports.collect_hold()
-    assert not reports.values
-    (directory / "before_tran.csv").write_text(
-        header + "Cell type: INV a/X pin direction: input max tran vio: 2 1\n"
-        "now cell type: INV now cell name: a\n"
-    )
-    (directory / "after_tran.csv").write_text(header)
-    with step.log.file.open("a") as f:
-        f.write("[INFO RSZ-0032] Inserted 33 hold buffers.\n")
-    reports.collect_slew()
-    reports.collect_hold()
-    reports.publish()
-    result = records(ws, step)
-    assert {key: value["value"] for key, value in result.items() if "_sizer_" in key} == {
-        "timing_optimization_sizer_before_slew_violating_pins": 1,
-        "timing_optimization_sizer_after_slew_violating_pins": 0,
-        "timing_optimization_sizer_hold_buffers_inserted": 33,
-    }
-
-
-def test_diff_opt_requires_terminal_commit(tmp_path):
-    from chipcompiler.tools.ecc.phase_actions import phase_actions
-
-    _, step = make_step(tmp_path, "diff_opt")
-    assert step.directory
-    directory = step.directory / "data/diff_opt"
-    directory.mkdir(parents=True, exist_ok=True)
-    summary = {
-        "flow_kind": "diff_opt",
-        "status": "ok",
-        "legal": True,
-        "commit": {"status": "accepted", "requested_action_count": 5, "accepted_action_count": 3},
-    }
-    (directory / "diff_opt_flow_summary.json").write_text(json.dumps(summary))
-    assert "buffer_actions_accepted" not in phase_actions(step, tmp_path)
-    (directory / "diff_opt_summary.json").write_text(json.dumps(summary))
-    assert phase_actions(step, tmp_path)["buffer_actions_accepted"] == 3
-
-
-def test_phase_actions_reads_published_gzip_debug_summaries(tmp_path):
-    from chipcompiler.engine.step.artifact_publication import publish_step_artifacts
-    from chipcompiler.tools.ecc.phase_actions import phase_actions
-
-    _, diff_opt_step = make_step(tmp_path / "opt", "diff_opt")
-    assert diff_opt_step.directory
-    opt_dir = diff_opt_step.directory / "data/diff_opt"
-    opt_dir.mkdir(parents=True, exist_ok=True)
-    (opt_dir / "diff_opt_summary.json").write_text(
-        json.dumps(
-            {
-                "flow_kind": "diff_opt",
-                "status": "ok",
-                "legal": True,
-                "commit": {
-                    "status": "accepted",
-                    "requested_action_count": 4,
-                    "accepted_action_count": 2,
-                },
-            }
-        )
-    )
-    publish_step_artifacts(diff_opt_step)
-    assert not (opt_dir / "diff_opt_summary.json").exists()
-    opt_actions = phase_actions(diff_opt_step, tmp_path / "opt")
-    assert opt_actions["buffer_actions_accepted"] == 2
-    assert opt_actions["summary"] == "feature/debug/diff_opt/diff_opt_summary.json.gz"
-
-    _, diff_sizing_step = make_step(tmp_path / "sizing", "diff_sizing")
-    assert diff_sizing_step.directory
-    sizing_dir = diff_sizing_step.directory / "data/diff_sizing"
-    sizing_dir.mkdir(parents=True, exist_ok=True)
-    (sizing_dir / "diff_sizing_summary.json").write_text(
-        json.dumps(
-            {
-                "artifact": "diff_sizing",
-                "artifact_version": 1,
-                "status": "ok",
-                "timing_rc_mode": "elmore",
-                "sizing_commit": {"ok": True, "requested_count": 6, "accepted_count": 5},
-            }
-        )
-    )
-    publish_step_artifacts(diff_sizing_step)
-    assert not (sizing_dir / "diff_sizing_summary.json").exists()
-    sizing_actions = phase_actions(diff_sizing_step, tmp_path / "sizing")
-    assert sizing_actions["accepted_count"] == 5
-    assert sizing_actions["summary"] == "feature/debug/diff_sizing/diff_sizing_summary.json.gz"

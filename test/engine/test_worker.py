@@ -432,3 +432,17 @@ def test_group_termination_allows_sigterm_cleanup_to_finish(tmp_path, monkeypatc
                 os.kill(child_pid, signal.SIGKILL)
         if leader.poll() is None:
             worker.terminate_process_group(leader)
+
+
+def test_watchdog_startup_timeout_defaults_and_env_override(monkeypatch):
+    from chipcompiler.runtime.worker.process import _watchdog_startup_timeout_seconds
+
+    monkeypatch.delenv("ECC_WORKER_STARTUP_TIMEOUT_S", raising=False)
+    assert _watchdog_startup_timeout_seconds() == 30.0
+
+    monkeypatch.setenv("ECC_WORKER_STARTUP_TIMEOUT_S", "45.5")
+    assert _watchdog_startup_timeout_seconds() == 45.5
+
+    for invalid in ("", "0", "-5", "nan", "inf", "not-a-number"):
+        monkeypatch.setenv("ECC_WORKER_STARTUP_TIMEOUT_S", invalid)
+        assert _watchdog_startup_timeout_seconds() == 30.0

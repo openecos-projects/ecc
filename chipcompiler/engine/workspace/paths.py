@@ -14,6 +14,12 @@ if TYPE_CHECKING:
 _TCL_SCRIPT_PATTERNS = ("*/data/*.tcl", "*/script/*.tcl")
 
 
+def relocate_input(path: Path | None, source: Path, target: Path) -> Path | None:
+    if path is None or not path.is_relative_to(source):
+        return path
+    return target / path.relative_to(source)
+
+
 def replace_path_prefix(value: str, source: str, target: str) -> str:
     """Replace leading *source* prefix with *target* in a single path string."""
     if value == source or value.startswith(f"{source}/"):
@@ -93,7 +99,7 @@ def rewrite_workspace_tcl_paths(
     *,
     skip_paths: frozenset[Path] = frozenset(),
 ) -> set[Path]:
-    """Rewrite path references in generated step Tcl scripts under *root*."""
+    """Rewrite path references in generated step Tcl scripts."""
     from chipcompiler.utility.file import write_text_atomic
 
     changed: set[Path] = set()
@@ -107,6 +113,32 @@ def rewrite_workspace_tcl_paths(
             if updated != original:
                 write_text_atomic(path, updated)
                 changed.add(relative)
+    return changed
+
+
+def rewrite_lec_config_paths(
+    root: Path, relocate: Callable[[str], str], *, skip_paths: frozenset[Path] = frozenset()
+) -> set[Path]:
+    """Relocate generated Kepler configs without changing YAML scalar boundaries."""
+    import yaml
+
+    from chipcompiler.tools.kepler_formal.builder import LEC_CONFIG_HEADER
+    from chipcompiler.utility.file import write_text_atomic
+
+    changed: set[Path] = set()
+    for path in root.glob("*/script/lec_config.yaml"):
+        relative = path.relative_to(root)
+        if _is_skipped(relative, skip_paths):
+            continue
+        text = path.read_text(encoding="utf-8")
+        if not text.startswith(LEC_CONFIG_HEADER):
+            continue
+        value = yaml.safe_load(text)
+        rewritten = _rewrite_json_value(value, relocate)
+        if rewritten != value:
+            body = yaml.safe_dump(rewritten, default_flow_style=False, sort_keys=False)
+            write_text_atomic(path, LEC_CONFIG_HEADER + body)
+            changed.add(relative)
     return changed
 
 
@@ -129,11 +161,16 @@ def relocate_staged_workspace_metadata(source_root: Path, target_root: Path) -> 
     """Relocate the rest of the tree after its configs and snapshot are complete."""
     source = str(source_root)
     target = str(target_root)
+
+    def relocate(item: str) -> str:
+        return replace_path_prefix(item, source, target)
+
     rewrite_workspace_json_paths(
         source_root,
-        lambda item: replace_path_prefix(item, source, target),
+        relocate,
         skip_paths=frozenset({Path("config")}),
     )
+    rewrite_lec_config_paths(source_root, relocate)
     rewrite_workspace_tcl_paths(
         source_root,
         lambda text: text.replace(f"{source}/", f"{target}/"),

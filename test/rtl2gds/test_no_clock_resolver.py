@@ -8,7 +8,7 @@ import pytest
 from chipcompiler.data import DEFAULT_SKIP_STEPS
 from chipcompiler.rtl2gds import NoClockDecision, resolve_no_clock, resolve_skip_steps
 
-_NO_CLOCK_SKIPS = ("preplace", "diff_opt", "diff_sizing", "cts", "timing_optimization")
+_NO_CLOCK_SKIPS = ("cts",)
 # Bypass the annotation deliberately so runtime caller-boundary validation is tested.
 _INVALID_MATERIALS = cast(Mapping[str, object], ["clock_port"])
 
