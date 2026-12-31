@@ -24,8 +24,7 @@ _ALLOWLIST = {
         "chipcompiler.engine.step.chain",
         "init_db_engine_for_workspace_step",
     ): "worker-side workspace DB helper",
-    ("chipcompiler.tools.ecc.runner", "create_db_engine.load_data"): "worker DB snapshot load",
-    ("chipcompiler.tools.ecc.runner", "create_db_engine.load_design"): "worker DB design load",
+    ("chipcompiler.tools.ecc.runner", "create_db_engine"): "worker DB design load",
     ("chipcompiler.tools.ecc.runner", "get_eda_instance"): "tool execution inside worker",
     ("chipcompiler.tools.ecc.runner", "run_sta_without_spef"): "post-synthesis STA in worker",
     (
