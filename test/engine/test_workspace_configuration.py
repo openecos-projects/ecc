@@ -157,14 +157,21 @@ def test_workspace_parameter_batch_rejects_step_mismatch_without_writes(
     assert read_engineering_snapshot(workspace) == before_snapshot
 
 
-def test_published_step_parameter_update_preserves_current_step(
-    tmp_path, minimal_ics55_pdk_factory
+@pytest.mark.parametrize(
+    ("publish", "expected_states", "first_invalidated"),
+    [
+        (False, ("Unstart", "Unstart", "Unstart"), "pre_floorplan"),
+        (True, ("Success", "Success", "Unstart"), "post_floorplan"),
+    ],
+)
+def test_macro_placements_invalidation(
+    tmp_path, minimal_ics55_pdk_factory, publish, expected_states, first_invalidated
 ):
     spec, bindings = workspace_spec_fixture()
     bindings["pdk"]["root"] = str(minimal_ics55_pdk_factory(tmp_path / "pdk"))
     workspace = create_workspace_from_spec(tmp_path / "workspace", spec, bindings, "create-1")
     flow = EngineFlow(workspace)
-    for step in flow.workspace.flow.data.get("steps", [])[:3]:
+    for step in flow.workspace.flow.steps():
         step["state"] = "Success"
     assert flow.save()
     initial = read_engineering_snapshot(workspace)
@@ -181,16 +188,19 @@ def test_published_step_parameter_update_preserves_current_step(
         {"macro.placements": placements},
         (),
         step_id="macro_placement",
-        commit_step_output=True,
-        command_id="published-macro-1",
+        commit_step_output=publish,
+        command_id="macro-1",
     )
 
     states = {step["name"]: step["state"] for step in updated.flow.steps()}
     committed = read_engineering_snapshot(updated)
-    assert states["macro_placement"] == "Success"
-    assert states["post_floorplan"] == "Unstart"
+    assert (
+        states["pre_floorplan"],
+        states["macro_placement"],
+        states["post_floorplan"],
+    ) == expected_states
     assert committed["flow"] == updated.flow.data
-    assert committed["stalePredecessor"]["invalidatedStepIds"][0] == "post_floorplan"
+    assert committed["stalePredecessor"]["invalidatedStepIds"][0] == first_invalidated
     assert updated.parameters.data["macro"]["placements"] == placements
     from chipcompiler.data.workspace.macro_location import parse_macro_location_tcl
 
@@ -198,15 +208,36 @@ def test_published_step_parameter_update_preserves_current_step(
     assert parse_macro_location_tcl(macro_location_path.read_text()) == placements
 
 
-def test_published_step_parameter_update_requires_success_without_writes(
-    tmp_path, minimal_ics55_pdk_factory
+_PLACEMENTS = {
+    "macro.placements": [{"instance": "u_ram0", "x": 10.0, "y": 20.0, "orientation": "R0"}]
+}
+_PLACEOPT = {"macro.engine": "placeopt"}
+_SCOPE_MISMATCH = "step_output_scope_mismatch"
+
+
+@pytest.mark.parametrize(
+    ("step_id", "sets", "unsets", "error"),
+    [
+        ("macro_placement", _PLACEMENTS, (), "step_output_not_published"),
+        ("pre_floorplan", _PLACEMENTS, (), _SCOPE_MISMATCH),
+        ("pre_floorplan", _PLACEMENTS | _PLACEOPT, (), _SCOPE_MISMATCH),
+        ("pre_floorplan", _PLACEMENTS | {"macro.manual_placement": True}, (), _SCOPE_MISMATCH),
+        ("macro_placement", _PLACEMENTS | _PLACEOPT, (), _SCOPE_MISMATCH),
+        ("pre_floorplan", _PLACEMENTS, ("macro.engine",), _SCOPE_MISMATCH),
+        ("pre_floorplan", _PLACEOPT, ("macro.placements",), _SCOPE_MISMATCH),
+    ],
+)
+def test_invalid_macro_publication_rejected_without_writes(
+    tmp_path, minimal_ics55_pdk_factory, step_id, sets, unsets, error
 ):
     spec, bindings = workspace_spec_fixture()
     bindings["pdk"]["root"] = str(minimal_ics55_pdk_factory(tmp_path / "pdk"))
     workspace = create_workspace_from_spec(tmp_path / "workspace", spec, bindings, "create-1")
     flow = EngineFlow(workspace)
-    for step in flow.workspace.flow.data.get("steps", [])[:2]:
+    for step in flow.workspace.flow.steps():
         step["state"] = "Success"
+        if step["name"] == "pre_floorplan":
+            break
     assert flow.save()
     initial = read_engineering_snapshot(workspace)
     create_engineering_snapshot(
@@ -221,53 +252,18 @@ def test_published_step_parameter_update_requires_success_without_writes(
         apply_workspace_parameters(
             workspace.directory,
             initial["workspaceRevision"],
-            {
-                "macro.placements": [
-                    {"instance": "u_ram0", "x": 10.0, "y": 20.0, "orientation": "R0"}
-                ]
-            },
-            (),
-            step_id="macro_placement",
+            sets,
+            unsets,
+            step_id=step_id,
             commit_step_output=True,
             command_id="published-macro-2",
         )
 
-    assert rejected.value.code == "step_output_not_published"
+    assert rejected.value.code == error
     assert (workspace.directory / "home" / "params.toml").read_bytes() == before_params
     assert (
         workspace.directory / "home" / "engineering-snapshot.json"
     ).read_bytes() == before_snapshot
-
-
-def test_macro_placements_without_output_commit_invalidates_current_step(
-    tmp_path, minimal_ics55_pdk_factory
-):
-    spec, bindings = workspace_spec_fixture()
-    bindings["pdk"]["root"] = str(minimal_ics55_pdk_factory(tmp_path / "pdk"))
-    workspace = create_workspace_from_spec(tmp_path / "workspace", spec, bindings, "create-1")
-    flow = EngineFlow(workspace)
-    for step in flow.workspace.flow.data.get("steps", [])[:3]:
-        step["state"] = "Success"
-    assert flow.save()
-    initial = read_engineering_snapshot(workspace)
-    create_engineering_snapshot(
-        workspace,
-        workspace_id=initial["workspaceId"],
-        workspace_revision=initial["workspaceRevision"],
-    )
-
-    updated = apply_workspace_parameters(
-        workspace.directory,
-        initial["workspaceRevision"],
-        {"macro.placements": [{"instance": "u_ram0", "x": 10.0, "y": 20.0, "orientation": "R0"}]},
-        (),
-        step_id="macro_placement",
-        command_id="ordinary-macro-1",
-    )
-
-    states = {step["name"]: step["state"] for step in updated.flow.steps()}
-    assert states["macro_placement"] == "Unstart"
-    assert states["post_floorplan"] == "Unstart"
 
 
 def test_workspace_configuration_update_rolls_back_refresh_failure(

@@ -56,7 +56,7 @@ class TestProjectParameterPdkAndSteps:
         assert (record["value"], record["choices"], record["applies"]) == (
             "placeopt",
             "ifp, placeopt",
-            "macro_placement",
+            "pre_floorplan,macro_placement",
         )
 
     def test_param_show_reports_default_and_choices_for_the_project_pdk(

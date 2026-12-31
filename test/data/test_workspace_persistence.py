@@ -90,6 +90,7 @@ def test_step_config_keys_return_workspace_config_keys():
     assert data_api.step_config_keys(StepEnum.PRE_FLOORPLAN, "ecc") == (
         "db",
         StepEnum.FLOORPLAN.value,
+        StepEnum.ROUTING.value,
     )
     assert data_api.step_config_keys(StepEnum.MACRO_PLACEMENT, "ecc") == (
         "db",

@@ -157,8 +157,16 @@ def test_split_floorplan_runs_pre_and_post_phases_independently(monkeypatch, tmp
         ("run_simple_fp",),
         ("destroy_fp",),
     ]
-    expected["macro_placer"]["file_path"] = ""
-    assert json.loads(simple_floorplan_config.read_text()) == expected
+    expected_simple = deepcopy(expected)
+    expected_simple["macro_placer"].update(
+        file_path="",
+        adaptive_halo_spacing=True,
+        dynamic_halo=True,
+        sole_layer_blockage=True,
+        macro_routing_halo=0.0,
+        macro_placement_halo_explicit=True,
+    )
+    assert json.loads(simple_floorplan_config.read_text()) == expected_simple
     assert json.loads(floorplan_config.read_text()) == original_config
 
     assert ecc_runner.run_post_floorplan(

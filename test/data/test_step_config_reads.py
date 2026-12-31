@@ -61,7 +61,7 @@ def test_a_parameter_invalidates_from_the_first_step_reading_its_field():
         # Only the router reads its thread count.
         "route.RT.-thread_number": "routing",
         # iFP uses routing bounds for macro protection.
-        "route.top_layer": "macro_placement",
+        "route.top_layer": "pre_floorplan",
         # PlaceOpt reads the whole STA and optimization configs from placement.
         "sta.liberty": "placement",
         "sta.max_parallel_corners": "placement",

@@ -3,6 +3,7 @@ import os
 from collections.abc import Callable
 from pathlib import Path
 
+from chipcompiler.data.flow.selection import resolve_skip_steps
 from chipcompiler.data.types import StateEnum, StepEnum, ToolName
 from chipcompiler.data.workspace.layout import EccStep
 from chipcompiler.data.workspace.macro_location import (
@@ -66,6 +67,22 @@ def apply_macro_placer_runtime_fields(
     return floorplan
 
 
+def _use_pre_floorplan_ifp_protection(workspace: Workspace) -> bool:
+    """Enable iFP protection in pre-floorplan when automatic iFP macro placement will run."""
+    if (
+        manual_placement_required(workspace)
+        or macro_placements(workspace)
+        or macro_engine(workspace) != "ifp"
+    ):
+        return False
+    if workspace.flow.steps():
+        return workspace.flow.has_step(StepEnum.MACRO_PLACEMENT)
+    flow_cfg = workspace.parameters.data.get("_flow")
+    return StepEnum.MACRO_PLACEMENT.value not in resolve_skip_steps(
+        flow_cfg if isinstance(flow_cfg, dict) else None
+    )
+
+
 def run_pre_floorplan(
     workspace: Workspace,
     step: EccStep,
@@ -96,7 +113,10 @@ def run_pre_floorplan(
         )
         simple_floorplan = json_read(floorplan_config)
         io_cell_placement_file(simple_floorplan, floorplan_path.parent)
-        apply_macro_placer_runtime_fields(workspace, simple_floorplan)
+        use_ifp_protection = _use_pre_floorplan_ifp_protection(workspace)
+        apply_macro_placer_runtime_fields(
+            workspace, simple_floorplan, enable_ifp_protection=use_ifp_protection
+        )
         simple_floorplan["macro_placer"]["file_path"] = ""
         json_write(simple_floorplan_config, simple_floorplan)
 

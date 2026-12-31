@@ -26,6 +26,11 @@ def _workspace(tmp_path, pdk_factory):
     spec, bindings = workspace_spec_fixture()
     bindings["pdk"]["root"] = str(pdk_factory(tmp_path / "pdk"))
     workspace = create_workspace_from_spec(tmp_path / "workspace", spec, bindings, "create-1")
+    _mark_flow_successful(workspace)
+    return workspace, bindings
+
+
+def _mark_flow_successful(workspace) -> None:
     flow = EngineFlow(workspace)
     steps = flow.workspace.flow.steps()
     for step in steps:
@@ -37,7 +42,6 @@ def _workspace(tmp_path, pdk_factory):
         workspace_id=initial["workspaceId"],
         workspace_revision=initial["workspaceRevision"],
     )
-    return workspace, bindings
 
 
 def _states_from(workspace, first: str) -> dict[str, str]:
@@ -51,7 +55,7 @@ def _states(workspace) -> dict[str, str]:
     return {step["name"]: step["state"] for step in workspace.flow.steps()}
 
 
-def test_a_routing_layer_edited_at_routing_invalidates_from_macro_placement(
+def test_a_routing_layer_edited_at_routing_invalidates_from_pre_floorplan(
     tmp_path, minimal_ics55_pdk_factory
 ) -> None:
     workspace, _ = _workspace(tmp_path, minimal_ics55_pdk_factory)
@@ -61,10 +65,28 @@ def test_a_routing_layer_edited_at_routing_invalidates_from_macro_placement(
     )
 
     # iFP is the first reader of route.top_layer.
-    expected = _states_from(workspace, "macro_placement")
+    expected = _states_from(workspace, "pre_floorplan")
     assert _states(updated) == expected
     snapshot_steps = read_engineering_snapshot(updated)["flow"]["steps"]
     assert {step["name"]: step["state"] for step in snapshot_steps} == expected
+
+
+def test_switching_macro_engines_invalidates_from_pre_floorplan(
+    tmp_path, minimal_ics55_pdk_factory
+) -> None:
+    workspace, _ = _workspace(tmp_path, minimal_ics55_pdk_factory)
+    expected = _states_from(workspace, "pre_floorplan")
+
+    updated = apply_workspace_parameters(
+        workspace.directory, 1, {"macro.engine": "placeopt"}, (), step_id="macro_placement"
+    )
+    assert _states(updated) == expected
+
+    _mark_flow_successful(updated)
+    restored = apply_workspace_parameters(
+        workspace.directory, 2, {"macro.engine": "ifp"}, (), step_id="pre_floorplan"
+    )
+    assert _states(restored) == expected
 
 
 def test_placement_seed_invalidates_placement_and_keeps_macro_seed(

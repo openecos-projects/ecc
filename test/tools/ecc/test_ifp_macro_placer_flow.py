@@ -1,4 +1,4 @@
-"""Floorplan protection follows an unchanged automatic iFP placement."""
+"""Protect automatic iFP placement from pre-floorplan through the unchanged handoff."""
 
 from pathlib import Path
 from unittest.mock import Mock
@@ -12,6 +12,7 @@ from chipcompiler.rtl2gds.builder import build_flow_range
 from chipcompiler.tools import ecc, eda
 from chipcompiler.tools.ecc import runner
 from chipcompiler.utility import json_read
+from test.flow_fixture import current_flow_document
 
 PROTECTION = {"adaptive_halo_spacing", "dynamic_halo", "sole_layer_blockage"}
 
@@ -34,13 +35,21 @@ def _workspace(directory):
     return workspace
 
 
+def _floorplan_flow(workspace, *, skip=()):
+    flow = build_flow_range("pre_floorplan", "post_floorplan", skip=skip)
+    workspace.flow.data = current_flow_document(
+        {"name": name.value, "tool": tool, "state": state.value} for name, tool, state in flow
+    )
+    return flow
+
+
 def test_default_ifp_floorplan_flow(tmp_path, monkeypatch, native):
     placeopt = Mock(side_effect=AssertionError("default iFP invoked PlaceOpt"))
     monkeypatch.setattr("chipcompiler.tools.ecc_placeopt.runner.run_macro_placement", placeopt)
     workspace = _workspace(tmp_path)
     shared = workspace.config["floorplan"]
     static = json_read(shared)["macro_placer"]
-    flow = build_flow_range("pre_floorplan", "post_floorplan")
+    flow = _floorplan_flow(workspace)
     assert [(name, tool) for name, tool, _ in flow] == [
         ("pre_floorplan", "ecc"),
         ("macro_placement", "ecc"),
@@ -61,13 +70,64 @@ def test_default_ifp_floorplan_flow(tmp_path, monkeypatch, native):
     native.tcl_save.assert_called_once_with(workspace.config["macro_location"])
     native.run_fp.assert_called_once_with()
     pre, macro, post = [Path(call.kwargs["config"]) for call in native.init_fp.call_args_list]
-    assert json_read(pre)["macro_placer"] == static
-    assert (macro.name, post.name) == ("floorplan_ecc_macro.json", "floorplan_ecc_post.json")
-    for path, location in ((macro, ""), (post, str(workspace.config["macro_location"]))):
+    assert (pre.name, macro.name, post.name) == (
+        "floorplan_ecc_simple.json",
+        "floorplan_ecc_macro.json",
+        "floorplan_ecc_post.json",
+    )
+    for path, location in ((pre, ""), (macro, ""), (post, str(workspace.config["macro_location"]))):
         placer = json_read(path)["macro_placer"]
         assert all(placer[key] is True for key in PROTECTION)
         assert placer["macro_routing_halo"] == 0.0
         assert placer["file_path"] == location
+
+
+@pytest.mark.parametrize("use_ledger", [True, False])
+def test_skipped_macro_placement_keeps_both_floorplans_static(tmp_path, native, use_ledger):
+    workspace = _workspace(tmp_path)
+    if use_ledger:
+        _floorplan_flow(workspace, skip=("macro_placement",))
+    else:
+        workspace.parameters.data["_flow"] = {"skip_steps": ["macro_placement"]}
+
+    for name in ("pre_floorplan", "post_floorplan"):
+        step = eda.create_step(workspace, name, "ecc", None, None, initialize_config=True)
+        assert isinstance(step, EccStep)
+        assert ecc.run_step(workspace, step, native)
+
+    pre, post = [Path(call.kwargs["config"]) for call in native.init_fp.call_args_list]
+    for path in (pre, post):
+        placer = json_read(path)["macro_placer"]
+        assert PROTECTION.isdisjoint(placer)
+        assert placer["macro_routing_halo"] == 3.0
+
+
+@pytest.mark.parametrize(
+    "macro",
+    [
+        {"manual_placement": True},
+        {"placements": [{"instance": "ram", "x": 5, "y": 6, "orientation": "R0"}]},
+        {"engine": "placeopt"},
+    ],
+    ids=["manual", "placements", "placeopt"],
+)
+def test_pre_floorplan_without_automatic_ifp_keeps_static_halo(tmp_path, native, macro):
+    workspace = _workspace(tmp_path)
+    workspace.parameters.data["macro"] = macro
+    step = eda.create_step(workspace, "pre_floorplan", "ecc", None, None, initialize_config=True)
+    assert isinstance(step, EccStep)
+    shared = workspace.config["floorplan"]
+    original = shared.read_bytes()
+
+    assert ecc.run_step(workspace, step, native)
+
+    assert shared.read_bytes() == original
+    simple = shared.with_stem("floorplan_ecc_simple")
+    native.init_fp.assert_called_once_with(config=str(simple))
+    placer = json_read(simple)["macro_placer"]
+    assert PROTECTION.isdisjoint(placer)
+    assert placer["macro_routing_halo"] == 3.0
+    assert placer["file_path"] == ""
 
 
 @pytest.mark.parametrize("success", [True, False])

@@ -456,9 +456,12 @@ if {$estimating} {
   replay_logical generic_synthesis
 }
 
-# Preserve the existing keep_hierarchy policy, but defer flattening until
-# after FSM extraction and memory mapping have completed.
+# For flat synthesis, clear RTL keep_hierarchy on modules and cell instances
+# after coarse synthesis so the golden netlist matches the flat post-iDB design.
+# Leave blackbox and whitebox macros intact.
 if {$keep_hierarchy == "false"} {
+  setattr -mod -unset keep_hierarchy *
+  setattr -unset keep_hierarchy */a:keep_hierarchy
   flatten
   opt -full
 }

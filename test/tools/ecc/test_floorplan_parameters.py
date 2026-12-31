@@ -42,9 +42,12 @@ def test_floorplan_stages_preserve_requested_geometry(
     pre = build_step(workspace, StepEnum.PRE_FLOORPLAN.value, None, None)
     build_step_space(pre)
     build_step_config(workspace, pre)
-    assert ecc_runner.run_pre_floorplan(workspace, pre)
     floorplan_path = workspace.config[StepEnum.FLOORPLAN.value]
+    expected_config = json_read(floorplan_path)
+    assert ecc_runner.run_pre_floorplan(workspace, pre)
     simple_config = json_read(floorplan_path.with_stem(f"{floorplan_path.stem}_simple"))
+    assert simple_config["die_builder"] == expected_config["die_builder"]
+    assert json_read(floorplan_path) == expected_config
     assert workspace.parameters.data == expected_parameters
     assert load_parameter(workspace.parameters.path).data == expected_parameters
 
@@ -57,7 +60,7 @@ def test_floorplan_stages_preserve_requested_geometry(
     build_step_space(post)
     build_step_config(workspace, post)
     assert ecc_runner.run_post_floorplan(workspace, post)
-    expected_config = deepcopy(simple_config)
+    # Saving geometry alone records no iFP handoff, so post uses the shared config.
     expected_config["ifp"]["temp_directory_path"] = str(post.data.workdir_for(post.name))
     expected_config["macro_placer"].update({"file_path": str(workspace.config["macro_location"])})
     assert json_read(floorplan_path) == expected_config

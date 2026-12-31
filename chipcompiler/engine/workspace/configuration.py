@@ -10,7 +10,7 @@ from chipcompiler.data.step_parameters import (
     is_step_scoped,
     split_step_key,
 )
-from chipcompiler.data.types import StateEnum
+from chipcompiler.data.types import StateEnum, StepEnum
 from chipcompiler.data.workspace.paths import workspace_config_paths
 from chipcompiler.data.workspace.transaction import WorkspaceFileTransaction
 from chipcompiler.engine.flow.runner import EngineFlow
@@ -120,6 +120,17 @@ def apply_workspace_parameters(
     )
 
 
+def _published_output_step(step: str, first_step: str, touched: set[str]) -> str | None:
+    # Pre-floorplan reads placements, but macro placement publishes them.
+    if "macro.placements" in touched:
+        return (
+            StepEnum.MACRO_PLACEMENT.value
+            if touched == {"macro.placements"} and str(step) == StepEnum.MACRO_PLACEMENT.value
+            else None
+        )
+    return str(first_step) if str(step) == str(first_step) else None
+
+
 def _apply_workspace_parameters(
     target: Path,
     expected_workspace_revision: int,
@@ -209,27 +220,30 @@ def _apply_workspace_parameters(
         normalized_sets[parameter] = normalized
 
     first_step = earliest_flow_step(workspace, affected_steps) if affected_steps else None
+    touched = set_keys | unset_keys
+    published_step = None
     if commit_step_output:
         if step is None or first_step is None:
             raise WorkspaceLifecycleError(
                 "step_output_commit_requires_step",
                 "commit_step_output requires parameters scoped to a Flow Step",
             )
-        if str(step) != str(first_step):
+        published_step = _published_output_step(step, first_step, touched)
+        if published_step is None:
             raise WorkspaceLifecycleError(
                 "step_output_scope_mismatch",
-                "Published step output must belong to the earliest affected Flow Step",
+                "Published step output must belong to the selected Flow Step",
                 {"step": step, "firstAffectedStep": first_step},
             )
         selected = next(
-            (item for item in workspace.flow.steps() if item.get("name") == first_step),
+            (item for item in workspace.flow.steps() if item.get("name") == published_step),
             None,
         )
         if selected is None or selected.get("state") != StateEnum.Success.value:
             raise WorkspaceLifecycleError(
                 "step_output_not_published",
-                f"Flow Step output is not committed successfully: {first_step}",
-                {"step": first_step, "state": selected.get("state") if selected else None},
+                f"Flow Step output is not committed successfully: {published_step}",
+                {"step": published_step, "state": selected.get("state") if selected else None},
             )
 
     mode_changing = any(
@@ -249,7 +263,7 @@ def _apply_workspace_parameters(
             changes.append((schemas[parameter], restored[0]))
 
     if not changes:
-        if commit_step_output and "macro.placements" in (set_keys | unset_keys):
+        if commit_step_output and "macro.placements" in touched:
             _verify_published_macro_location(workspace)
         write_workspace_command(
             target,
@@ -268,7 +282,7 @@ def _apply_workspace_parameters(
     refresh_workspace_config(workspace)
     sync_flow_options_projection(workspace, persist=True)
     _prune_macro_location_after_write(workspace, set_keys)
-    if commit_step_output and "macro.placements" in (set_keys | unset_keys):
+    if commit_step_output and "macro.placements" in touched:
         _verify_published_macro_location(workspace)
     if first_step is None:
         updated = refresh_engineering_snapshot(
@@ -284,8 +298,8 @@ def _apply_workspace_parameters(
             updated["workspaceRevision"],
         )
         return read_committed_workspace(target)
-    if commit_step_output:
-        invalidated = invalidate_after(EngineFlow(workspace), first_step)
+    if published_step is not None:
+        invalidated = invalidate_after(EngineFlow(workspace), published_step)
         if invalidated:
             updated = invalidate_engineering_snapshot(
                 workspace,

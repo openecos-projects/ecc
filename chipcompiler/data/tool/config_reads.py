@@ -26,22 +26,25 @@ class ConfigRead(NamedTuple):
         return key == self.key and tuple(path[:shared]) == self.path[:shared]
 
 
+_MACRO_ROUTING_LAYERS = (
+    ConfigRead("routing", ("RT", "-bottom_routing_layer")),
+    ConfigRead("routing", ("RT", "-top_routing_layer")),
+)
+
 #: The workspace configs each ECC-Tools step reads (``ToolModule``).
 ECC_READS: dict[str, tuple[ConfigRead, ...]] = {
-    StepEnum.PRE_FLOORPLAN: (ConfigRead("db"), ConfigRead("floorplan")),
+    StepEnum.PRE_FLOORPLAN: (ConfigRead("db"), ConfigRead("floorplan"), *_MACRO_ROUTING_LAYERS),
     StepEnum.MACRO_PLACEMENT: (
         ConfigRead("db"),
         ConfigRead("floorplan", ("macro_placer",)),
         ConfigRead("floorplan", ("io_placer",)),
-        ConfigRead("routing", ("RT", "-bottom_routing_layer")),
-        ConfigRead("routing", ("RT", "-top_routing_layer")),
+        *_MACRO_ROUTING_LAYERS,
         ConfigRead("macro_location"),
     ),
     StepEnum.POST_FLOORPLAN: (
         ConfigRead("db"),
         ConfigRead("floorplan"),
-        ConfigRead("routing", ("RT", "-bottom_routing_layer")),
-        ConfigRead("routing", ("RT", "-top_routing_layer")),
+        *_MACRO_ROUTING_LAYERS,
         ConfigRead("macro_location"),
     ),
     StepEnum.PLACEMENT: (ConfigRead("db"),),

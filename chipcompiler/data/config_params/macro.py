@@ -7,7 +7,7 @@ SCHEMAS = (
         name="engine",
         type="str",
         default="ifp",
-        applies="macro_placement",
+        applies="pre_floorplan,macro_placement",
         choices=("ifp", "placeopt"),
         maps_to={"macro": "engine"},
         description=(
@@ -38,7 +38,7 @@ SCHEMAS = (
         name="placements",
         type="json",
         default=[],
-        applies="macro_placement",
+        applies="pre_floorplan,macro_placement",
         maps_to={"macro": "placements"},
         description=(
             "Manual hard-macro placements rendered into config/macro_location.tcl. "
