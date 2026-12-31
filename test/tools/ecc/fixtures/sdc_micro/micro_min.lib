@@ -1,0 +1,59 @@
+/* Min corner of the bundled micro-design (plan §4.3).
+ *
+ * These numbers ARE the hand-computed TA-1 contract and must not be changed
+ * until signed off:
+ *   clk->Q min = 0.8 ns, combinational A->Z min = 1.2 ns  =>  path min = 2.0
+ *   hold slack = path min - T_hold = 2.0 - 0 = 2.0 ns
+ *   T_hold = 0
+ *
+ * Delays are deliberately scalars: the whole point of TA-1 is that a human can
+ * read the numbers off this file and check the arithmetic.
+ */
+library (micro_min) {
+  delay_model : table_lookup;
+  time_unit : "1ns"; capacitive_load_unit (1,pf);
+  voltage_unit : "1V"; nom_voltage : 1.0;
+
+  cell (DFF) {
+    area : 1.0;
+    pin (CK) { direction : input; clock : true; capacitance : 0.01; }
+    pin (D) {
+      direction : input; capacitance : 0.01;
+      timing () {
+        related_pin : "CK"; timing_type : setup_rising; timing_sense : non_unate;
+        rise_constraint(scalar) { values("0.0"); }
+        fall_constraint(scalar) { values("0.0"); }
+      }
+      timing () {
+        related_pin : "CK"; timing_type : hold_rising; timing_sense : non_unate;
+        rise_constraint(scalar) { values("0.0"); }
+        fall_constraint(scalar) { values("0.0"); }
+      }
+    }
+    pin (Q) {
+      direction : output; function : "D"; capacitance : 0.01;
+      timing () {
+        related_pin : "CK"; timing_type : rising_edge; timing_sense : non_unate;
+        cell_rise(scalar) { values("0.8"); }
+        cell_fall(scalar) { values("0.8"); }
+        rise_transition(scalar) { values("0.01"); }
+        fall_transition(scalar) { values("0.01"); }
+      }
+    }
+  }
+
+  cell (COMB) {
+    area : 1.0;
+    pin (A) { direction : input; capacitance : 0.01; }
+    pin (Z) {
+      direction : output; function : "A"; capacitance : 0.01;
+      timing () {
+        related_pin : "A"; timing_type : combinational; timing_sense : positive_unate;
+        cell_rise(scalar) { values("1.2"); }
+        cell_fall(scalar) { values("1.2"); }
+        rise_transition(scalar) { values("0.01"); }
+        fall_transition(scalar) { values("0.01"); }
+      }
+    }
+  }
+}

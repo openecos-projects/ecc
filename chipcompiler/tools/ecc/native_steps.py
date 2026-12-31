@@ -429,7 +429,13 @@ class NativeSteps:
         )
         if corner:
             config_dict["-timing_corner"] = corner
-        self.ecc.init_sta(config=config, config_dict=config_dict, min_lib_paths=min_lib_paths or [])
+        if (
+            self.ecc.init_sta(
+                config=config, config_dict=config_dict, min_lib_paths=min_lib_paths or []
+            )
+            is not True
+        ):
+            raise RuntimeError("STA initialization failed")
         try:
             self.ecc.run_sta()
         finally:
@@ -481,7 +487,13 @@ class NativeSteps:
         if spef_path and not init_spef(self.ecc, spef_path):
             raise RuntimeError(f"Failed to load SPEF: {spef_path}")
         config_dict = {"-temp_directory_path": os.fspath(sta_output_dir), "-output_sdf": "0"}
-        self.ecc.init_sta(config=config, config_dict=config_dict, min_lib_paths=min_lib_paths or [])
+        if (
+            self.ecc.init_sta(
+                config=config, config_dict=config_dict, min_lib_paths=min_lib_paths or []
+            )
+            is not True
+        ):
+            raise RuntimeError("timing model initialization failed")
         try:
             self.ecc.extract_lib()
         finally:

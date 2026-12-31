@@ -179,16 +179,20 @@ def copy_rcx_spef_outputs(workspace: Workspace, step: EccStep) -> bool:
 
 
 def execution_rcx_config(config: Path, data_dir: Path, *, compress: bool) -> Path:
-    from chipcompiler.utility import json_write
+    from chipcompiler.utility import json_read_strict, json_write
 
     if not config.is_file():
         return config
+    raw = json_read_strict(config)
+    had_spef_file = any(
+        isinstance(corner, dict) and "spef_file" in corner for corner in raw.get("corners", [])
+    )
     payload = relocated_rcx_config(config)
     if compress:
         payload["compress_spef"] = True
     elif "compress_spef" in payload:
         del payload["compress_spef"]
-    else:
+    elif not had_spef_file:
         return config
     path = data_dir / "rcx_config.json"
     if not json_write(path, payload):
@@ -197,12 +201,17 @@ def execution_rcx_config(config: Path, data_dir: Path, *, compress: bool) -> Pat
 
 
 def relocated_rcx_config(config: Path) -> dict:
-    """Rebase process inputs before placing an execution copy under scratch."""
+    """Rebase process inputs and drop ECC-only corner metadata before native RCX."""
     from chipcompiler.utility import json_read_strict
 
     payload = json_read_strict(config)
     for entry in (payload, *payload.get("corners", [])):
+        if not isinstance(entry, dict):
+            continue
         for key in ("process_file", "captab_file", "mapping_file", "output"):
             if entry.get(key):
                 entry[key] = str(config.resolve().parent / entry[key])
+    for corner in payload.get("corners", []):
+        if isinstance(corner, dict):
+            corner.pop("spef_file", None)
     return payload
