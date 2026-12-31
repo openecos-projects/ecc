@@ -171,12 +171,6 @@ def _prepare_rcx_config(workspace, clock_tree_dir: Path, *, native=None) -> tupl
         raise ClockTreeCaptureError("RCX must provide TYPICAL at 25C")
     corner = typical[0]
     corner["temperature"] = [FILLER_TEMPERATURE_C]
-    if isinstance(corner.get("spef_file"), list):
-        corner["spef_file"] = [
-            {key: value for key, value in entry.items() if str(key) in {"25", "25.0"}}
-            for entry in corner["spef_file"]
-            if isinstance(entry, dict) and any(str(key) in {"25", "25.0"} for key in entry)
-        ]
     payload["corners"] = typical
     rcx_dir = clock_tree_dir / "rcx"
     shutil.rmtree(rcx_dir, ignore_errors=True)
