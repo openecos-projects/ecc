@@ -155,16 +155,31 @@ class PackageFiles:
                 inherited=inherited,
             )
 
+    @staticmethod
+    def _is_safe_workspace_path(workspace_dir: Path, workspace_root: Path, candidate: Path) -> bool:
+        if candidate.is_symlink():
+            return False
+        current = candidate.parent
+        while current != workspace_dir and current != current.parent:
+            if current.is_symlink():
+                return False
+            current = current.parent
+        try:
+            return candidate.resolve().is_relative_to(workspace_root)
+        except OSError:
+            return False
+
     def collect_debug_files(self) -> None:
         workspace_dir = self.workspace_dir
+        workspace_root = workspace_dir.resolve()
         patterns = [
             "*_ecc/feature/**/*",
             "*_ecc/subflow.json",
             "*_placeopt/feature/**/*",
             "*_placeopt/subflow.json",
             "*_placeopt/analysis/telemetry.json",
-            "*_placeopt/analysis/effective_config.json",
-            "*_placeopt/analysis/parameter_consumption.json",
+            "*_placeopt/analysis/effective-config.json",
+            "*_placeopt/analysis/parameter-consumption.v1.json",
             "*_yosys/feature/**/*",
             "*_kepler_formal/feature/**/*",
             "*_klayout/feature/**/*",
@@ -172,6 +187,8 @@ class PackageFiles:
         for pattern in patterns:
             for path_text in sorted(glob.glob(str(workspace_dir / pattern), recursive=True)):
                 source = Path(path_text)
+                if not self._is_safe_workspace_path(workspace_dir, workspace_root, source):
+                    continue
                 destination = f"debug/{source.relative_to(workspace_dir).as_posix()}"
                 self.add_file(
                     role="debug",
@@ -193,11 +210,20 @@ class PackageFiles:
             ]
         )
         for source in output_db_dirs + output_view_dirs:
-            self.copy_tree_files(
-                source_dir=source,
-                destination_dir=f"debug/{source.relative_to(workspace_dir).as_posix()}",
-                role="debug",
-            )
+            if not self._is_safe_workspace_path(workspace_dir, workspace_root, source):
+                continue
+            for candidate in sorted(source.rglob("*")):
+                if not candidate.is_file() or not self._is_safe_workspace_path(
+                    workspace_dir, workspace_root, candidate
+                ):
+                    continue
+                self.add_file(
+                    role="debug",
+                    source=candidate,
+                    destination=f"debug/{candidate.relative_to(workspace_dir).as_posix()}",
+                    required=False,
+                    ignore_missing=True,
+                )
 
     def collect_configs(self, config_dir: Path) -> None:
         if not config_dir.is_dir():

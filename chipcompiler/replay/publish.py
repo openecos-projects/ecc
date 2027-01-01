@@ -205,6 +205,13 @@ def publish(
                     current[key] = {**objects[key], **current[key]}
                     if "pins" in objects[key] and "pins" not in incoming[key]:
                         offset = translation_offset(objects[key], current[key])
+                        if (
+                            offset is None
+                            and scope == "placement_positions"
+                            and objects[key].get("orient") == current[key].get("orient")
+                        ):
+                            a, b = objects[key]["bbox"], current[key]["bbox"]
+                            offset = [b[0] - a[0], b[1] - a[1]]
                         pins = current[key].pop("pins")
                         if offset is not None:
                             current[key]["pins"] = translated_pins(pins, *offset)

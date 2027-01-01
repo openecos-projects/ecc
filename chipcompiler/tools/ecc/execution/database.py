@@ -36,7 +36,12 @@ def _save_geometry_snapshot(
     skip_thumbnail = skip_display_plots_requested(workspace)
     if headless_requested():
         return save_headless(
-            step, ecc_module, stage, clock_tree_graph, skip_thumbnail=skip_thumbnail
+            step,
+            ecc_module,
+            stage,
+            clock_tree_graph,
+            skip_thumbnail=skip_thumbnail,
+            native_clock_tree=skip_clock_tree and step.name == StepEnum.CTS.value,
         )
     (geometry_dir / "headless.json").unlink(missing_ok=True)
     exporter = getattr(getattr(ecc_module, "ecc", None), "export_geometry_drc_display", None)

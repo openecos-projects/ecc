@@ -356,6 +356,7 @@ def _extract_congestion(q) -> CongestionMetrics:
             [StepEnum.ROUTING, StepEnum.PLACEMENT],
             [
                 "route_la_total_overflow",
+                "placeopt_gr_overflow",
                 "place_congestion_egr_overflow_total",
                 "global_overflow",
                 "global_overflow_total",

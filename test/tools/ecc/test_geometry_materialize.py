@@ -303,7 +303,17 @@ def test_headless_materialization_preserves_native_placeopt_clock_tree_binaries(
         b"UPDATED_TIMING"
     )
 
+    # Schema v1 materialization must fail closed when native v2 clock-tree binaries exist.
+    with pytest.raises(ValueError, match="schema_version=2"):
+        materialize_step_geometry(tmp_path, "cts", schema_version=1)
+
     # Corrupt/partial native clock-tree directory fails closed instead of silently dropping timing.
     (ct_dir / "geometry.clock_tree.nodes.bin").unlink()
     with pytest.raises(ValueError, match="native clock tree"):
         materialize_step_geometry(tmp_path, "cts")
+
+    # Deleting the entire declared native clock-tree directory fails closed when marker requires it.
+    shutil.rmtree(ct_dir)
+    if not with_legacy_request:
+        with pytest.raises(ValueError, match="Missing native clock tree directory"):
+            materialize_step_geometry(tmp_path, "cts")

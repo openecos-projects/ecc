@@ -1,6 +1,5 @@
-"""Keep optimization observations separate from signoff timing while publishing routing facts."""
+"""Keep optimization observations separate from signoff timing while publishing DR routing facts."""
 
-import math
 from typing import TYPE_CHECKING
 
 from chipcompiler.analysis.qor.evidence import feature_data
@@ -26,40 +25,31 @@ def _placeopt_routing_facts(telemetry: PlaceOptTelemetry) -> dict[str, object] |
             telemetry.dr_via_count,
         )
     )
-    gr_overflow = (
-        telemetry.gr_overflow
-        if telemetry.gr_overflow is not None and telemetry.gr_overflow >= 0
-        else None
-    )
-    if not has_dr and gr_overflow is None:
+    if not has_dr:
         return None
-    facts: dict[str, object] = {
+    dr_row: dict[str, object] = {"iter": 0}
+    if telemetry.dr_total_violations is not None:
+        dr_row["total_violation_num"] = telemetry.dr_total_violations
+    if telemetry.dr_patch_count is not None:
+        dr_row["total_patch_num"] = telemetry.dr_patch_count
+    if telemetry.dr_wirelength_um is not None:
+        dr_row["total_wire_length"] = telemetry.dr_wirelength_um
+    if telemetry.dr_via_count is not None:
+        dr_row["total_via_num"] = telemetry.dr_via_count
+    if telemetry.dr_within_net_violations is not None:
+        dr_row["within_net_violations"] = telemetry.dr_within_net_violations
+    if telemetry.dr_among_net_violations is not None:
+        dr_row["among_net_violations"] = telemetry.dr_among_net_violations
+    if telemetry.dr_drc_clean is not None:
+        dr_row["drc_clean"] = telemetry.dr_drc_clean
+    # PlaceOpt exposes pre-DR GR overflow via placeopt_gr_overflow rather than iRT LA metrics.
+    return {
         "source": "placeopt",
-        "stage_measured": {"DR": has_dr, "LA": gr_overflow is not None},
+        "stage_measured": {"DR": True, "LA": False},
         "wirelength_unit": "um",
+        "committed_dr_iter": 0,
+        "DR": [dr_row],
     }
-    if has_dr:
-        dr_row: dict[str, object] = {"iter": 0}
-        if telemetry.dr_total_violations is not None:
-            dr_row["total_violation_num"] = telemetry.dr_total_violations
-        if telemetry.dr_patch_count is not None:
-            dr_row["total_patch_num"] = telemetry.dr_patch_count
-        if telemetry.dr_wirelength_um is not None:
-            dr_row["total_wire_length"] = telemetry.dr_wirelength_um
-        if telemetry.dr_via_count is not None:
-            dr_row["total_via_num"] = telemetry.dr_via_count
-        if telemetry.dr_within_net_violations is not None:
-            dr_row["within_net_violations"] = telemetry.dr_within_net_violations
-        if telemetry.dr_among_net_violations is not None:
-            dr_row["among_net_violations"] = telemetry.dr_among_net_violations
-        if telemetry.dr_drc_clean is not None:
-            dr_row["drc_clean"] = telemetry.dr_drc_clean
-        facts["committed_dr_iter"] = 0
-        facts["DR"] = [dr_row]
-    if gr_overflow is not None:
-        # route_la_total_overflow has unit "count"; ceil preserves non-zero congestion.
-        facts["LA"] = {"total_overflow": math.ceil(gr_overflow)}
-    return facts
 
 
 def build_step_metrics(

@@ -56,11 +56,13 @@ class _Headless:
     native_clock_tree: dict[str, Path] = field(default_factory=dict)
 
 
-def _native_clock_tree(geometry: Path) -> dict[str, Path]:
+def _native_clock_tree(geometry: Path, *, required: bool = False) -> dict[str, Path]:
     directory = geometry / "clock_tree"
     if directory.is_symlink():
         raise ValueError("Unsafe native clock tree directory")
     if not directory.exists():
+        if required:
+            raise ValueError("Missing native clock tree directory")
         return {}
     if not directory.is_dir():
         raise ValueError("Unsafe native clock tree sidecar")
@@ -97,7 +99,9 @@ def _headless(manifest: Path, step: str) -> _Headless | None:
         files[f"display.{index:04}"] = path
     if any(path.is_symlink() or not path.is_file() for path in files.values()):
         raise ValueError("Unsafe geometry display sidecar")
-    native_ct = _native_clock_tree(manifest.parent)
+    native_ct = _native_clock_tree(
+        manifest.parent, required=marker.get("native_clock_tree") is True
+    )
     return _Headless(
         attempt,
         output / marker["def"],
@@ -243,6 +247,10 @@ def materialize_step_geometry(
         geometry = manifest.parent
         output = geometry.parent
         sidecars = _headless(manifest, step_name)
+        if sidecars and sidecars.native_clock_tree and schema_version != 2:
+            raise ValueError(
+                "Native PlaceOpt clock tree binaries require geometry schema_version=2"
+            )
         drc = step_name == StepEnum.DRC.value
         resolved = time.perf_counter()
         fields = None if force else _cached(manifest, schema_version, sidecars, drc=drc)

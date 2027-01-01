@@ -102,6 +102,15 @@ def test_placeopt_gp_frames_preserve_floorplan_metadata_and_classify_motion(tmp_
             "pins": {"A": {"position": [102, 110]}, "Y": {"position": [114, 150]}},
             "placed": True,
         },
+        "inst:u1": {
+            "kind": "instance",
+            "name": "u1",
+            "master": "BUF_X2",
+            "orient": "N",
+            "bbox": [200, 100, 220, 200],
+            "pins": {"A": {"position": [202, 110]}, "Y": {"position": [214, 150]}},
+            "placed": True,
+        },
         "inst:sram0": {
             "kind": "macro",
             "name": "sram0",
@@ -122,7 +131,7 @@ def test_placeopt_gp_frames_preserve_floorplan_metadata_and_classify_motion(tmp_
             "objects": baseline,
         },
     )
-    # PlaceOpt GP frames emit only movable instances + macros without master/orient/pins.
+    # PlaceOpt GP frames emit movable instances + macros (with optional GP cell padding).
     _write_gp_frame(
         capture,
         seq=0,
@@ -134,6 +143,12 @@ def test_placeopt_gp_frames_preserve_floorplan_metadata_and_classify_motion(tmp_
                 "kind": "instance",
                 "name": "u0",
                 "bbox": [130, 110, 150, 210],
+                "placed": True,
+            },
+            "inst:u1": {
+                "kind": "instance",
+                "name": "u1",
+                "bbox": [230, 110, 254, 210],
                 "placed": True,
             },
             "inst:sram0": {
@@ -157,6 +172,12 @@ def test_placeopt_gp_frames_preserve_floorplan_metadata_and_classify_motion(tmp_
                 "bbox": [160, 120, 180, 220],
                 "placed": True,
             },
+            "inst:u1": {
+                "kind": "instance",
+                "name": "u1",
+                "bbox": [260, 120, 284, 220],
+                "placed": True,
+            },
             "inst:sram0": {
                 "kind": "macro",
                 "name": "sram0",
@@ -178,6 +199,12 @@ def test_placeopt_gp_frames_preserve_floorplan_metadata_and_classify_motion(tmp_
                 "bbox": [170, 120, 190, 220],
                 "placed": True,
             },
+            "inst:u1": {
+                "kind": "instance",
+                "name": "u1",
+                "bbox": [270, 120, 294, 220],
+                "placed": True,
+            },
             "inst:sram0": {
                 "kind": "macro",
                 "name": "sram0",
@@ -197,6 +224,12 @@ def test_placeopt_gp_frames_preserve_floorplan_metadata_and_classify_motion(tmp_
                 "kind": "instance",
                 "name": "u0",
                 "bbox": [175, 120, 195, 220],
+                "placed": True,
+            },
+            "inst:u1": {
+                "kind": "instance",
+                "name": "u1",
+                "bbox": [275, 120, 299, 220],
                 "placed": True,
             },
             "inst:sram0": {
@@ -252,16 +285,19 @@ def test_placeopt_gp_frames_preserve_floorplan_metadata_and_classify_motion(tmp_
     assert frames[2]["clip_kind"] == "motion"
     assert frames[4]["clip_kind"] == "motion"
 
-    # Confirm frame 1 delta preserves baseline metadata, translated pins, and fixed objects.
+    # Confirm frame 1 preserves metadata, translated pins (incl. padded cells), and fixed objects.
     f0 = json.loads((root / "attempts/a" / frames[0]["path"]).read_text(encoding="utf-8"))
     f1 = json.loads((root / "attempts/a" / frames[1]["path"]).read_text(encoding="utf-8"))
     assert f1["remove"] == []
-    assert f1["upsert"] == {}
     assert f1["translate"] == {"inst:u0": [30, 10]}
+    assert f1["upsert"]["inst:u1"]["pins"] == {
+        "A": {"position": [232, 120]},
+        "Y": {"position": [244, 160]},
+    }
     assert set(f0["upsert"]) == set(baseline)
 
 
-def test_execute_workspace_step_captures_input_and_anchors_offset_only_when_replay_active(
+def test_execute_workspace_step_captures_input_and_clears_offset_only_when_replay_active(
     tmp_path, monkeypatch
 ):
     workspace, step = _make_placeopt_workspace_and_step(tmp_path, "placement")
@@ -299,44 +335,35 @@ def test_execute_workspace_step_captures_input_and_anchors_offset_only_when_repl
         if os.environ.get("ECC_REPLAY_CAPTURE_DIR"):
             events.append(("capture_native", final))
 
-    def fake_anchor():
-        if not os.environ.get("ECC_REPLAY_CAPTURE_DIR"):
-            return None
-        os.environ["ECC_REPLAY_OFFSET_NS"] = "4242"
-        events.append(("anchor", "4242"))
-        return "4242"
-
     monkeypatch.setattr("chipcompiler.replay.capture.capture_step_database", fake_capture_db)
     monkeypatch.setattr("chipcompiler.replay.capture.capture_native", fake_capture_native)
-    monkeypatch.setattr("chipcompiler.replay.capture.anchor_native_capture", fake_anchor)
 
-    # Replay enabled with ecc_module=None: captures input DB and anchors offset BEFORE prepare().
+    # Replay enabled with ecc_module=None: captures input DB and clears stale offset first.
     monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(tmp_path / "capture"))
     monkeypatch.setenv("ECC_REPLAY_START_NS", "100")
-    monkeypatch.delenv("ECC_REPLAY_OFFSET_NS", raising=False)
+    monkeypatch.setenv("ECC_REPLAY_OFFSET_NS", "9999")
     report = placeopt_adapter.execute_workspace_step(fake_adapter, workspace, step, None)
     assert report.status == "ok"
     assert events == [
         ("capture_db", False),
-        ("anchor", "4242"),
-        ("prepare", "4242"),
+        ("prepare", None),
     ]
-    assert captured_env["offset"] == "4242"
+    assert captured_env["offset"] is None
 
     # Replay enabled with existing ecc_module: reuses open module via capture_native().
     events.clear()
-    monkeypatch.delenv("ECC_REPLAY_OFFSET_NS", raising=False)
+    monkeypatch.setenv("ECC_REPLAY_OFFSET_NS", "9999")
     report2 = placeopt_adapter.execute_workspace_step(fake_adapter, workspace, step, Mock())
     assert report2.status == "ok"
     assert events == [
         ("capture_native", False),
-        ("anchor", "4242"),
-        ("prepare", "4242"),
+        ("prepare", None),
     ]
 
-    # Replay disabled: zero capture or offset anchoring.
+    # Replay disabled: zero capture.
     events.clear()
     monkeypatch.delenv("ECC_REPLAY_CAPTURE_DIR", raising=False)
+    monkeypatch.delenv("ECC_REPLAY_START_NS", raising=False)
     monkeypatch.delenv("ECC_REPLAY_OFFSET_NS", raising=False)
     report3 = placeopt_adapter.execute_workspace_step(fake_adapter, workspace, step, None)
     assert report3.status == "ok"

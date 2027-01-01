@@ -146,7 +146,7 @@ def test_record_lists_only_configs_the_step_consumes(
 
     record = build_step_parameter_record(workspace, "routing", "placeopt")
 
-    assert set(record["config"]) == {"routing", "db", "optimization"}
+    assert set(record["config"]) == {"routing", "db", "optimization", "placeopt"}
     assert record["config"]["routing"]["RT.-bottom_routing_layer"] == "MET2"
 
 

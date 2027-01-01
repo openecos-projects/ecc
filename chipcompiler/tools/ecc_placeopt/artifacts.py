@@ -305,6 +305,20 @@ def _records(
     )
 
 
+def _clear_stale_routing_facts(step: EccStep) -> None:
+    if step.name != StepEnum.ROUTING.value or step.feature.step is None:
+        return
+    if not step.feature.step.is_file():
+        return
+    try:
+        existing = json_read_strict(step.feature.step)
+    except (OSError, JsonReadError):
+        return
+    if isinstance(existing, dict) and StepEnum.ROUTING.value in existing:
+        existing.pop(StepEnum.ROUTING.value, None)
+        json_write(file_path=step.feature.step, data=existing)
+
+
 def _save_outputs(
     workspace: Workspace,
     step: EccStep,
@@ -314,6 +328,7 @@ def _save_outputs(
     version: str,
 ) -> bool:
     telemetry = _read_telemetry(workspace, plan)
+    _clear_stale_routing_facts(step)
     outputs = materialize_isolated_outputs(
         plan.raw_output_def,
         plan.raw_output_verilog,

@@ -158,7 +158,6 @@ QOR_EXPECTED_METRICS_BY_TOOL_AND_STEP: dict[str, dict[str, list[str]]] = {
             "route_dr_total_patch_count",
             "route_dr_total_wirelength",
             "route_dr_total_via_count",
-            "route_la_total_overflow",
         ],
     },
 }

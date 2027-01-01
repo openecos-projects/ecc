@@ -22,6 +22,7 @@ from chipcompiler.tools.ecc.measurements.expectations import (
     QOR_EXPECTED_METRICS_BY_STEP,
     expected_qor_metrics_for_step,
 )
+from chipcompiler.tools.ecc_placeopt import artifacts as placeopt_artifacts
 from chipcompiler.tools.ecc_placeopt import metrics as placeopt_metrics
 from chipcompiler.tools.ecc_placeopt.telemetry import parse_telemetry_file
 
@@ -177,14 +178,14 @@ def test_placeopt_cts_qor_summary_is_valid_for_clocked_and_combinational_designs
 
 
 @pytest.mark.parametrize(
-    ("gr_overflow", "expected_la", "dr_violations"),
+    ("gr_overflow", "dr_violations"),
     [
-        (0.0, 0, 0),
-        (3.2, 4, 5),
+        (0.0, 0),
+        (3.2, 5),
     ],
 )
-def test_placeopt_routing_publishes_canonical_dr_and_la_metrics_end_to_end(
-    workspace, make_step, gr_overflow, expected_la, dr_violations
+def test_placeopt_routing_publishes_canonical_dr_metrics_without_fabricating_la(
+    workspace, make_step, gr_overflow, dr_violations
 ):
     step = make_step(StepEnum.ROUTING.value)
     assert step.feature.db is not None
@@ -229,6 +230,7 @@ def test_placeopt_routing_publishes_canonical_dr_and_la_metrics_end_to_end(
     }
     assert summary["analysis_status"] == "valid"
     assert summary["missing_metrics"] == []
+    assert step_feature["routing"]["stage_measured"] == {"DR": True, "LA": False}
 
     by_id = {row["id"]: row for row in qor["metrics"]}
     assert by_id["route_wirelength"]["value"] == 19500.25
@@ -237,34 +239,42 @@ def test_placeopt_routing_publishes_canonical_dr_and_la_metrics_end_to_end(
     assert by_id["route_dr_total_patch_count"]["value"] == 2
     assert by_id["route_dr_total_wirelength"]["value"] == 18234.5
     assert by_id["route_dr_total_via_count"]["value"] == 4120
-    assert by_id["route_la_total_overflow"]["value"] == expected_la
+    assert "route_la_total_overflow" not in by_id
     assert by_id["route_dr_total_violation_count"]["source"]["selector"] == (
         "/routing/DR/0/total_violation_num"
     )
-    assert by_id["route_la_total_overflow"]["source"]["selector"] == "/routing/LA/total_overflow"
     assert by_id["placeopt_gr_overflow"]["value"] == gr_overflow
 
-    # Triage cross-check, congestion severity, trajectory, and signoff report all consume it.
-    assert verified_route_overflow(step_feature, expected_la) == expected_la
+    # GR overflow must never be misclassified as verified iRT LA overflow.
+    assert verified_route_overflow(step_feature, gr_overflow) is None
 
+    # Clean post-route DR still discounts placement congestion history.
     qor_inputs = QorInputs()
-    for key in ("route_la_total_overflow", "route_dr_total_violation_count"):
-        row = by_id[key]
-        qor_inputs.metrics[key] = MetricRecord(
-            metric_id=key,
-            value=float(row["value"]),
-            unit=row["unit"],
-            step=StepEnum.ROUTING.value,
-            project_role=row["project_role"],
-            corner=row["corner"],
-            source=row["source"],
-            scope=row["scope"],
-        )
-    _, _, effective = congestion_severity(qor_inputs, post_route=True)
-    if expected_la == 0:
-        assert effective == 0.0
-    else:
-        assert effective is not None and effective > 0.0
+    qor_inputs.metrics["place_congestion_egr_overflow_total"] = MetricRecord(
+        metric_id="place_congestion_egr_overflow_total",
+        value=50.0,
+        unit="count",
+        step=StepEnum.PLACEMENT.value,
+        project_role="trend",
+        corner=None,
+        source={},
+        scope="placement",
+    )
+    dr_row = by_id["route_dr_total_violation_count"]
+    qor_inputs.metrics["route_dr_total_violation_count"] = MetricRecord(
+        metric_id="route_dr_total_violation_count",
+        value=float(dr_row["value"]),
+        unit=dr_row["unit"],
+        step=StepEnum.ROUTING.value,
+        project_role=dr_row["project_role"],
+        corner=dr_row["corner"],
+        source=dr_row["source"],
+        scope=dr_row["scope"],
+    )
+    _, place_sev, effective = congestion_severity(qor_inputs, post_route=True)
+    assert place_sev is not None and effective is not None
+    if dr_violations == 0:
+        assert effective < place_sev
 
     dirs = StepDirectories.from_records(
         workspace.directory,
@@ -293,17 +303,16 @@ def test_placeopt_routing_publishes_canonical_dr_and_la_metrics_end_to_end(
     assert report.routing.routed_wirelength_um == 18234.5
     assert report.routing.via_count == 4120
     assert report.routing.route_drc_count == dr_violations
-    assert report.congestion.global_overflow_total == expected_la
+    assert report.congestion.global_overflow_total == gr_overflow
 
 
-def test_placeopt_routing_preserves_existing_native_irt_facts_and_handles_missing_gr_overflow(
+def test_placeopt_routing_preserves_native_irt_on_refresh_and_clears_stale_on_fresh_run(
     workspace, make_step
 ):
     step = make_step(StepEnum.ROUTING.value)
     assert step.feature.db is not None
     assert step.feature.step is not None
     _write_db_summary(step.feature.db, wire_len=1000.0, num_via=100)
-    # Missing gr_overflow: LA is marked unmeasured, and summary still validates cleanly.
     (step.directory / "analysis" / "telemetry.json").write_text(
         json.dumps(
             {
@@ -320,13 +329,10 @@ def test_placeopt_routing_preserves_existing_native_irt_facts_and_handles_missin
         ),
         encoding="utf-8",
     )
-    assert placeopt_metrics.build_step_metrics(workspace, step) is not None
-    summary = json.loads((step.directory / "analysis" / "qor_summary.json").read_text())
-    assert summary["analysis_status"] == "valid"
-    assert summary["missing_metrics"] == []
 
-    # Pre-existing native iRT facts (no source="placeopt") must never be overwritten.
+    # Pre-existing native iRT facts are preserved during read-only analysis refresh.
     native_irt = {
+        "run": {"state": "Success", "runtime_seconds": 12.0},
         "routing": {
             "stage_measured": {"DR": True, "LA": True},
             "committed_dr_iter": 1,
@@ -341,12 +347,23 @@ def test_placeopt_routing_preserves_existing_native_irt_facts_and_handles_missin
                 }
             ],
             "LA": {"total_overflow": 0, "total_demand": 500},
-        }
+        },
     }
     step.feature.step.write_text(json.dumps(native_irt), encoding="utf-8")
     assert placeopt_metrics.build_step_metrics(workspace, step) is not None
     saved = json.loads(step.feature.step.read_text())
     assert saved["routing"] == native_irt["routing"]
+
+    # Fresh PlaceOpt routing publication clears stale routing facts while keeping run metadata.
+    placeopt_artifacts._clear_stale_routing_facts(step)
+    cleared = json.loads(step.feature.step.read_text())
+    assert "routing" not in cleared
+    assert cleared["run"] == native_irt["run"]
+
+    assert placeopt_metrics.build_step_metrics(workspace, step) is not None
+    refreshed = json.loads(step.feature.step.read_text())
+    assert refreshed["routing"]["source"] == "placeopt"
+    assert refreshed["routing"]["DR"][0]["total_wire_length"] == 950.0
 
 
 def test_placeopt_quality_measure_and_signoff_issues_stay_clean_while_legacy_ecc_unchanged(
@@ -402,7 +419,6 @@ def test_placeopt_quality_measure_and_signoff_issues_stay_clean_while_legacy_ecc
     assert measured.invalid_steps == set()
     assert qws.issues == []
     assert measured.values["route_dr_total_violation_count"] == 0
-    assert measured.values["route_la_total_overflow"] == 0
 
     # Signoff collector produces zero missing-metric issues.
     collector = SignoffPackageCollector(workspace)
@@ -420,7 +436,10 @@ def test_placeopt_quality_measure_and_signoff_issues_stay_clean_while_legacy_ecc
     assert "route_la_total_demand" in expected_qor_metrics_for_step(
         StepEnum.ROUTING.value, ToolName.ECC.value
     )
-    assert "route_la_total_demand" not in expected_qor_metrics_for_step(
+    assert "route_la_total_overflow" in expected_qor_metrics_for_step(
+        StepEnum.ROUTING.value, ToolName.ECC.value
+    )
+    assert "route_la_total_overflow" not in expected_qor_metrics_for_step(
         StepEnum.ROUTING.value, ToolName.PLACEOPT.value
     )
 
