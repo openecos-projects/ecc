@@ -255,6 +255,7 @@ def test_all_corners_normalized_after_barrier_before_save_and_analysis(
     ws.parameters.data["frequency_max"] = 80
     step = signoff_step(ws, StepEnum.STA)
     step.input.def_ = ws.directory / "gcd.def"
+    assert step.input.def_ is not None
     step.input.def_.touch()
     items = scenarios.collect_sta_signoff_items(ws, step)[:2]
     lib = ws.directory / "in.lib"
@@ -280,6 +281,7 @@ def test_all_corners_normalized_after_barrier_before_save_and_analysis(
 
     def check(**kwargs):
         assert len(summaries) == len(items) == 2
+        assert step.feature.dir is not None
         for corner in parallel.sta_signoff_item_corners(items):
             data = json_read(step.feature.dir / corner / "qor_summary.json")
             assert data["summary"]["setup"] == _group("CLK_clk", mhz=79.75)["setup"]
