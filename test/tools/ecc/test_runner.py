@@ -467,8 +467,8 @@ def test_run_filler_uses_mj_lifecycle(tmp_path, monkeypatch):
     assert ecc_runner.run_filler(workspace, step) is True
     assert module.calls == [
         ("init_mj", filler_data_dir),
-        ("run_filler", filler_config),
         ("repair_antenna",),
+        ("run_filler", filler_config),
         ("destroy_mj",),
         (
             "gds_save",

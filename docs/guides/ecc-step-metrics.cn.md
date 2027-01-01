@@ -164,7 +164,7 @@ ecc report step sta --project gcd --workspace default --section checklist --plai
 
 ## 13. `filler` · ECC
 
-区分最后一次 iMJ 插入（天线修复前，步骤文件 `/filler`）和步骤完成时的 DB。
+区分最后一次 iMJ 填充插入（天线修复后，步骤文件 `/filler`）和步骤完成时的 DB。
 
 | 指标 ID | 含义与判读 |
 |---|---|
