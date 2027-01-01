@@ -29,6 +29,10 @@ STATUS_UNKNOWN = "unknown"
 
 _BODY_FIELDS = ("ecc-version", "ecc-commit")
 _NIGHTLY_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+-nightly\.(\d{8})(?:\.(\d+))?$")
+_ALPHA_TAG_RE = re.compile(
+    r"v[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+(?:\.post[1-9][0-9]*)?",
+    re.ASCII,
+)
 
 
 @dataclass(frozen=True)
@@ -125,9 +129,7 @@ def _latest(data: object) -> Release | None:
     match = _NIGHTLY_TAG_RE.fullmatch(tag)
     if match and payload.get("channel", "nightly") == "nightly":
         return Release(tag, int(match[1]), int(match[2] or 1), version, commit)
-    if payload.get("channel", "alpha") in ("alpha", "stable") and re.fullmatch(
-        r"v\d+\.\d+\.\d+-alpha\.\d+", tag
-    ):
+    if payload.get("channel", "alpha") in ("alpha", "stable") and _ALPHA_TAG_RE.fullmatch(tag):
         return Release(tag, None, 1, version, commit)
     return None
 

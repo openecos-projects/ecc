@@ -1,6 +1,8 @@
 import json
 from typing import Any
 
+import pytest
+
 from chipcompiler.cli import main as cli_main
 from chipcompiler.update_check import (
     DEFAULT_CHANNEL_URLS,
@@ -418,3 +420,102 @@ def test_offline_never_contacts_an_index(monkeypatch):
     assert check_for_update("0.1.0-alpha.13", None, None) == UpdateCheckResult(
         STATUS_UNKNOWN, "0.1.0-alpha.13", None, None, None
     )
+
+
+@pytest.mark.parametrize("channel", ["alpha", "stable"])
+@pytest.mark.parametrize(
+    ("current_version", "latest_tag", "latest_version", "expected_status"),
+    [
+        ("0.2.0-alpha.2", "v0.2.0-alpha.2.post1", "0.2.0-alpha.2.post1", STATUS_UPDATE_AVAILABLE),
+        ("0.2.0a2", "v0.2.0-alpha.2.post1", "0.2.0-alpha.2.post1", STATUS_UPDATE_AVAILABLE),
+        ("0.2.0a2.post1", "v0.2.0-alpha.2.post1", "0.2.0-alpha.2.post1", STATUS_UP_TO_DATE),
+        ("0.2.0-alpha.2.post1", "v0.2.0-alpha.2.post1", "0.2.0-alpha.2.post1", STATUS_UP_TO_DATE),
+        (
+            "0.2.0-alpha.2.post1",
+            "v0.2.0-alpha.2.post10",
+            "0.2.0-alpha.2.post10",
+            STATUS_UPDATE_AVAILABLE,
+        ),
+        (
+            "0.2.0-alpha.2.post2",
+            "v0.2.0-alpha.2.post10",
+            "0.2.0-alpha.2.post10",
+            STATUS_UPDATE_AVAILABLE,
+        ),
+        (
+            "0.2.0-alpha.2.post10",
+            "v0.2.0-alpha.2.post12",
+            "0.2.0-alpha.2.post12",
+            STATUS_UPDATE_AVAILABLE,
+        ),
+        ("0.2.0a2.post12", "v0.2.0-alpha.2.post12", "0.2.0-alpha.2.post12", STATUS_UP_TO_DATE),
+        ("0.2.0-alpha.2.post10", "v0.2.0-alpha.3", "0.2.0-alpha.3", STATUS_UPDATE_AVAILABLE),
+        ("0.2.0-alpha.3", "v0.2.0-alpha.2.post10", "0.2.0-alpha.2.post10", STATUS_UP_TO_DATE),
+    ],
+)
+def test_alpha_channel_accepts_and_orders_post_releases(
+    monkeypatch, tmp_path, channel, current_version, latest_tag, latest_version, expected_status
+):
+    index = tmp_path / f"{channel}.json"
+    index.write_text(
+        json.dumps(
+            {
+                "channel": channel,
+                "latest": {
+                    "tag": latest_tag,
+                    "ecc_version": latest_version,
+                    "ecc_commit": LATEST_COMMIT,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ECC_UPDATE_CHANNEL_URL", index.as_uri())
+
+    result = check_for_update(current_version, None, None)
+
+    assert result.status == expected_status
+    assert result.latest == NightlyRelease(
+        tag=latest_tag,
+        date=None,
+        rerun=1,
+        ecc_version=latest_version,
+        ecc_commit=LATEST_COMMIT,
+    )
+
+
+@pytest.mark.parametrize(
+    "bad_tag",
+    [
+        "v0.2.0-alpha.2.post0",
+        "v0.2.0-alpha.2.post01",
+        "v0.2.0-alpha.\uff12",
+        "v0.2.0-alpha.2.post\uff11",
+        "v\uff10.2.0-alpha.2",
+        "v0.2.0-alpha.2.foo",
+        "v0.2.0-alpha.2.1",
+        "v0.2.0-alpha.2-post1",
+        "v0.2.0-alpha.2.post",
+        "v0.2.0-alpha.2.post1\n",
+    ],
+)
+def test_alpha_channel_rejects_malformed_post_and_unicode_tags(monkeypatch, tmp_path, bad_tag):
+    index = tmp_path / "alpha.json"
+    index.write_text(
+        json.dumps(
+            {
+                "channel": "alpha",
+                "latest": {
+                    "tag": bad_tag,
+                    "ecc_version": "0.2.0-alpha.2.post1",
+                    "ecc_commit": LATEST_COMMIT,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ECC_UPDATE_CHANNEL_URL", index.as_uri())
+
+    result = check_for_update("0.2.0-alpha.2", None, None)
+
+    assert result == UpdateCheckResult(STATUS_UNKNOWN, "0.2.0-alpha.2", None, None, None)
