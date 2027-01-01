@@ -9,14 +9,14 @@ sha256 = "a6ccc6b96b2d985336a1061c78b2fd2bdd73e0f68690da17db88e00457881a11"
 [placeopt]
 repo = "openecos-projects/ecc-placeopt"
 workflow = "release.yml"
-run_id = 52951875402
+run_id = 53066811907
 git_commit = "8e63b6f532bec48267e47144caee12688b7feb1e"
-ecc_tools_commit = "9fb8b8d219cb77fd572c2448ad159494534f8d58"
+ecc_tools_commit = "228fe83c8e2add85b6e4ab03f8fd3560ffe6fa03"
 profile = "cpu-opensta"
 artifact = "ecc-placeopt-linux-x86_64-cpu"
-archive = "ecc-placeopt-v0.2.0-alpha.2.2-linux-x86_64-cpu.tar.gz"
+archive = "ecc-placeopt-v0.2.0-alpha.2.3-linux-x86_64-cpu.tar.gz"
 root_marker = "bin/ecc-placeopt"
-sha256 = "b1efac59ce0f6546e473471244db26e10333955986ac1f1518a73b0923055b46"
+sha256 = "85010c6919d22ebf61c82472ae67b8bae1149754e34c19574724ef1196e65dc1"
 
 [kepler-formal]
 repo = "openecos-projects/kepler-formal"
