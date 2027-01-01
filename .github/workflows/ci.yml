@@ -355,7 +355,7 @@ jobs:
 
       - name: Restore packaged PDK cache
         id: pdk-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             icsprout55-pdk.tar.bz2
