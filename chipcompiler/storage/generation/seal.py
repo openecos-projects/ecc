@@ -26,6 +26,7 @@ from chipcompiler.storage.generation.cleanup import (
 )
 from chipcompiler.storage.generation.nfs import GenerationCommitError
 from chipcompiler.storage.generation.paths import verify_dir_fd_identity
+from chipcompiler.storage.generation.reflink import try_ficlone
 from chipcompiler.storage.generation.staging import serialize_canonical_json
 from chipcompiler.storage.generation.verify import (
     MANIFEST_NAME,
@@ -82,11 +83,13 @@ def _stream_and_seal_fd(
         hasher = hashlib.sha256()
         size_bytes = 0
         if src_fd is not None:
+            cloned = try_ficlone(src_fd, dst_fd)
             while chunk := os.read(src_fd, 1024 * 1024):
-                view = memoryview(chunk)
-                while view:
-                    written = os.write(dst_fd, view)
-                    view = view[written:]
+                if not cloned:
+                    view = memoryview(chunk)
+                    while view:
+                        written = os.write(dst_fd, view)
+                        view = view[written:]
                 hasher.update(chunk)
                 size_bytes += len(chunk)
             digest = hasher.hexdigest()

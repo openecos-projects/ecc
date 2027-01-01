@@ -221,6 +221,22 @@ def refresh_signoff_checklist(workspace, workspace_step) -> bool:
         return False
 
 
+def collect_step_garbage(workspace_step, step_tag: str) -> None:
+    """Reclaim retired unpinned generations as best-effort post-Success maintenance."""
+    step_directory = getattr(workspace_step, "directory", None)
+    if not step_directory:
+        return
+    try:
+        from chipcompiler.storage.generation.store import GenerationStore
+
+        GenerationStore(
+            Path(step_directory),
+            str(workspace_step.name or "step"),
+        ).collect_garbage()
+    except Exception as exc:
+        logger.warning("Best-effort generation GC failed for %s: %s", step_tag, exc)
+
+
 def refresh_qor_report(workspace, step_tag: str) -> bool:
     """Refresh the inspection report without changing flow completion policy."""
     try:

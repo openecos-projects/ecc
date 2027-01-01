@@ -32,6 +32,10 @@ from chipcompiler.engine.step.worker.arbitration import (
 )
 from chipcompiler.runtime.protocol.worker import RESULT_SCHEMA_VERSION
 from chipcompiler.storage.artifacts.handshake import load_verified_response, write_response
+from chipcompiler.storage.generation.reflink import (
+    project_generation_to_live,
+    unlink_shared_live_artifacts,
+)
 
 
 class _CheckInputs(Protocol):
@@ -160,6 +164,8 @@ def run_step_worker(
     try:
         request = bind_design_inputs(request, pins)
         step = operations.build_step(workspace, request)
+        if step.directory:
+            unlink_shared_live_artifacts(Path(step.directory))
         raw_init_upstream = getattr(step, "upstream_generation_ids", None)
         initial_step_upstream: dict[str, str] = (
             {str(k): str(v) for k, v in raw_init_upstream.items() if k and v}
@@ -629,6 +635,10 @@ def run_step_worker(
                 result["manifest_sha256"] = commit_res.head.manifest_sha256
                 result["committed"] = True
                 committed_pending_response = pending_response
+                with suppress(OSError):
+                    project_generation_to_live(
+                        step_dir, commit_res.generation_dir, commit_res.manifest
+                    )
         except Exception as commit_exc:
             ok = False
             outputs_complete = False

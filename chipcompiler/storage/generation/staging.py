@@ -18,6 +18,7 @@ from chipcompiler.storage.generation.paths import (
     validate_single_component,
     verify_dir_fd_identity,
 )
+from chipcompiler.storage.generation.reflink import try_ficlone
 from chipcompiler.utility.file import default_file_mode
 
 _TMPFILE_UNSUPPORTED_ERRNOS = frozenset(
@@ -123,7 +124,8 @@ def _stage_to_parent_fd(
 
     def _populate(wfd: int) -> None:
         if src_fd is not None:
-            _stream_fd_to_fd(src_fd, wfd, leaf)
+            if not try_ficlone(src_fd, wfd):
+                _stream_fd_to_fd(src_fd, wfd, leaf)
         else:
             _write_all_bytes(wfd, raw_bytes or b"", leaf)
 

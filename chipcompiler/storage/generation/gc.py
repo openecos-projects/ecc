@@ -29,6 +29,7 @@ from chipcompiler.storage.generation.paths import (
     validate_single_component,
     verify_dir_fd_identity,
 )
+from chipcompiler.storage.generation.reflink import PROJECTABLE_DIRS
 from chipcompiler.storage.generation.tree import rmtree_in_dir_fd, snapshot_tree_inodes
 from chipcompiler.storage.generation.verify import (
     HEAD_NAME,
@@ -293,7 +294,9 @@ def _validate_quarantined_candidate(
             )
         if stat.S_ISDIR(est.st_mode):
             continue
-        if not stat.S_ISREG(est.st_mode) or est.st_nlink > 1:
+        if not stat.S_ISREG(est.st_mode) or (
+            est.st_nlink > 1 and (not rel or rel[0] not in PROJECTABLE_DIRS)
+        ):
             raise GenerationCommitError(
                 "workspace.revision_conflict",
                 f"Candidate generation '{gen_id}' contains shared/non-regular file "
@@ -502,6 +505,7 @@ def collect_garbage_locked(
                     expected_subtree_ids=subtree_ids,
                     forbidden_ids=protected_inode_ids,
                     reject_shared_files=True,
+                    shared_allowed_top_dirs=frozenset(PROJECTABLE_DIRS),
                     allow_chmod_readonly=True,
                     error_cls=GenerationCommitError,
                 )

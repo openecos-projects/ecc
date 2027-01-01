@@ -31,6 +31,9 @@ from chipcompiler.data.workspace.models import WorkspaceStep
 from chipcompiler.engine.db import EngineDB
 from chipcompiler.engine.flow.compatibility import migration_hint, require_active_flow
 from chipcompiler.engine.flow.completion import (
+    collect_step_garbage as _collect_step_garbage,
+)
+from chipcompiler.engine.flow.completion import (
     finalize_interrupted_subflow as _finalize_interrupted_subflow,
 )
 from chipcompiler.engine.flow.completion import (
@@ -523,6 +526,7 @@ class EngineFlow(FlowWorkspace):
                     # QoR facts persist only after the ledger commits: a refresh
                     # failure degrades to a warning, never a state rollback attempt.
                     if state == StateEnum.Success:
+                        _collect_step_garbage(workspace_step, step_tag)
                         receipt.ledger = previous_step is not None
                         receipt.qor = _save_step_qor_facts(
                             self,

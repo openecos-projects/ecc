@@ -71,6 +71,7 @@ def rmtree_in_dir_fd(
     forbidden_dir_ids: AbstractSet[tuple[int, int]] = frozenset(),
     forbidden_ids: AbstractSet[tuple[int, int]] = frozenset(),
     reject_shared_files: bool = False,
+    shared_allowed_top_dirs: AbstractSet[str] = frozenset(),
     allow_chmod_readonly: bool = False,
     missing_ok: bool = False,
     error_cls: type[WorkspaceError] = WorkspaceError,
@@ -141,10 +142,16 @@ def rmtree_in_dir_fd(
                     os.rmdir(child_name, dir_fd=dir_fd)
             else:
                 fid = (st.st_dev, st.st_ino)
+                shared_forbidden = (
+                    reject_shared_files
+                    and stat.S_ISREG(st.st_mode)
+                    and st.st_nlink > 1
+                    and (not rel or rel[0] not in shared_allowed_top_dirs)
+                )
                 if (
                     fid in all_forbidden_ids
                     or (expected_subtree_ids is not None and expected_subtree_ids.get(rel) != fid)
-                    or (reject_shared_files and stat.S_ISREG(st.st_mode) and st.st_nlink > 1)
+                    or shared_forbidden
                 ):
                     raise error_cls(
                         "workspace.revision_conflict",

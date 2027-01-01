@@ -284,6 +284,7 @@ def verify_artifact_entry_file(
     *,
     sink: BinaryIO | None = None,
     require_sealed_inode: bool = False,
+    allow_shared_inode: bool = False,
 ) -> Path:
     """Open, ``fstat``, and stream-hash *entry* through ONE ``O_NOFOLLOW`` descriptor.
 
@@ -334,7 +335,8 @@ def verify_artifact_entry_file(
                 category="concurrency",
             )
         if require_sealed_inode and (
-            st.st_nlink != 1 or (st.st_dev, st.st_ino) != (entry.dev, entry.ino)
+            (not allow_shared_inode and st.st_nlink != 1)
+            or (st.st_dev, st.st_ino) != (entry.dev, entry.ino)
         ):
             raise WorkspaceError(
                 "workspace.revision_conflict",
@@ -358,7 +360,7 @@ def verify_artifact_entry_file(
             or post_st.st_size != st.st_size
             or post_st.st_ctime_ns != st.st_ctime_ns
             or post_st.st_mtime_ns != st.st_mtime_ns
-            or (require_sealed_inode and post_st.st_nlink != 1)
+            or (require_sealed_inode and not allow_shared_inode and post_st.st_nlink != 1)
         ):
             raise WorkspaceError(
                 "workspace.revision_conflict",

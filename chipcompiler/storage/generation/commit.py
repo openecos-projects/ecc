@@ -32,6 +32,7 @@ from chipcompiler.storage.generation.paths import (
     open_dir_nofollow,
     verify_dir_fd_identity,
 )
+from chipcompiler.storage.generation.reflink import is_hardlink_projectable_relpath
 from chipcompiler.storage.generation.seal import (
     build_sealed_assembly,
     cleanup_sealed_assembly,
@@ -67,6 +68,7 @@ def verify_published_generation_tree(
     *,
     expected_manifest_id: tuple[int, int] | None = None,
     expected_ctimes: Mapping[str, int] | None = None,
+    allow_shared_payload: bool = False,
 ) -> None:
     """Verify every published dir, file, and manifest matches sealed invariants."""
     root_st = target_dir.lstat()
@@ -135,7 +137,15 @@ def verify_published_generation_tree(
         )
     for item in final_manifest.files:
         try:
-            verify_artifact_entry_file(target_dir, attempt_id, item, require_sealed_inode=True)
+            verify_artifact_entry_file(
+                target_dir,
+                attempt_id,
+                item,
+                require_sealed_inode=True,
+                allow_shared_inode=(
+                    allow_shared_payload and is_hardlink_projectable_relpath(item.relative_path)
+                ),
+            )
         except WorkspaceError as exc:
             raise GenerationCommitError(
                 "workspace.revision_conflict",
@@ -231,7 +241,9 @@ def _reconcile_diverged_head(
         _prior_gen_dir, prior_manifest = verify_generation_head_and_manifest(
             store.step_dir, previous_head, expected_step_id=store.step_id
         )
-        verify_published_generation_tree(prior_dir, prior_id, prior_manifest)
+        verify_published_generation_tree(
+            prior_dir, prior_id, prior_manifest, allow_shared_payload=True
+        )
 
     def _pre_restore_fence() -> None:
         verify_dir_fd_identity(gen_fd, store.generations_root, error_cls=GenerationCommitError)
