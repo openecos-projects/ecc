@@ -91,6 +91,8 @@ def sanitized_subprocess_env(
         "DYLD_INSERT_LIBRARIES",
         "PYTHONPATH",
         "PYTHONHOME",
+        "ECOS_ATTEMPT_ID",
+        "ECOS_CRASH_PIPE_FD",
         "ECOS_TOOL_RESULT_PATH",
         "ECOS_TOOL_RESULT_DIR_FD",
         "ECOS_TOOL_RESULT_FILENAME",

@@ -78,6 +78,19 @@ def classify(root: Path, step: str, text: str, *, message: str | None = None, **
         ("cts", "ERROR: legalization stage failed", "placeopt.substage_failed", "cts"),
         ("routing", "ERROR: PlaceOpt FF hold repair failed", "placeopt.substage_failed", "routing"),
         (
+            "placement",
+            "ERROR: ecc-placeopt: unknown option --bad",
+            "placeopt.cli_or_config_error",
+            "placement",
+        ),
+        ("routing", "ERROR: [iECO-DR] repair failed", "placeopt.dr_failed", "routing"),
+        (
+            "cts",
+            "ERROR: ecc-placeopt failed for step cts failure_reason=timeout",
+            "placeopt.flow_failed",
+            "cts",
+        ),
+        (
             "preplace",
             "ERROR: path contains whitespace: /tmp/my design",
             "sizer.whitespace_path",

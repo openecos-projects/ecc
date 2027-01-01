@@ -52,6 +52,12 @@ PLACEOPT = (
     Pattern(
         "placeopt.substage_failed", r"PlaceOpt (?:FF )?hold repair failed", substage="hold_opt"
     ),
+    Pattern(
+        "placeopt.cli_or_config_error",
+        r"ecc-placeopt:\s*(?:error|unknown (?:option|mode)|missing required)",
+    ),
+    Pattern("placeopt.dr_failed", r"\[iECO-DR\].*(?:failed|abort|error)"),
+    Pattern("placeopt.flow_failed", r"ecc-placeopt failed for step .*failure_reason="),
 )
 # Historical log messages retain their published diagnostic IDs.
 SIZER = (

@@ -49,6 +49,8 @@ def parent_env(request, tmp_path, monkeypatch, isolated_runtime):
         "DYLD_INSERT_LIBRARIES": "/external/lib.dylib",
         "PYTHONPATH": "/external/python",
         "PYTHONHOME": "/external",
+        "ECOS_ATTEMPT_ID": "parent-attempt",
+        "ECOS_CRASH_PIPE_FD": "9",
         "ECOS_TOOL_RESULT_PATH": "parent.json",
         "ECOS_TOOL_RESULT_DIR_FD": "42",
         "ECOS_TOOL_RESULT_FILENAME": "old.json",

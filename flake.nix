@@ -153,7 +153,8 @@
         eccToolsSourceDir = ecc-tools.outPath;
         enableOpenSta = true;
         placeoptCommit = revisionManifest.placeopt.git_commit;
-        eccToolsCommit = revisionManifest.placeopt.ecc_tools_commit;
+        # The prebuilt PlaceOpt archive can embed a different ecc-tools revision.
+        eccToolsCommit = ecc-tools.rev or null;
       };
     in {
       imports = [ ./nix/signoff.nix ];
