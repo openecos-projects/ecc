@@ -111,7 +111,7 @@ def test_reset_child_preserves_source_and_shared_inodes(completed_flow, tmp_path
     legacy_report = store.step_dir / "report/legacy_readonly.bin"
     legacy_report.write_bytes(b"legacy")
     legacy_report.chmod(0o444)
-    pointer = store.generations_root / "first/commit-pointer.json"
+    generation = store.generations_root / "first"
     artifact = store.step_dir / "output" / "shared.bin"
     artifact.write_bytes(b"mutable mirror")
     artifact.chmod(0o444)
@@ -120,6 +120,7 @@ def test_reset_child_preserves_source_and_shared_inodes(completed_flow, tmp_path
         return {
             path: (
                 path.stat().st_ino,
+                path.stat().st_nlink,
                 stat.S_IMODE(path.stat().st_mode),
                 path.read_bytes() if path.is_file() else None,
             )
@@ -143,14 +144,10 @@ def test_reset_child_preserves_source_and_shared_inodes(completed_flow, tmp_path
         assert stat.S_IMODE(child_legacy.stat().st_mode) & 0o600 == 0o600
         assert child_legacy.read_bytes() == b"legacy"
         assert (child / artifact.relative_to(source)).read_bytes() == b"committed"
-        child_pointer = child / pointer.relative_to(source)
-        assert not child_pointer.samefile(pointer)
-        assert child_pointer.read_bytes() == pointer.read_bytes()
 
-        # Derive isolates sealed generations. Exercise reset with an extra link to the source.
-        shared_pointer = child_report.with_name(pointer.name)
-        shared_pointer.hardlink_to(pointer)
-        assert shared_pointer.samefile(pointer)
+        # Both files are sealed payloads, including the generation-local JSON pointer.
+        for payload in (generation / "commit-pointer.json", generation / "output/shared.bin"):
+            assert (child / payload.relative_to(source)).samefile(payload)
 
         # An embedded link to the source store must only be unlinked.
         (child / store.step_dir.name / "source").symlink_to(store.generations_root)
