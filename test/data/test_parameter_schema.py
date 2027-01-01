@@ -81,7 +81,7 @@ def test_legacy_workspace_projection_and_journal_migration(tmp_path, unset):
     projection = build_workspace_configuration_projection(workspace)["workspaceSpec"]["parameters"]
     assert (projection[MODE], projection[ALIAS]) == ("off", False)
     project_flow_options(workspace)
-    assert workspace.flow.data["options"] == {
+    assert workspace.flow.data.get("options") == {
         "geometry": {"mode": "off", "snapshot": False, "clock_tree": False},
         "replay": {"enabled": False},
     }

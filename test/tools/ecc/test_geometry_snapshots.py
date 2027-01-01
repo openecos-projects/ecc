@@ -424,6 +424,7 @@ def test_harden_layout_omits_thumbnail_only(tmp_path, native_snapshot):
     build_step_space(step)
     if step.output.image is not None:
         step.output.image.write_text("stale thumbnail")
+    assert step.output.geometry is not None
     marker = step.output.geometry / "headless.json"
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text("stale")

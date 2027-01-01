@@ -161,6 +161,7 @@ def test_drc_display_survives_cleanup_and_publishes_once(tmp_path, native, monke
 @pytest.fixture
 def native_cts(tmp_path, native, monkeypatch):
     workspace, step = _step(tmp_path, "cts", monkeypatch)
+    assert step.directory is not None
     scratch = step.directory / "data/clock_tree"
     scratch.mkdir(parents=True)
     for key, filename in CLOCK_TREE_FILENAMES.items():
@@ -171,7 +172,10 @@ def native_cts(tmp_path, native, monkeypatch):
     )
     native.geometry_snapshot_save.assert_not_called()
     native.clock_tree_graph.assert_not_called()
+    assert step.output.geometry_manifest is not None
     marker = read_headless(step.output.geometry_manifest, step="cts")
+    assert marker is not None
+    assert step.output.dir is not None
     sidecars = step.output.dir / marker["sidecars_dir"]
     assert not (sidecars / "clock_tree_request.json").exists()
     shutil.rmtree(step.directory / "data")

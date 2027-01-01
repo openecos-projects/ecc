@@ -43,7 +43,8 @@ def test_checked_layout_is_owned_by_each_lec_step_and_does_not_change_flow_input
 def test_checked_layout_requires_def_and_honors_display_policy(tmp_path, lazy):
     from chipcompiler.tools.geometry import read_headless
 
-    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"), logger=Mock())
+    logger = Mock()
+    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"), logger=logger)
     workspace.parameters.data.update(
         {
             "geometry": {"mode": "lazy" if lazy else "eager"},
@@ -61,7 +62,7 @@ def test_checked_layout_requires_def_and_honors_display_policy(tmp_path, lazy):
     module.def_save.return_value = False
     assert not lec_layout.save_checked_layout(workspace, step, module)
     module.geometry_snapshot_save.assert_not_called()
-    workspace.logger.warning.assert_called_once()
+    logger.warning.assert_called_once()
     module.def_save.side_effect = lambda def_path: def_path.write_bytes(b"checked")
     module.geometry_snapshot_save.side_effect = lambda **kw: write_manifest(kw["output_dir"])
     assert lec_layout.save_checked_layout(workspace, step, module)
@@ -69,6 +70,7 @@ def test_checked_layout_requires_def_and_honors_display_policy(tmp_path, lazy):
     if lazy:
         module.geometry_snapshot_save.assert_not_called()
         data = read_headless(manifest, step=step.name)
+        assert data is not None
         assert (step.directory / "output" / data["def"]).read_bytes() == b"checked"
         assert not manifest.exists()
     else:

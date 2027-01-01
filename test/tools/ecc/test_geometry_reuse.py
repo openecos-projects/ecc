@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from chipcompiler.data import OriginDesign, Workspace
+from chipcompiler.data import EccStep, OriginDesign, Workspace
 from chipcompiler.data.handshake import (
     DesignFiles,
     ResponseStatus,
@@ -121,9 +121,12 @@ def test_lazy_harden_only_reuses_an_existing_view_without_a_design_def(tmp_path,
     workspace, filler, step = _case(tmp_path, "harden")
     workspace.logger = Mock()
     workspace.parameters.data.update({"geometry": {"mode": "lazy"}, "skip_display_plots": True})
+    assert step.directory is not None and step.output.image is not None
     if reuse:
+        assert filler.output.geometry is not None
         _geometry(filler.output.geometry, 2)
     manifest = step.output.geometry_manifest
+    assert manifest is not None
     manifest.parent.mkdir(parents=True, exist_ok=True)
     manifest.write_text("stale")
     marker = manifest.with_name("headless.json")
@@ -144,6 +147,8 @@ def test_lazy_harden_only_reuses_an_existing_view_without_a_design_def(tmp_path,
 @pytest.mark.parametrize("name", ["harden", "sta"])
 def test_worker_reuses_only_sealed_filler_outputs(tmp_path, name):
     workspace, filler, planned = _case(tmp_path, name)
+    assert filler.directory is not None and planned.directory is not None
+    assert filler.output.dir is not None
     store = GenerationStore(filler.directory, "filler")
     staging = store.prepare_staging("a")
     shutil.copy2(filler.directory / "rsp.json", staging / "rsp.json")
@@ -158,7 +163,9 @@ def test_worker_reuses_only_sealed_filler_outputs(tmp_path, name):
     )
     write_request(request)
     # The public outputs now belong to a different run.
+    assert filler.output.geometry is not None
     _geometry(filler.output.geometry, 1)
+    assert filler.output.def_ and filler.output.verilog and filler.output.image
     for path in (filler.output.def_, filler.output.verilog, filler.output.image):
         path.write_text("mirror")
     assert not publish_reused_geometry(workspace, planned)
@@ -167,10 +174,12 @@ def test_worker_reuses_only_sealed_filler_outputs(tmp_path, name):
         workspace.parameters.data.update(
             {"geometry": {"mode": "lazy"}, "replay": {"enabled": False}}
         )
+        assert planned.output.geometry and planned.output.geometry_manifest
         planned.output.geometry.mkdir(parents=True, exist_ok=True)
         planned.output.geometry_manifest.write_text("stale")
     with ExitStack() as pins:
         step = _build_requested_step(workspace, bind_design_inputs(request, pins))
+        assert isinstance(step, EccStep)
         source = filler.directory / ".generations/a/output"
         assert step.input.def_ == source / "chip_filler.def.gz"
         if name == "harden":
@@ -179,9 +188,11 @@ def test_worker_reuses_only_sealed_filler_outputs(tmp_path, name):
             module.geometry_snapshot_save.assert_not_called()
         else:
             assert publish_reused_design_files(workspace, step)
+            assert step.output.def_ and step.output.verilog
             assert step.output.def_.read_text() == filler.output.def_.name
             assert step.output.verilog.read_text() == filler.output.verilog.name
             assert publish_reused_geometry(workspace, step)
+        assert step.output.geometry_manifest and step.output.image
         assert validate_manifest(step.output.geometry_manifest)["schema_version"] == "2"
         assert step.output.image.read_text() == filler.output.image.name
         assert all(path.stat().st_nlink == 1 for path in source.rglob("*") if path.is_file())

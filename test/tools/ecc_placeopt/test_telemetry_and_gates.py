@@ -356,6 +356,7 @@ def test_disabled_cts_never_captures_graph(
     monkeypatch.setattr(clock_tree, "capture_cts_clock_tree", capture)
     assert artifacts.reload_and_publish_step_artifacts(workspace, step, None)
     capture.assert_not_called()
+    assert isinstance(ecc_runner.save_data, Mock)
     assert ecc_runner.save_data.call_args.kwargs["native_tree"] is None
 
 
@@ -380,6 +381,7 @@ def test_malformed_native_bundle_fails_before_publication(workspace, make_step, 
         directory.symlink_to(directory.rename(directory.with_name("other")))
     with pytest.raises(ValueError, match="clock tree"):
         artifacts.reload_and_publish_step_artifacts(workspace, step, None, clock_tree_dir=directory)
+    assert isinstance(ecc_runner.save_data, Mock)
     ecc_runner.save_data.assert_not_called()
     db_engine.close.assert_called_once()
 

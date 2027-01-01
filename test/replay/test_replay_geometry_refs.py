@@ -206,6 +206,7 @@ def test_sealed_lazy_routing_uses_native_input_on_filler_resume(upstream):
         output_def=staging / "output/chip.def",
         tool="placeopt",
     )
+    assert routed.output.dir is not None and routed.output.def_ is not None
     routed.output.dir.mkdir(parents=True, exist_ok=True)
     routed.output.def_.write_text("accepted DEF")
     assert runner._save_geometry_snapshot(workspace, routed, Mock())
@@ -223,6 +224,8 @@ def test_sealed_lazy_routing_uses_native_input_on_filler_resume(upstream):
     native.ecc.replay_geometry.return_value = json.dumps({"inst:accepted": CELL})
     with ExitStack() as pins:
         step = _build_requested_step(workspace, bind_design_inputs(request, pins))
+        assert isinstance(step, EccStep)
+        assert step.input.def_ is not None
         assert step.input.def_.read_text() == "accepted DEF"
         assert (source / "output/geometry/geometry.manifest").exists()
         assert resolve_input_geometry(workspace, step) is None
