@@ -1,4 +1,4 @@
-from chipcompiler.data.types import StepEnum
+from chipcompiler.data.types import StepEnum, ToolName
 from chipcompiler.tools.ecc.qor_gates import (
     STA_DRV_METRIC_IDS,
 )
@@ -140,3 +140,34 @@ QOR_EXPECTED_METRICS_BY_STEP = {
         "harden_artifact_missing_count",
     ],
 }
+
+QOR_EXPECTED_METRICS_BY_TOOL_AND_STEP: dict[str, dict[str, list[str]]] = {
+    ToolName.PLACEOPT.value: {
+        StepEnum.CTS.value: [
+            "clock_count",
+            "clock_area",
+            "std_cell_count",
+            "std_cell_area",
+            "instance_count",
+            "net_count",
+        ],
+        StepEnum.ROUTING.value: [
+            "route_wirelength",
+            "route_via_count",
+            "route_dr_total_violation_count",
+            "route_dr_total_patch_count",
+            "route_dr_total_wirelength",
+            "route_dr_total_via_count",
+            "route_la_total_overflow",
+        ],
+    },
+}
+
+
+def expected_qor_metrics_for_step(step_name: str, tool: str | None = None) -> list[str]:
+    """Return required QoR metric IDs for *step_name*, respecting tool-specific contracts."""
+    if tool is not None:
+        tool_overrides = QOR_EXPECTED_METRICS_BY_TOOL_AND_STEP.get(tool)
+        if tool_overrides is not None and step_name in tool_overrides:
+            return list(tool_overrides[step_name])
+    return list(QOR_EXPECTED_METRICS_BY_STEP.get(step_name, []))

@@ -210,7 +210,15 @@ def test_placeopt_metrics_persist_as_trends(workspace, make_step, name, stage):
         "placeopt_gr_overflow": (0.0, "PlaceOpt GR Overflow"),
     }
     values = {key: value for key, (value, _) in expected.items()}
-    assert json.loads(feature.read_text()) == {**existing, "placeopt": values}
+    expected_feature: dict[str, object] = {**existing, "placeopt": values}
+    if name == "routing":
+        expected_feature["routing"] = {
+            "source": "placeopt",
+            "stage_measured": {"DR": False, "LA": True},
+            "wirelength_unit": "um",
+            "LA": {"total_overflow": 0},
+        }
+    assert json.loads(feature.read_text()) == expected_feature
     qor = json.loads((analysis / "qor_metrics.json").read_text())
     assert qor["integrity"] == {
         "status": "pass",
@@ -223,9 +231,12 @@ def test_placeopt_metrics_persist_as_trends(workspace, make_step, name, stage):
     assert all(
         metric["id"] not in expected for gate in summary["gates"] for metric in gate["metrics"]
     )
+    expected_record_values = dict(values)
     if existing:
-        values["cts_buffer_count"] = 17
-    assert {key: record["value"] for key, record in records.items()} == values
+        expected_record_values["cts_buffer_count"] = 17
+    if name == "routing":
+        expected_record_values["route_la_total_overflow"] = 0
+    assert {key: record["value"] for key, record in records.items()} == expected_record_values
     timing_scope = f"{name}_placeopt_pre_dr" if name == "routing" else f"{name}_placeopt"
     for metric_id, (value, display_name) in expected.items():
         overflow = metric_id == "placeopt_gr_overflow"
