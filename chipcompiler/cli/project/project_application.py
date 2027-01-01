@@ -16,6 +16,7 @@ from chipcompiler.cli.project.config import (
 from chipcompiler.cli.project.param_edit import parameter_location, set_parameter, unset_parameter
 from chipcompiler.cli.project.params import unsupported_native_parameter
 from chipcompiler.cli.project.toml_edit import remove_scoped_key, set_scoped_key
+from chipcompiler.data.flow.controls import MODE_PARAM, SNAPSHOT_ALIAS, normalize_geometry_layer
 from chipcompiler.engine.workspace.reconcile import (
     reconcile_orphan_workspace,
     reconcile_workspace_state,
@@ -267,11 +268,27 @@ def _edit_location(key: str) -> tuple[str, str]:
 def _parse_sets(values: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
     parsed = []
     seen_locations: set[tuple[str, str]] = set()
+    geometry = {}
     for value in values:
         key, separator, raw = value.partition("=")
         key = key.strip()
         if not separator or not key:
             raise ProjectApplicationError("invalid_project_patch", f"Invalid --set: {value}")
+        if key in (MODE_PARAM, SNAPSHOT_ALIAS):
+            if key in geometry:
+                raise ProjectApplicationError(
+                    "duplicate_project_key", f"Duplicate key: {key}", key=key
+                )
+            _, schema = _parameter_key(key)
+            assert schema is not None
+            try:
+                geometry[key] = parse_value(raw, schema)
+                mode = normalize_geometry_layer(geometry)[MODE_PARAM]
+            except ValueError as exc:
+                raise ProjectApplicationError("invalid_value", str(exc), key=key) from exc
+            if len(geometry) == 2:
+                continue
+            key, raw = MODE_PARAM, str(mode)
         location = _edit_location(key)
         if location in seen_locations:
             raise ProjectApplicationError("duplicate_project_key", f"Duplicate key: {key}", key=key)

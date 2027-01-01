@@ -40,13 +40,12 @@ INSTANCING_COUNTS = (
 )
 SCHEMA_VERSIONS = (1, 2)
 SCHEMA_BY_TEXT = {str(version): version for version in SCHEMA_VERSIONS}
-CLOCK_TREE_FILES = (
-    "clock_tree_meta",
-    "clock_tree_nodes",
-    "clock_tree_edges",
-    "clock_tree_timing",
-    "clock_tree_strings",
-)
+CLOCK_TREE_FILENAMES = {
+    f"clock_tree_{part}": f"geometry.clock_tree.{part}.bin"
+    for part in ("meta", "nodes", "edges", "timing", "strings")
+}
+CLOCK_TREE_FILES = tuple(CLOCK_TREE_FILENAMES)
+CLOCK_TREE_SCHEMA_VERSION = "1"
 GEOMETRY_FILES = frozenset(
     (*CORE_FILES, *AUXILIARY_FILES, *INSTANCING_FILES, *CLOCK_TREE_FILES, "view", "drc")
 )
@@ -56,6 +55,19 @@ _OPTIONAL_NUMBERS = {
     "written_side_file_count",
     "reused_side_file_count",
 }
+
+
+def native_clock_tree(directory: Path | None) -> dict[str, Path]:
+    """An absent directory permits graph fallback; an incomplete export never does."""
+    if directory is None or not (directory.exists() or directory.is_symlink()):
+        return {}
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError(f"Unsafe native clock tree directory: {directory}")
+    files = {key: directory / name for key, name in CLOCK_TREE_FILENAMES.items()}
+    for path in files.values():
+        if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"Missing, empty or unsafe native clock tree file: {path}")
+    return files
 
 
 def read_manifest(path: Path) -> dict[str, str]:

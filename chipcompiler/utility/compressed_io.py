@@ -6,7 +6,7 @@ import io
 import os
 import shutil
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TextIO
 from uuid import uuid4
@@ -97,10 +97,12 @@ def verify_gzip_file(path: Path) -> None:
 
 def link_or_copy_atomic(source: Path, target: Path) -> None:
     with _publication(target) as temporary:
-        try:
-            os.link(source, temporary)
-        except OSError:
-            shutil.copy2(source, temporary)
+        # Even a temporary hardlink would break a sealed generation's single-link invariant.
+        if ".generations" not in source.parts:
+            with suppress(OSError):
+                os.link(source, temporary)
+                return
+        shutil.copy2(source, temporary)
 
 
 def move_file_atomic(source: Path, target: Path) -> None:

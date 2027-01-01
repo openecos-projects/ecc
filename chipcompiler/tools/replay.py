@@ -16,6 +16,11 @@ def resolve_input_geometry(workspace: Workspace, step: WorkspaceStep) -> Path | 
     if not isinstance(step, EccStep) or not step.input.def_:
         return None
     output = step.input.def_.parent
+    manifest = output / GEOMETRY_MANIFEST_PATH
+    if not manifest.is_file():
+        # A lazy upstream generation has only a marker. Never use a materialized
+        # public mirror in place of the generation bound to the worker.
+        return None
     if output.parent.parent.name != ".generations":
         accepted = accepted_design(workspace, step)
         if accepted is None:
@@ -39,7 +44,6 @@ def resolve_input_geometry(workspace: Workspace, step: WorkspaceStep) -> Path | 
     generation, inventory = verify_generation_head_and_manifest(owner, head)
     if output != generation / "output":
         return None
-    manifest = output / GEOMETRY_MANIFEST_PATH
     fields = validate_manifest(manifest)
     entries = {entry.relative_path: entry for entry in inventory.files}
     for path in [manifest, *(manifest.parent / fields[k] for k in side_files(fields))]:

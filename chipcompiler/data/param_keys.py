@@ -52,6 +52,7 @@ DISPLAY_KEY_MAP: dict[str, str] = {
     "sta_max_parallel_corners": "sta.max_parallel_corners",
     "target_density": "place.target_density",
     "target_overflow": "place.stop_overflow",
+    "geometry_mode": "geometry.mode",
     "clock_tree": "geometry.clock_tree",
     "replay_enabled": "replay.enabled",
     "manual_macro_placement": "macro.manual_placement",

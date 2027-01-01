@@ -192,6 +192,49 @@ def test_worker_freezes_only_the_sealed_input_bundle(generation_worker, version,
         }
 
 
+def test_sealed_lazy_routing_uses_native_input_on_filler_resume(upstream):
+    workspace, source, request, response = upstream
+    workspace.parameters.data.update({"geometry": {"mode": "lazy"}, "replay": {"enabled": False}})
+    store = GenerationStore(source, "routing")
+    staging = store.prepare_staging("accepted")
+    routed = build_step(
+        workspace,
+        "routing",
+        None,
+        None,
+        step_directory=staging,
+        output_def=staging / "output/chip.def",
+        tool="placeopt",
+    )
+    routed.output.dir.mkdir(parents=True, exist_ok=True)
+    routed.output.def_.write_text("accepted DEF")
+    assert runner._save_geometry_snapshot(workspace, routed, Mock())
+    write_response(staging, response)
+    head = store.commit_generation("accepted").head
+    request = replace(
+        request,
+        design_source=UpstreamResponse(
+            source.name, "accepted", head.manifest_sha256, require_committed=True
+        ),
+    )
+    write_request(request)
+    workspace.parameters.data["replay"]["enabled"] = True
+    native = Mock()
+    native.ecc.replay_geometry.return_value = json.dumps({"inst:accepted": CELL})
+    with ExitStack() as pins:
+        step = _build_requested_step(workspace, bind_design_inputs(request, pins))
+        assert step.input.def_.read_text() == "accepted DEF"
+        assert (source / "output/geometry/geometry.manifest").exists()
+        assert resolve_input_geometry(workspace, step) is None
+        with capture_step(workspace, step) as outcome:
+            assert runner.get_eda_instance(workspace, step, native) is native
+            capture_native(native, final=True)
+            outcome["ok"] = True
+    directory, recording = _recording(step)
+    first = recording["frames"][0]
+    assert read_json(directory / first["path"])["upsert"] == {"inst:accepted": CELL}
+
+
 def test_unverified_generation_never_falls_through_to_mirror(generation_worker):
     workspace, step, source = generation_worker
     side = source / "epochs/7/geometry.instances.bin"

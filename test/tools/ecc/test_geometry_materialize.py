@@ -10,6 +10,7 @@ from unittest.mock import Mock
 import pytest
 
 from chipcompiler.data import OriginDesign, Workspace
+from chipcompiler.data.artifacts.geometry import CLOCK_TREE_FILENAMES
 from chipcompiler.data.handshake import StepInputs, StepRequest, write_request
 from chipcompiler.engine.workspace import geometry_materialize as materialize
 from chipcompiler.engine.workspace.edit import worker
@@ -17,7 +18,13 @@ from chipcompiler.engine.workspace.geometry_materialize import materialize_step_
 from chipcompiler.tools import geometry_display
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.runner import _save_geometry_snapshot
-from chipcompiler.tools.geometry import CLOCK_TREE_FILES, read_manifest, validate_manifest
+from chipcompiler.tools.ecc_placeopt import artifacts
+from chipcompiler.tools.geometry import (
+    CLOCK_TREE_FILES,
+    read_headless,
+    read_manifest,
+    validate_manifest,
+)
 from chipcompiler.utility.workspace_lock import workspace_lock
 from test.flow_fixture import current_flow_document
 from test.geometry_fixture import write_manifest
@@ -54,7 +61,7 @@ def _step(root, name, monkeypatch):
     workspace = Workspace(
         directory=root, design=OriginDesign(name="chip"), config={"db": root / "db.json"}
     )
-    workspace.parameters.data["geometry"] = {"clock_tree": True}
+    workspace.parameters.data["geometry"] = {"mode": "lazy", "clock_tree": True}
     monkeypatch.setattr(materialize, "load_workspace", lambda *args, **kwargs: workspace)
     step = build_step(workspace, name, None, None)
     build_step_space(step)
@@ -64,7 +71,6 @@ def _step(root, name, monkeypatch):
     assert step.output.def_ and step.output.dir
     step.output.def_.write_bytes(b"design")
     (step.output.dir / "a.pre_edit.def.gz").write_bytes(b"stale")
-    monkeypatch.setenv("ECC_GEOMETRY_MODE", "headless")
     return workspace, step
 
 
@@ -150,6 +156,67 @@ def test_drc_display_survives_cleanup_and_publishes_once(tmp_path, native, monke
     assert not materialize_step_geometry(tmp_path, "drc", force=True)["cache_hit"]
     assert all((geometry / name / "keep").exists() for name in ("replay", "power"))
     assert not list(geometry.glob(".materialize-*"))
+
+
+@pytest.fixture
+def native_cts(tmp_path, native, monkeypatch):
+    workspace, step = _step(tmp_path, "cts", monkeypatch)
+    scratch = step.directory / "data/clock_tree"
+    scratch.mkdir(parents=True)
+    for key, filename in CLOCK_TREE_FILENAMES.items():
+        (scratch / filename).write_bytes(key.encode())
+    monkeypatch.setattr(artifacts, "reload_step_database", lambda *_: native)
+    assert artifacts.reload_and_publish_step_artifacts(
+        workspace, step, None, clock_tree_dir=scratch
+    )
+    native.geometry_snapshot_save.assert_not_called()
+    native.clock_tree_graph.assert_not_called()
+    marker = read_headless(step.output.geometry_manifest, step="cts")
+    sidecars = step.output.dir / marker["sidecars_dir"]
+    assert not (sidecars / "clock_tree_request.json").exists()
+    shutil.rmtree(step.directory / "data")
+    return step.output.geometry_manifest, sidecars / "clock_tree"
+
+
+def test_native_clock_tree_cold_and_cached_materialization(tmp_path, native, native_cts):
+    manifest, bundle = native_cts
+    for epoch, key in enumerate(CLOCK_TREE_FILES, start=1):
+        if epoch > 1:
+            (bundle / CLOCK_TREE_FILENAMES[key]).write_bytes(b"changed")
+        assert not materialize_step_geometry(tmp_path, "cts")["cache_hit"]
+        kwargs = native.geometry_snapshot_save.call_args.kwargs
+        assert (kwargs["clock_tree_stage"], kwargs["clock_tree_graph"]) == (None, None)
+        fields = validate_manifest(manifest)
+        assert fields["clock_tree_schema_version"] == "1"
+        for part, filename in CLOCK_TREE_FILENAMES.items():
+            assert fields[part] == f"epochs/{epoch}/{filename}"
+            target = manifest.parent / fields[part]
+            assert not target.samefile(bundle / filename)
+            assert target.read_bytes() == (bundle / filename).read_bytes()
+        assert materialize_step_geometry(tmp_path, "cts")["cache_hit"]
+        assert native.geometry_snapshot_save.call_count == epoch
+
+
+@pytest.mark.parametrize("damage", ["partial", "empty", "symlink", "directory_link", "graph"])
+def test_native_tree_revalidated_before_cache_hit(tmp_path, native, native_cts, damage):
+    manifest, bundle = native_cts
+    assert not materialize_step_geometry(tmp_path, "cts")["cache_hit"]
+    before = manifest.read_bytes()
+    last = bundle / CLOCK_TREE_FILENAMES["clock_tree_strings"]
+    if damage == "graph":
+        (bundle.parent / "clock_tree_request.json").write_text('{"stage":"cts","graph":null}')
+    elif damage == "directory_link":
+        bundle.symlink_to(bundle.rename(tmp_path / "other"))
+    elif damage == "symlink":
+        last.symlink_to(last.rename(tmp_path / "strings"))
+    elif damage == "empty":
+        last.write_bytes(b"")
+    else:
+        last.unlink()
+    with pytest.raises(ValueError, match="clock tree"):
+        materialize_step_geometry(tmp_path, "cts")
+    native.geometry_snapshot_save.assert_called_once()
+    assert manifest.read_bytes() == before
 
 
 @pytest.mark.parametrize("graph", [None, {"clocks": []}])

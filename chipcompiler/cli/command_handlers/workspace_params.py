@@ -16,6 +16,7 @@ from chipcompiler.cli.core.line_records import json_literal
 from chipcompiler.cli.core.output import disclosure_cmd
 from chipcompiler.cli.core.records import error_record
 from chipcompiler.cli.core.types import CommandContext, CommandResult, OutputMode
+from chipcompiler.data.flow.controls import SNAPSHOT_ALIAS, canonical_key
 from chipcompiler.data.step_parameters import (
     ParameterStepError,
     is_step_scoped,
@@ -342,6 +343,8 @@ def _mutate(
             [error_record("workspace_param_lock_failed", param=schema.param, reason=str(exc))]
         )
     effective_value = requested_value if status == "set" else value
+    if status == "unset" and schema.param == SNAPSHOT_ALIAS:
+        effective_value = value != "off"
     record = _record(ctx, _key(schema, scope), effective_value, status)
     if step is not None:
         record["from_step"] = step
@@ -360,7 +363,11 @@ def _mutate_via_engine(
     key = _key(schema, scope)
     overrides = workspace_param_diff(workspace)
     existing = next(
-        (item for item in overrides if item["key"] == schema.param and item.get("step") == scope),
+        (
+            item
+            for item in overrides
+            if item["key"] == canonical_key(schema.param) and item.get("step") == scope
+        ),
         None,
     )
     if status == "unset" and existing is None:
@@ -375,6 +382,8 @@ def _mutate_via_engine(
         if existing is None:
             return CommandResult.ok([_record(ctx, key, None, "no_override")])
         value = existing["baseline"]
+        if schema.param == SNAPSHOT_ALIAS:
+            value = value != "off"
     step = workspace_param_step(schema, workspace, scope)
     try:
         revision = read_engineering_snapshot(workspace)["workspaceRevision"]

@@ -16,6 +16,7 @@ from chipcompiler.data.config_params.scope import (
     is_step_scoped,
     split_step_key,
 )
+from chipcompiler.data.flow.controls import SNAPSHOT_ALIAS, canonical_key, normalize_geometry_layer
 from chipcompiler.data.parameter import update_parameters
 from chipcompiler.data.parameter_schema import (
     ResolvedParam,
@@ -69,7 +70,7 @@ class Change:
         )
 
 
-def _check(catalog: Catalog, key: str, raw: str) -> Change | str:
+def _check(catalog: Catalog, key: str, raw: str) -> tuple[str, object] | str:
     scope, name = split_step_key(key)
     schema = lookup_schema(name)
     if not schema:
@@ -84,12 +85,13 @@ def _check(catalog: Catalog, key: str, raw: str) -> Change | str:
         check_parameter_step(schema, scope)
     except ParameterStepError as exc:
         return exc.code
-    if key not in catalog.settings:
+    canonical = canonical_key(key)
+    if canonical not in catalog.settings:
         return "invalid_scope"
-    item = catalog.settings[key]
+    item = catalog.settings[canonical]
     if item.current is MISSING:
         return "missing_parameters"
-    observation = catalog.run.observations.get(key)
+    observation = catalog.run.observations.get(canonical)
     if item.drift - {"resolved_changed", "missing_record", "unverified_config"} or (
         observation and observation.conflicts
     ):
@@ -124,7 +126,7 @@ def _check(catalog: Catalog, key: str, raw: str) -> Change | str:
         validate_frequency_edit(catalog.parameters.data, name, value)
     except (ValueError, TypeError, OverflowError):
         return "invalid_frequency"
-    return Change(item, value)
+    return key, value
 
 
 def _placement(catalog: Catalog, changes: Sequence[Change]) -> tuple[dict, str | None]:
@@ -175,7 +177,7 @@ def _target_conflicts(catalog: Catalog, changes: Sequence[Change]) -> list[dict]
 
 
 def _parse(catalog: Catalog, overrides: Sequence[str]) -> tuple[list[Change], list[dict]]:
-    changes: list[Change] = []
+    typed: list[tuple[str, object]] = []
     errors: list[dict] = []
     if not catalog.names or len(set(catalog.names)) != len(catalog.names):
         return [], [{"key": "", "code": "invalid_flow"}]
@@ -196,7 +198,13 @@ def _parse(catalog: Catalog, overrides: Sequence[str]) -> tuple[list[Change], li
         if isinstance(change, str):
             errors.append({"key": key, "code": change})
         else:
-            changes.append(change)
+            typed.append(change)
+    try:
+        values = normalize_geometry_layer(dict(typed))
+    except ValueError:
+        errors.append({"key": SNAPSHOT_ALIAS, "code": "invalid_parameter_patch"})
+        return [], errors
+    changes = [Change(catalog.settings[key], value) for key, value in values.items()]
     if len(changes) > 1:
         errors.extend(_target_conflicts(catalog, changes))
     if not errors:

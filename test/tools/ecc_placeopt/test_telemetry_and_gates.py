@@ -339,10 +339,49 @@ def test_publication_reloads_only_new_files_before_placement_map(workspace, step
             ecc_module=db_engine,
             feature_step=False,
             clock_tree_graph=None,
+            native_tree=None,
         ),
         call.fresh.feature_placement_map(json_path=step.feature.map),
         call.fresh.close(),
     ]
+
+
+@pytest.mark.parametrize("mode,clock", [("off", True), ("lazy", False), ("eager", False)])
+def test_disabled_cts_never_captures_graph(
+    workspace, make_step, db_engine, monkeypatch, mode, clock
+):
+    workspace.parameters.data["geometry"] = {"mode": mode, "clock_tree": clock}
+    step = make_step("cts")
+    capture = Mock()
+    monkeypatch.setattr(clock_tree, "capture_cts_clock_tree", capture)
+    assert artifacts.reload_and_publish_step_artifacts(workspace, step, None)
+    capture.assert_not_called()
+    assert ecc_runner.save_data.call_args.kwargs["native_tree"] is None
+
+
+@pytest.mark.parametrize("damage", ["missing", "empty", "symlink", "directory_link"])
+def test_malformed_native_bundle_fails_before_publication(workspace, make_step, db_engine, damage):
+    from chipcompiler.data.artifacts.geometry import CLOCK_TREE_FILENAMES
+
+    workspace.parameters.data["geometry"] = {"mode": "lazy"}
+    step = make_step("cts")
+    directory = step.directory / "data/clock_tree"
+    directory.mkdir(parents=True)
+    for filename in CLOCK_TREE_FILENAMES.values():
+        (directory / filename).write_bytes(b"native")
+    last = directory / CLOCK_TREE_FILENAMES["clock_tree_strings"]
+    if damage == "missing":
+        last.unlink()
+    elif damage == "empty":
+        last.write_bytes(b"")
+    elif damage == "symlink":
+        last.symlink_to(last.rename(directory / "other"))
+    else:
+        directory.symlink_to(directory.rename(directory.with_name("other")))
+    with pytest.raises(ValueError, match="clock tree"):
+        artifacts.reload_and_publish_step_artifacts(workspace, step, None, clock_tree_dir=directory)
+    ecc_runner.save_data.assert_not_called()
+    db_engine.close.assert_called_once()
 
 
 def test_cts_saves_clock_graph_and_closes_engine_on_failure(

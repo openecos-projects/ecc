@@ -52,6 +52,64 @@ def test_worker_uses_managed_runner_and_keeps_both_child_terminations(
     refresh_chk.assert_called_once_with(workspace, step)
 
 
+@pytest.mark.parametrize("loaded", [True, False])
+def test_external_route_captures_input_when_cts_was_lazy(
+    workspace,
+    make_step,
+    tool,
+    placement_runner,
+    placement_telemetry,
+    installed_binary,
+    monkeypatch,
+    loaded,
+):
+    from chipcompiler.replay.capture import capture_step
+    from chipcompiler.replay.storage import read_json
+    from chipcompiler.tools.ecc_placeopt import artifacts
+    from test.geometry_fixture import write_manifest
+
+    workspace.parameters.data.update(
+        {
+            "geometry": {"mode": "lazy", "clock_tree": False},
+            "replay": {"enabled": False},
+            "run_analysis": False,
+        }
+    )
+    cts = make_step("cts")
+    cts.output.def_.write_bytes(b"accepted DEF")
+    assert ecc_runner._save_geometry_snapshot(workspace, cts, Mock())
+    assert cts.output.geometry_manifest.with_name("headless.json").is_file()
+    workspace.parameters.data["replay"]["enabled"] = True
+    step = make_step("routing")
+    step.input.def_ = cts.output.def_
+    placement_telemetry["terminal_stage"] = "detailed_route"
+    initial = Mock()
+    cell = {"kind": "instance", "bbox": [0, 0, 10, 20]}
+    initial.ecc.replay_geometry.return_value = json.dumps({"inst:accepted": cell})
+    opened = Mock(return_value=initial)
+    monkeypatch.setattr(ecc_runner, "create_db_engine", opened)
+    final = Mock()
+    final.geometry_snapshot_save.side_effect = lambda **kw: write_manifest(
+        kw["output_dir"], epoch=2
+    )
+    monkeypatch.setattr(artifacts, "reload_step_database", lambda *_: final)
+    with (
+        capture_step(workspace, step) as outcome,
+        active_attempt_id("attempt"),
+        active_managed_runner(placement_runner),
+    ):
+        report = adapter.execute_workspace_step(tool, workspace, step, initial if loaded else None)
+        outcome["ok"] = report.status == "ok"
+    assert outcome["ok"]
+    assert opened.called is not loaded
+    assert [c[0] for c in initial.mock_calls] == ["ecc.replay_geometry", "close"]
+    root = step.output.geometry / "replay"
+    path = root / read_json(root / "manifest.json")["manifest"]
+    first, last = read_json(path)["frames"]
+    assert read_json(path.parent / first["path"])["upsert"] == {"inst:accepted": cell}
+    assert last["geometry_ref"] == "final"
+
+
 def test_checklist_updates_existing_item_in_place(workspace, step, monkeypatch):
     monkeypatch.setattr(signoff_checklist, "refresh_step_checklist", Mock(return_value=True))
     checklist = PlaceOptChecklist(workspace, step)

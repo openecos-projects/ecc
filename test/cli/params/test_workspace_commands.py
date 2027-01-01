@@ -610,7 +610,12 @@ def test_snapshot_toggle_persists_without_invalidating_successful_steps(
         assert workspace.flow.data["steps"] == steps
         expected = {
             "custom": "retained",
-            "geometry": {"custom": "retained", "snapshot": enabled, "clock_tree": enabled},
+            "geometry": {
+                "custom": "retained",
+                "mode": "eager" if enabled else "off",
+                "snapshot": enabled,
+                "clock_tree": enabled,
+            },
             "replay": {"custom": "retained", "enabled": enabled},
         }
         assert workspace.flow.data["options"] == expected

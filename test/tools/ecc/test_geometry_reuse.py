@@ -1,3 +1,6 @@
+import shutil
+from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -14,6 +17,10 @@ from chipcompiler.data.handshake import (
     write_request,
     write_response,
 )
+from chipcompiler.data.handshake.codec import load_request
+from chipcompiler.engine.step.input_bindings import bind_design_inputs
+from chipcompiler.engine.step.worker.runner import _build_requested_step
+from chipcompiler.storage.generation.store import GenerationStore
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.gds_merge import GdsMergeOutcome, _file_sha256, gds_merge_metadata_path
 from chipcompiler.tools.ecc.gds_provenance import (
@@ -25,7 +32,9 @@ from chipcompiler.tools.ecc.geometry_reuse import (
     publish_reused_design_files,
     publish_reused_geometry,
 )
+from chipcompiler.tools.ecc.harden_layout import save_harden_layout
 from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.geometry import validate_manifest
 from chipcompiler.utility import json_write
 from test.geometry_fixture import V2_COUNTS, V2_FILES
 
@@ -103,6 +112,79 @@ def _geometry(path: Path, version=1):
     fields["schema_version"] = str(version)
     (path / "geometry.manifest").write_text("".join(f"{k}={v}\n" for k, v in fields.items()))
     return fields
+
+
+@pytest.mark.parametrize("reuse", [False, True])
+def test_lazy_harden_only_reuses_an_existing_view_without_a_design_def(tmp_path, reuse):
+    from chipcompiler.storage.artifacts.response import build_step_response
+
+    workspace, filler, step = _case(tmp_path, "harden")
+    workspace.logger = Mock()
+    workspace.parameters.data.update({"geometry": {"mode": "lazy"}, "skip_display_plots": True})
+    if reuse:
+        _geometry(filler.output.geometry, 2)
+    manifest = step.output.geometry_manifest
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text("stale")
+    marker = manifest.with_name("headless.json")
+    marker.write_text("stale")
+    step.output.image.write_bytes(b"stale")
+    module = Mock()
+    save_harden_layout(workspace, step, module)
+    module.geometry_snapshot_save.assert_not_called()
+    workspace.logger.warning.assert_not_called()
+    assert manifest.is_file() is reuse
+    assert not marker.exists() and not step.output.image.exists()
+    response = build_step_response(
+        load_request(step.directory), step, succeeded=True, declared_spef=None
+    )
+    assert response.design == DesignFiles()
+
+
+@pytest.mark.parametrize("name", ["harden", "sta"])
+def test_worker_reuses_only_sealed_filler_outputs(tmp_path, name):
+    workspace, filler, planned = _case(tmp_path, name)
+    store = GenerationStore(filler.directory, "filler")
+    staging = store.prepare_staging("a")
+    shutil.copy2(filler.directory / "rsp.json", staging / "rsp.json")
+    shutil.copytree(filler.output.dir, staging / "output")
+    _geometry(staging / "output/geometry", 2)
+    head = store.commit_generation("a").head
+    request = replace(
+        load_request(planned.directory),
+        design_source=UpstreamResponse(
+            filler.directory.name, "a", head.manifest_sha256, require_committed=True
+        ),
+    )
+    write_request(request)
+    # The public outputs now belong to a different run.
+    _geometry(filler.output.geometry, 1)
+    for path in (filler.output.def_, filler.output.verilog, filler.output.image):
+        path.write_text("mirror")
+    assert not publish_reused_geometry(workspace, planned)
+    workspace.logger = Mock()
+    if name == "harden":
+        workspace.parameters.data.update(
+            {"geometry": {"mode": "lazy"}, "replay": {"enabled": False}}
+        )
+        planned.output.geometry.mkdir(parents=True, exist_ok=True)
+        planned.output.geometry_manifest.write_text("stale")
+    with ExitStack() as pins:
+        step = _build_requested_step(workspace, bind_design_inputs(request, pins))
+        source = filler.directory / ".generations/a/output"
+        assert step.input.def_ == source / "chip_filler.def.gz"
+        if name == "harden":
+            module = Mock()
+            save_harden_layout(workspace, step, module)
+            module.geometry_snapshot_save.assert_not_called()
+        else:
+            assert publish_reused_design_files(workspace, step)
+            assert step.output.def_.read_text() == filler.output.def_.name
+            assert step.output.verilog.read_text() == filler.output.verilog.name
+            assert publish_reused_geometry(workspace, step)
+        assert validate_manifest(step.output.geometry_manifest)["schema_version"] == "2"
+        assert step.output.image.read_text() == filler.output.image.name
+        assert all(path.stat().st_nlink == 1 for path in source.rglob("*") if path.is_file())
 
 
 @pytest.mark.parametrize("version", [1, 2])

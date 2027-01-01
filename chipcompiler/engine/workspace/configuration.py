@@ -2,6 +2,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from chipcompiler.data.flow.controls import canonical_key, normalize_geometry_layer
 from chipcompiler.data.flow.status import read_flow_json
 from chipcompiler.data.parameter import save_parameter
 from chipcompiler.data.step_parameters import (
@@ -131,6 +132,13 @@ def _published_output_step(step: str, first_step: str, touched: set[str]) -> str
     return str(first_step) if str(step) == str(first_step) else None
 
 
+def _canonical_patch(values: dict[str, object]) -> dict[str, object]:
+    try:
+        return normalize_geometry_layer(values)
+    except ValueError as exc:
+        raise WorkspaceLifecycleError("invalid_parameter", str(exc)) from exc
+
+
 def _apply_workspace_parameters(
     target: Path,
     expected_workspace_revision: int,
@@ -142,6 +150,8 @@ def _apply_workspace_parameters(
     command_id: str,
     revision_pinned: bool = True,
 ):
+    sets = _canonical_patch(sets)
+    unsets = tuple(map(canonical_key, unsets))
     set_keys = set(sets)
     unset_keys = set(unsets)
     if not set_keys and not unset_keys:
@@ -361,7 +371,7 @@ def _update_workspace_configuration(
     requested = config.get("parameters", {})
     if not isinstance(requested, dict):
         raise WorkspaceLifecycleError("workspace_spec_invalid", "parameters must be an object")
-    parameters = {str(key): value for key, value in requested.items()}
+    parameters = _canonical_patch({str(key): value for key, value in requested.items()})
     fingerprint = workspace_command_fingerprint(
         "configuration", config, workspace_bindings, expected_workspace_revision
     )
@@ -515,7 +525,7 @@ def _update_workspace_step_configuration(
         raise WorkspaceLifecycleError(
             "workspace_spec_invalid", "Step identity and parameters object are required"
         )
-    patch = {str(key): value for key, value in parameters.items()}
+    patch = _canonical_patch({str(key): value for key, value in parameters.items()})
     fingerprint = workspace_command_fingerprint(
         "step_configuration",
         {"stepId": step_id, "parameters": patch},

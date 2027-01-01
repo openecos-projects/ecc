@@ -2,11 +2,13 @@
 
 import json
 import re
+import shutil
 from pathlib import Path
 
 from chipcompiler.data.artifacts.geometry import (
     AUXILIARY_FILES as AUXILIARY_FILES,
 )
+from chipcompiler.data.artifacts.geometry import CLOCK_TREE_FILENAMES, CLOCK_TREE_SCHEMA_VERSION
 from chipcompiler.data.artifacts.geometry import (
     CLOCK_TREE_FILES as CLOCK_TREE_FILES,
 )
@@ -92,6 +94,31 @@ def validate_manifest(manifest: Path, *, require_drc: bool = False) -> dict[str,
         if candidate.resolve() != candidate or not candidate.is_file():
             raise ValueError(f"manifest {key} file is missing or unsafe: {candidate}")
     return fields
+
+
+def copy_clock_tree(files: dict[str, Path], destination: Path) -> None:
+    """Copy to new inodes before committing the marker or epoch manifest."""
+    for key, name in CLOCK_TREE_FILENAMES.items():
+        target = destination / name
+        with files[key].open("rb") as source, target.open("xb") as output:
+            shutil.copyfileobj(source, output)
+        target.chmod(0o644)
+
+
+def attach_clock_tree(geometry: Path, fields: dict[str, str], files: dict[str, Path]) -> None:
+    epoch = fields.get("active_epoch", "")
+    if not epoch.isascii() or not epoch.isdigit() or int(epoch) <= 0:
+        raise ValueError("Invalid geometry epoch")
+    relative = Path("epochs") / epoch
+    destination = geometry / relative
+    if destination.resolve() != geometry.resolve() / relative or not destination.is_dir():
+        raise ValueError("Missing or unsafe geometry epoch")
+    if any(key in fields for key in CLOCK_TREE_FILES):
+        raise ValueError("Cannot combine generated and native clock trees")
+    copy_clock_tree(files, destination)
+    for key, name in CLOCK_TREE_FILENAMES.items():
+        fields[key] = (relative / name).as_posix()
+    fields["clock_tree_schema_version"] = CLOCK_TREE_SCHEMA_VERSION
 
 
 def sidecars_path(output: Path, attempt_id: str) -> Path:

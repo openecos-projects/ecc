@@ -328,16 +328,14 @@ def test_telemetry_parses_native_rc_provenance_strings_and_stage_stop(tmp_path: 
 
 
 def test_cts_plan_passes_clock_tree_out_dir_and_publishes_binary_files_and_progress(
-    workspace, make_step, db_engine, monkeypatch
+    workspace, make_step, monkeypatch
 ):
+    from unittest.mock import Mock
+
     from chipcompiler.tools.ecc import runner as ecc_runner
     from chipcompiler.tools.ecc_placeopt import artifacts
-    from chipcompiler.tools.geometry import (
-        CORE_FILES,
-        INSTANCING_COUNTS,
-        INSTANCING_FILES,
-        validate_manifest,
-    )
+    from chipcompiler.tools.geometry import validate_manifest
+    from test.geometry_fixture import write_manifest
 
     step = make_step(StepEnum.CTS.value)
     cfg = write_step_config(workspace, step)
@@ -389,36 +387,14 @@ def test_cts_plan_passes_clock_tree_out_dir_and_publishes_binary_files_and_progr
         ct_file = plan.clock_tree_out_dir / f"geometry.clock_tree.{part}.bin"
         ct_file.write_bytes(b"CT" + part.encode())
 
-    def fake_save_data(
-        *,
-        workspace,
-        step,
-        ecc_module,
-        feature_step=False,
-        clock_tree_graph=None,
-        skip_clock_tree=False,
-    ):
-        assert clock_tree_graph is None
-        assert skip_clock_tree is True
-        geom = step.output.geometry
-        epoch = geom / "epochs" / "1"
-        epoch.mkdir(parents=True, exist_ok=True)
-        lines = [
-            "schema_version=2",
-            "active_epoch=1",
-            "shape_count=0",
-            "owner_count=0",
-            "payload_size=0",
-            *(f"{count_key}=0" for count_key in INSTANCING_COUNTS),
-        ]
-        for key in (*CORE_FILES, *INSTANCING_FILES, "grids"):
-            f = epoch / f"geometry.{key}.bin"
-            f.write_bytes(b"data")
-            lines.append(f"{key}=epochs/1/{f.name}")
-        step.output.geometry_manifest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    def export(*, output_dir, clock_tree_stage, clock_tree_graph, **kwargs):
+        assert clock_tree_stage is None and clock_tree_graph is None
+        write_manifest(output_dir, epoch=1)
         return True
 
-    monkeypatch.setattr(ecc_runner, "save_data", fake_save_data)
+    module = Mock()
+    module.geometry_snapshot_save.side_effect = export
+    monkeypatch.setattr(ecc_runner, "create_db_engine", Mock(return_value=module))
     workspace.parameters.data["run_analysis"] = False
     from chipcompiler.runtime.spi.tool import StepReport
 

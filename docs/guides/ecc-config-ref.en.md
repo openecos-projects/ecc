@@ -251,27 +251,34 @@ For full command output examples, see [ECC CLI User Guide §9](ecc-user-guide.en
 
 #### Automatic geometry snapshots
 
-`geometry.snapshot` defaults to `true`. To skip automatic Chip Viewer snapshots
-and layout thumbnails for an existing workspace:
+`geometry.mode` controls when ECC creates Chip Viewer geometry for physical steps:
+
+| Mode | Behavior |
+|---|---|
+| `eager` (default) | Write the snapshot during the step. |
+| `lazy` | Keep the DEF and visualization data needed to build the snapshot on demand. Opening the step in `ecc chipview` builds or reuses the cached snapshot. |
+| `off` | Skip automatic snapshots and layout thumbnails. Replay and clock-tree visualization are inactive, but their stored preferences are preserved. |
+
+`replay.enabled` defaults to `true`. Steps captured by Replay need an immediate
+snapshot even in `lazy` mode. To defer the work, disable Replay. For example:
 
 ```bash
-ecc param set geometry.snapshot false --project /path/to/project --workspace default
-ecc run --project /path/to/project --workspace default --resume
+ecc run --workspace fast --set geometry.mode=lazy --set replay.enabled=false
+ecc chipview --workspace fast --step cts --materialize-only
 ```
 
-For a new workspace, use `ecc run --workspace fast --set geometry.snapshot=false`,
-or omit `--workspace` from `ecc param set` to save the project default. Set it to
-`true` to enable capture again. The option does not invalidate successful steps
-or delete existing snapshots; it affects steps that run afterwards. DEF, netlist,
-GDS, reports and analysis remain enabled.
-Explicit `ecc defview` still exports geometry. DreamPlace's own iteration plots
-are controlled separately by its per-step plotting parameters.
+Use `ecc chipview --step <step> --materialize-only` to prepare or check the cache
+without launching the viewer. `geometry.clock_tree` defaults to `true` and controls
+clock-tree visualization for `post_floorplan`, `cts` and `filler` when mode is not `off`.
 
-`geometry.clock_tree` defaults to `true` and requires `geometry.snapshot=true`.
-Set `geometry.clock_tree=false` to keep snapshots without clock-tree visualization.
+For an existing workspace, use `ecc param set geometry.mode lazy --workspace default`.
+These output settings affect subsequent executions, not completed steps or saved
+snapshots. DEF, netlist, GDS, reports, analysis and explicit `ecc defview` still work.
 
-`replay.enabled` defaults to `true`. Supported steps record offline Replay data
-independently of automatic snapshots. Set `replay.enabled=false` to disable recording.
+`geometry.snapshot` is a legacy alias: writing `true` selects `eager`, and `false`
+selects `off`. Reading it returns `true` for both `eager` and `lazy`. Use one spelling
+per layer or batch: conflicting values are rejected. Either spelling of `unset`
+restores the same baseline.
 
 ### 1.6 Per-step DreamPlace parameters
 
@@ -1373,7 +1380,9 @@ not by itself stop the remaining flow.
 
 ## 14. harden (ecc-tools)
 
-No step-specific configuration file: it reuses `db_ecc.json` to locate its inputs (the DEF/netlist output by `filler`) and its output (`NN_harden_ecc/output`). Sub-phases are just load data → run harden. Alongside `<design>_harden.gds` and `<design>_harden.lef`, Harden exports max and min Liberty models for every configured signoff scenario under `output/timing_models/`. The TYP/TYPICAL max model remains the default `<design>_harden.lib` (see §13). Harden does not publish a geometry snapshot or generate a PNG; a signoff package may still include a historical `<design>_harden.png` when one exists in an older workspace.
+No step-specific configuration file: it reuses `db_ecc.json` to locate its inputs (the DEF/netlist output by `filler`) and its output (`NN_harden_ecc/output`). Sub-phases are just load data → run harden. Alongside `<design>_harden.gds` and `<design>_harden.lef`, Harden exports max and min Liberty models for every configured signoff scenario under `output/timing_models/`. The TYP/TYPICAL max model remains the default `<design>_harden.lib` (see §13).
+
+Harden does not produce a DEF. Its optional layout view can reuse an upstream snapshot. If none is available, `eager` or active Replay exports a view immediately; `lazy` without Replay leaves the view absent. `flow.skip_display_plots=true` suppresses the thumbnail, including when reusing a snapshot.
 
 ## 15. ECC CLI configuration commands by step
 

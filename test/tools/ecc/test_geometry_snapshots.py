@@ -131,10 +131,9 @@ def test_disabled_snapshot_also_disables_clock_tree_capture(tmp_path, step_name)
 
 
 def test_explicit_defview_still_exports_geometry(tmp_path, native_snapshot, monkeypatch):
-    monkeypatch.setenv("ECC_GEOMETRY_MODE", "headless")
     workspace = Workspace(
         directory=tmp_path,
-        parameters=Parameters(data={"geometry": {"snapshot": False}}),
+        parameters=Parameters(data={"geometry": {"mode": "off"}}),
     )
     step = build_step(workspace, StepEnum.DEFVIEW.value, None, None)
     build_step_space(step)
@@ -152,12 +151,11 @@ def test_explicit_defview_still_exports_geometry(tmp_path, native_snapshot, monk
 def test_headless_stage_only_completion_and_projection(
     tmp_path, native_snapshot, monkeypatch, step_name
 ):
-    monkeypatch.setenv("ECC_GEOMETRY_MODE", "headless")
     monkeypatch.setattr(database, "publish_reused_geometry", Mock(side_effect=AssertionError))
     workspace = Workspace(
         directory=tmp_path,
         design=OriginDesign(name="chip"),
-        parameters=Parameters(data={"geometry": {"clock_tree": True}}),
+        parameters=Parameters(data={"geometry": {"mode": "lazy", "clock_tree": True}}),
     )
     step = build_step(workspace, step_name, None, None)
     build_step_space(step)
@@ -209,18 +207,20 @@ def test_headless_stage_only_completion_and_projection(
     assert not is_geometry_artifact_ready(manifest)
 
 
-def test_headless_replay_freeze_and_invalid_mode(tmp_path, monkeypatch, native_snapshot):
+@pytest.mark.parametrize("guard", ["ECC_REPLAY_SHARED_GEOMETRY", "ECC_REPLAY_CAPTURE_DIR"])
+def test_headless_replay_freeze_and_invalid_mode(tmp_path, monkeypatch, native_snapshot, guard):
     workspace = Workspace(directory=tmp_path, design=OriginDesign(name="chip"))
+    workspace.parameters.data["geometry"] = {"mode": "lazy"}
     step = build_step(workspace, "sta", None, None)
     build_step_space(step)
-    monkeypatch.setenv("ECC_GEOMETRY_MODE", "headless")
-    monkeypatch.setenv("ECC_REPLAY_SHARED_GEOMETRY", "1")
+    monkeypatch.setenv(guard, "1" if guard == "ECC_REPLAY_SHARED_GEOMETRY" else str(tmp_path))
+    monkeypatch.setattr("chipcompiler.replay.capture.capture_native", Mock())
     assert runner.save_data(workspace, step, native_snapshot)
     native_snapshot.geometry_snapshot_save.assert_called_once()
     assert step.output.geometry_manifest
     assert not step.output.geometry_manifest.with_name("headless.json").exists()
-    monkeypatch.setenv("ECC_GEOMETRY_MODE", "invalid")
-    with pytest.raises(ValueError, match="ECC_GEOMETRY_MODE"):
+    workspace.parameters.data["geometry"]["mode"] = "invalid"
+    with pytest.raises(ValueError, match="geometry.mode"):
         runner.save_data(workspace, step, native_snapshot)
 
 
@@ -424,7 +424,11 @@ def test_harden_layout_omits_thumbnail_only(tmp_path, native_snapshot):
     build_step_space(step)
     if step.output.image is not None:
         step.output.image.write_text("stale thumbnail")
+    marker = step.output.geometry / "headless.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("stale")
     save_harden_layout(workspace, step, native_snapshot)
+    assert not marker.exists()
     native_snapshot.geometry_snapshot_save.assert_called_once_with(
         output_dir=step.output.geometry,
         thumbnail_path=None,

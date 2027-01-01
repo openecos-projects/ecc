@@ -229,14 +229,14 @@ def _save_geometry_snapshot(
     ecc_module: ECCToolsModule,
     *,
     clock_tree_graph: dict | None = None,
-    skip_clock_tree: bool = False,
+    native_tree: dict[str, Path] | None = None,
 ) -> bool:
     return database._save_geometry_snapshot(
         workspace,
         step,
         ecc_module,
         clock_tree_graph=clock_tree_graph,
-        skip_clock_tree=skip_clock_tree,
+        native_tree=native_tree,
         clock_tree_stage_for_step=clock_tree_stage_for_step,
         deduplicate_step_geometry=deduplicate_step_geometry,
     )
@@ -249,7 +249,7 @@ def save_data(
     *,
     feature_step: bool = True,
     clock_tree_graph: dict | None = None,
-    skip_clock_tree: bool = False,
+    native_tree: dict[str, Path] | None = None,
 ) -> bool:
     return database.save_data(
         workspace,
@@ -257,7 +257,7 @@ def save_data(
         ecc_module,
         feature_step=feature_step,
         clock_tree_graph=clock_tree_graph,
-        skip_clock_tree=skip_clock_tree,
+        native_tree=native_tree,
         _save_geometry_snapshot=_save_geometry_snapshot,
         json_read=json_read,
     )

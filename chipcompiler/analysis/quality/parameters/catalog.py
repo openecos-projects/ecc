@@ -12,6 +12,7 @@ from chipcompiler.data.config_params.capabilities import (
 from chipcompiler.data.config_params.common import ConfigTarget, ParamSchema
 from chipcompiler.data.config_params.floorplan import CORE_MARGIN, is_explicit_core_margin
 from chipcompiler.data.config_params.scope import step_key
+from chipcompiler.data.flow.controls import MODE_PARAM, SNAPSHOT_ALIAS, normalize_geometry_layer
 from chipcompiler.data.parameter import Parameters
 from chipcompiler.data.parameter_schema import parse_toml_params
 from chipcompiler.data.parameter_targets import MISSING, stored_value
@@ -22,7 +23,9 @@ from chipcompiler.data.workspace.config import _merge_payload
 from chipcompiler.data.workspace.config_manifest import DERIVED_CONFIG_MANIFEST_FILENAME
 from chipcompiler.data.workspace.parameters import (
     PARAM_SOURCES_KEY,
+    canonical_workspace_parameters,
     workspace_param_diff,
+    workspace_param_value,
 )
 from chipcompiler.data.workspace.paths import workspace_config_paths
 
@@ -43,7 +46,7 @@ def _payload(ws: Workspace) -> dict:
         try:
             document = tomllib.loads(data.decode())
             ensure_supported_schema_version(PARAMS_TOML, path, document)
-            return _merge_payload(document)
+            return canonical_workspace_parameters(_merge_payload(document))
         except (ValueError, RecursionError):
             pass
     ws.issue("missing_parameters", str(path))
@@ -111,6 +114,10 @@ class Catalog:
         self.pdk = pdk if isinstance(pdk, str) else None
         self.project = _project(ws, self.pdk)
         self.cli = mapping(ws.read_json("home/cli-param-overrides.json", limit=MIB))
+        try:
+            self.cli = normalize_geometry_layer(self.cli)
+        except ValueError:
+            ws.issue("invalid_project_parameters", "home/cli-param-overrides.json")
         self.sources = mapping(self.parameters.data.get(PARAM_SOURCES_KEY))
         self.scoped = step_values(self.parameters.data)
         self.edits = {
@@ -168,6 +175,12 @@ class Catalog:
             return MISSING
 
     def _stored(self, schema: ParamSchema, scope: str | None, drift: set[str]) -> object:
+        if schema.param in (MODE_PARAM, SNAPSHOT_ALIAS):
+            try:
+                return workspace_param_value(self, schema)
+            except ValueError:
+                drift.add("invalid_value")
+                return MISSING
         if scope is not None:
             value = self.scoped.get(scope, {}).get(schema.param, MISSING)
             if value is not MISSING:

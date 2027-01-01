@@ -247,25 +247,33 @@ tech = "prtech/techLEF/N551P6M_ecos.lef"
 
 #### 自动几何快照
 
-`geometry.snapshot` 默认为 `true`。已有 workspace 可关闭自动生成的 Chip Viewer
-几何快照和布局缩略图：
+`geometry.mode` 控制 ECC 何时为物理步骤生成 Chip Viewer 几何快照：
+
+| 模式 | 行为 |
+|---|---|
+| `eager`（默认） | 在步骤执行期间生成快照。 |
+| `lazy` | 保留重建快照所需的 DEF 和可视化数据。用 `ecc chipview` 打开该步骤时按需生成快照或复用缓存。 |
+| `off` | 跳过自动快照和布局缩略图。Replay 和时钟树可视化暂停生效，但保留用户设置。 |
+
+`replay.enabled` 默认为 `true`。即使选择 `lazy`，Replay 正在录制的步骤仍需立即生成快照。
+如需推迟生成快照，可关闭 Replay，例如：
 
 ```bash
-ecc param set geometry.snapshot false --project /path/to/project --workspace default
-ecc run --project /path/to/project --workspace default --resume
+ecc run --workspace fast --set geometry.mode=lazy --set replay.enabled=false
+ecc chipview --workspace fast --step cts --materialize-only
 ```
 
-新 workspace 可用 `ecc run --workspace fast --set geometry.snapshot=false`；
-`ecc param set` 不带 `--workspace` 则保存为项目默认值。改回 `true` 恢复输出。
-此参数不会让已成功的步骤失效，也不会删除已有快照，只影响之后执行的步骤。
-DEF、网表、GDS、报告和分析不受影响。显式执行 `ecc defview` 仍输出几何快照。DreamPlace
-自己的迭代绘图由对应步骤的绘图参数单独控制。
+`ecc chipview --step <step> --materialize-only` 仅生成或校验缓存，不启动查看器。
+`geometry.clock_tree` 默认为 `true`，在模式不是 `off` 时控制 `post_floorplan`、`cts` 和
+`filler` 的时钟树可视化数据采集。
 
-`geometry.clock_tree` 默认为 `true`，仅在 `geometry.snapshot=true` 时生效。
-设置 `geometry.clock_tree=false` 可保留几何快照，同时关闭时钟树可视化数据采集。
+已有 workspace 可用 `ecc param set geometry.mode lazy --workspace default` 切换模式。
+这些输出设置仅影响之后执行的步骤，不会让已完成的步骤失效，也不会删除已有快照。
+DEF、网表、GDS、报告、分析和显式执行的 `ecc defview` 不受影响。
 
-`replay.enabled` 默认为 `true`。支持 Replay 的步骤会录制离线回放数据，
-不受自动几何快照开关影响。设置 `replay.enabled=false` 可关闭录制。
+`geometry.snapshot` 是兼容旧配置的别名：写入 `true` 表示 `eager`，写入 `false` 表示 `off`；
+读取时，`eager` 和 `lazy` 均返回 `true`。建议在同一配置层或同一批操作中只用一个键，
+取值冲突会报错。对任一键执行 `unset` 都恢复同一基线。
 
 ### 1.6 按步骤的 DreamPlace 参数
 
@@ -1270,7 +1278,9 @@ EMIR 输出目录之外的绝对路径；ECC 原样传递，不复制或重新�
 
 ## 14. harden（ecc-tools）
 
-无专属配置文件：复用 `db_ecc.json` 定位输入（`filler` 输出的 DEF/网表）与输出（`NN_harden_ecc/output`）。子阶段仅 load data → run harden。除 `<设计>_harden.gds` 和 `<设计>_harden.lef` 外，Harden 还在 `output/timing_models/` 下为每个已配置的签核场景导出 max 和 min Liberty 模型。默认的 `<设计>_harden.lib` 仍为 TYP/TYPICAL 的 max 模型（见 §13）。Harden 不发布 geometry snapshot，也不生成 PNG；若旧 workspace 中仍留有历史 `<设计>_harden.png`，签核包仍可能将其收录。
+无专属配置文件：复用 `db_ecc.json` 定位输入（`filler` 输出的 DEF/网表）与输出（`NN_harden_ecc/output`）。子阶段仅 load data → run harden。除 `<设计>_harden.gds` 和 `<设计>_harden.lef` 外，Harden 还在 `output/timing_models/` 下为每个已配置的签核场景导出 max 和 min Liberty 模型。默认的 `<设计>_harden.lib` 仍为 TYP/TYPICAL 的 max 模型（见 §13）。
+
+Harden 不生成 DEF。其可选布局视图可复用上游快照。若无可复用的快照，`eager` 模式或正在录制 Replay 时会立即导出视图；`lazy` 模式下未录制 Replay 时则不提供该视图。`flow.skip_display_plots=true` 会跳过缩略图生成和复制。
 
 ## 15. 各步骤的 ECC CLI 配置命令
 
