@@ -47,4 +47,4 @@ def stage_receipt(
         return
     receipt = build_receipt(attempt, params, raw)
     if receipt and files.unchanged():
-        write_staged_bytes_nofollow(staging, RECEIPT.parts, receipt, mode=0o444)
+        write_staged_bytes_nofollow(staging, RECEIPT.parts, receipt)

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from chipcompiler.storage.generation.lock import STEP_STORE_LOCK_NAME
 from chipcompiler.storage.generation.tree import remove_workspace_tree
+from chipcompiler.utility.file import ensure_path_user_rw
 
 remove_workspace_copy = remove_workspace_tree
 
@@ -30,10 +31,16 @@ def _should_hardlink(source_root: Path, src_path: Path, hardlink_top_dirs: froze
     top = relative.parts[0]
     if top in _ALWAYS_COPY_TOP_DIRS or top not in hardlink_top_dirs:
         return False
-    return (
-        src_path.suffix.lower() not in _ALWAYS_COPY_SUFFIXES
-        and STEP_GENERATION_ENTRIES.isdisjoint(relative.parts)
-    )
+    if src_path.suffix.lower() in _ALWAYS_COPY_SUFFIXES or not STEP_GENERATION_ENTRIES.isdisjoint(
+        relative.parts
+    ):
+        return False
+    # Fall back to an independent writable copy for legacy read-only source artifacts.
+    try:
+        mode = stat.S_IMODE(src_path.lstat().st_mode)
+    except OSError:
+        return False
+    return (mode & (stat.S_IRUSR | stat.S_IWUSR)) == (stat.S_IRUSR | stat.S_IWUSR)
 
 
 def copy_workspace_tree(
@@ -60,16 +67,10 @@ def copy_workspace_tree(
                 return dst
             except OSError:
                 pass
-        return shutil.copy2(src, dst)
+        copied = shutil.copy2(src, dst)
+        ensure_path_user_rw(copied)
+        return copied
 
     shutil.copytree(source_root, staging, ignore=ignore, copy_function=copy_entry)
-    for directory, children, _ in os.walk(staging):
-        # Keep committed generation trees sealed. The other directories were
-        # created by copytree and can be made writable without touching files.
-        if ".generations" in children:
-            children.remove(".generations")
-        path = Path(directory)
-        mode = stat.S_IMODE(path.stat().st_mode)
-        writable_mode = mode | stat.S_IWUSR | stat.S_IXUSR
-        if writable_mode != mode:
-            path.chmod(writable_mode)
+    for directory, _children, _ in os.walk(staging):
+        ensure_path_user_rw(directory, is_dir=True)

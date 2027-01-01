@@ -13,11 +13,16 @@ import hashlib
 import os
 import stat
 from collections.abc import Mapping
+from collections.abc import Set as AbstractSet
 from contextlib import suppress
+from pathlib import Path
 
+from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.storage.generation.nfs import GenerationCommitError
-from chipcompiler.storage.generation.paths import _raise_dir_open_error
+from chipcompiler.storage.generation.paths import _raise_dir_open_error, open_dir_nofollow
+from chipcompiler.storage.generation.tree import rmtree_in_dir_fd
 from chipcompiler.storage.generation.verify import MANIFEST_NAME
+from chipcompiler.utility.file import default_dir_mode
 
 from .models import SealedAssembly
 
@@ -139,17 +144,23 @@ def rename_dir_noreplace(
     )
 
 
-def quiesce_staging_tree(staging_attempt_fd: int, *, max_rounds: int = 16) -> None:
+def quiesce_staging_tree(
+    staging_attempt_fd: int, *, max_rounds: int = 16
+) -> dict[tuple[str, ...], tuple[int, int]]:
     """Enforce staging writer quiescence by freezing every directory read-only (``0o500``).
 
     Closes R22-04: repeats until a complete traversal observes zero writable directories so no
     file can be created, removed, or moved between sibling directories during Pass 1 or Pass 2.
+    Returns ``rel_tuple -> (st_dev, st_ino)`` for every frozen directory so restoration only
+    touches verified inodes.
     """
     dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    frozen_dirs: dict[tuple[str, ...], tuple[int, int]] = {}
 
     def _freeze_pass(cur_fd: int, prefix: tuple[str, ...]) -> int:
         frozen_now = 0
         st = os.fstat(cur_fd)
+        frozen_dirs[prefix] = (st.st_dev, st.st_ino)
         if (st.st_mode & 0o222) != 0:
             os.fchmod(cur_fd, 0o500)
             frozen_now += 1
@@ -190,12 +201,97 @@ def quiesce_staging_tree(staging_attempt_fd: int, *, max_rounds: int = 16) -> No
 
     for _ in range(max_rounds):
         if _freeze_pass(staging_attempt_fd, ()) == 0:
-            return
+            return frozen_dirs
     raise GenerationCommitError(
         "workspace.revision_conflict",
         "Staging directory tree failed to reach quiescence before seal.",
         category="concurrency",
     )
+
+
+def unfreeze_staging_tree(
+    staging_attempt_fd: int,
+    frozen_dirs: Mapping[tuple[str, ...], tuple[int, int]],
+) -> None:
+    """Restore only verified ``frozen_dirs`` inodes from ``0o500`` to writable mode bottom-up."""
+    if not frozen_dirs:
+        return
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    target_mode = default_dir_mode()
+
+    def _restore(cur_fd: int, prefix: tuple[str, ...]) -> None:
+        expected_id = frozen_dirs.get(prefix)
+        if expected_id is None:
+            return
+        try:
+            st = os.fstat(cur_fd)
+        except OSError:
+            return
+        if (st.st_dev, st.st_ino) != expected_id:
+            return
+        try:
+            names = sorted(os.listdir(cur_fd))
+        except OSError:
+            names = []
+        for name in names:
+            rel_tuple = (*prefix, name)
+            if rel_tuple not in frozen_dirs:
+                continue
+            try:
+                lst = os.lstat(name, dir_fd=cur_fd)
+            except OSError:
+                continue
+            if stat.S_ISLNK(lst.st_mode) or not stat.S_ISDIR(lst.st_mode):
+                continue
+            try:
+                child_fd = os.open(name, dir_flags, dir_fd=cur_fd)
+            except OSError:
+                continue
+            try:
+                _restore(child_fd, rel_tuple)
+            finally:
+                os.close(child_fd)
+        with suppress(OSError):
+            os.fchmod(cur_fd, target_mode)
+
+    _restore(staging_attempt_fd, ())
+
+
+def cleanup_committed_staging_dir(
+    staging_root: Path,
+    attempt_id: str,
+    *,
+    expected_target_id: tuple[int, int] | None,
+    expected_subtree_ids: Mapping[tuple[str, ...], tuple[int, int]] | None,
+    forbidden_ids: AbstractSet[tuple[int, int]] = frozenset(),
+) -> None:
+    """Best-effort inode-fenced removal of a committed ``.staging/<attempt_id>`` tree."""
+    if staging_root.is_symlink() or not staging_root.is_dir():
+        return
+    with suppress(OSError, WorkspaceError):
+        sroot_fd = open_dir_nofollow(
+            staging_root.parent,
+            (staging_root.name,),
+            create=False,
+            error_cls=GenerationCommitError,
+            category="contract",
+        )
+        try:
+            rmtree_in_dir_fd(
+                sroot_fd,
+                attempt_id,
+                expected_parent_path=staging_root,
+                expected_target_id=expected_target_id,
+                expected_subtree_ids=expected_subtree_ids,
+                forbidden_ids=forbidden_ids,
+                reject_shared_files=True,
+                allow_chmod_readonly=True,
+                missing_ok=True,
+                error_cls=GenerationCommitError,
+            )
+            os.fsync(sroot_fd)
+        finally:
+            os.close(sroot_fd)
 
 
 def scan_verified_staging_tree(

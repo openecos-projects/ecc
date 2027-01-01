@@ -439,7 +439,11 @@ def test_derive_preserves_sealed_generations_only_for_retained_steps(
         copy = target / path
         assert copy.exists() == bool(start and path.is_relative_to(steps[0]["directory"]))
         if copy.exists():
-            assert copy.stat().st_mode == before.st_mode
+            from chipcompiler.utility.file import ensure_user_rw_mode
+
+            assert stat.S_IMODE(copy.stat().st_mode) == ensure_user_rw_mode(
+                before.st_mode, is_dir=copy.is_dir()
+            )
             assert not copy.samefile(original)
             if content is not None:
                 assert copy.read_bytes() == content

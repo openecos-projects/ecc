@@ -32,6 +32,7 @@ from chipcompiler.storage.generation.verify import (
     ArtifactEntry,
     ArtifactManifest,
 )
+from chipcompiler.utility.file import default_dir_mode, default_file_mode
 
 from .models import SealedAssembly
 
@@ -63,8 +64,9 @@ def _stream_and_seal_fd(
     expected_src_snapshot: StagingFileSnapshot | None,
     label: str,
     expect_nlink: int,
+    target_mode: int,
 ) -> tuple[str, int, os.stat_result]:
-    """Write payload, verify birth & source isolation, apply ``fchmod(0o444)`` BEFORE ``fsync``."""
+    """Write payload, verify birth/source isolation, and apply ``fchmod`` BEFORE ``fsync``."""
     try:
         birth_st = os.fstat(dst_fd)
         if (
@@ -106,19 +108,18 @@ def _stream_and_seal_fd(
             size_bytes = len(payload)
             digest = hasher.hexdigest()
 
-        # R15-02: Apply read-only 0o444 mode BEFORE the final file durability fsync barrier.
-        os.fchmod(dst_fd, 0o444)
+        # R15-02: Apply target file mode BEFORE the final file durability fsync barrier.
+        os.fchmod(dst_fd, target_mode)
         os.fsync(dst_fd)
         post_st = os.fstat(dst_fd)
         if (
             post_st.st_nlink != expect_nlink
-            or (post_st.st_mode & 0o222) != 0
-            or (post_st.st_mode & 0o444) != 0o444
+            or stat.S_IMODE(post_st.st_mode) != target_mode
             or post_st.st_size != size_bytes
         ):
             raise GenerationCommitError(
                 "workspace.revision_conflict",
-                f"Sealed file '{label}' failed post-fsync immutability verification.",
+                f"Sealed file '{label}' failed post-fsync verification.",
                 category="concurrency",
             )
         return digest, size_bytes, post_st
@@ -127,7 +128,7 @@ def _stream_and_seal_fd(
     except OSError as exc:
         raise GenerationCommitError(
             "workspace.revision_conflict",
-            f"Failed to seal '{label}' read-only (0o444): {exc}",
+            f"Failed to seal '{label}': {exc}",
             category="concurrency",
         ) from exc
 
@@ -137,6 +138,7 @@ def _finalize_sealed_leaf(
     dst_parent_fd: int,
     leaf: str,
     expected_inode: tuple[int, int],
+    expected_mode: int,
     digest: str,
     size_bytes: int,
     label: str,
@@ -149,8 +151,7 @@ def _finalize_sealed_leaf(
             or not stat.S_ISREG(final_st.st_mode)
             or (final_st.st_dev, final_st.st_ino) != expected_inode
             or final_st.st_nlink != 1
-            or (final_st.st_mode & 0o222) != 0
-            or (final_st.st_mode & 0o444) != 0o444
+            or stat.S_IMODE(final_st.st_mode) != expected_mode
         ):
             raise GenerationCommitError(
                 "workspace.revision_conflict",
@@ -177,6 +178,7 @@ def _try_seal_via_tmpfile(
     dst_parent_fd: int,
     leaf: str,
     label: str,
+    target_mode: int,
 ) -> tuple[str, int, tuple[int, int], int] | None:
     """Seal into an anonymous Linux ``O_TMPFILE`` inode and link exclusively at *leaf* (R18-01).
 
@@ -204,6 +206,7 @@ def _try_seal_via_tmpfile(
             expected_src_snapshot=expected_src_snapshot,
             label=label,
             expect_nlink=0,
+            target_mode=target_mode,
         )
         expected_inode = (post_st.st_dev, post_st.st_ino)
         try:
@@ -230,6 +233,7 @@ def _try_seal_via_tmpfile(
         dst_parent_fd=dst_parent_fd,
         leaf=leaf,
         expected_inode=expected_inode,
+        expected_mode=target_mode,
         digest=digest,
         size_bytes=size_bytes,
         label=label,
@@ -250,8 +254,9 @@ def _seal_stream_to_private_inode(
     Primary path uses anonymous ``O_TMPFILE`` + exclusive ``linkat``. Fallback creates *leaf*
     directly inside the private ``0o700`` assembly dir with ``O_WRONLY | O_CREAT | O_EXCL |
     O_NOFOLLOW`` mode ``0o000`` (kernel-atomic no-overwrite, never ``os.replace``, never sibling
-    temp unlink) and seals via descriptor-only ``os.fchmod(dst_fd, 0o444)`` + ``os.fsync(dst_fd)``.
+    temp unlink) and seals via descriptor-only ``os.fchmod(dst_fd, target_mode)`` + ``os.fsync``.
     """
+    target_mode = default_file_mode()
     tmpfile_res = _try_seal_via_tmpfile(
         src_fd=src_fd,
         raw_bytes=raw_bytes,
@@ -259,6 +264,7 @@ def _seal_stream_to_private_inode(
         dst_parent_fd=dst_parent_fd,
         leaf=leaf,
         label=label,
+        target_mode=target_mode,
     )
     if tmpfile_res is not None:
         return tmpfile_res
@@ -280,8 +286,13 @@ def _seal_stream_to_private_inode(
             expected_src_snapshot=expected_src_snapshot,
             label=label,
             expect_nlink=1,
+            target_mode=target_mode,
         )
         expected_inode = (post_st.st_dev, post_st.st_ino)
+    except BaseException:
+        with suppress(OSError):
+            os.fchmod(dst_fd, target_mode)
+        raise
     finally:
         os.close(dst_fd)
 
@@ -289,6 +300,7 @@ def _seal_stream_to_private_inode(
         dst_parent_fd=dst_parent_fd,
         leaf=leaf,
         expected_inode=expected_inode,
+        expected_mode=target_mode,
         digest=digest,
         size_bytes=size_bytes,
         label=label,
@@ -603,11 +615,12 @@ def build_sealed_assembly(
         )
         sealed_ctimes[MANIFEST_NAME] = m_ctime_ns
 
-        # R16-01/02: Seal all internal subdirectories 0o555 bottom-up + fsync before publish.
+        # Ensure all internal subdirectories have umask-respecting writable mode + fsync bottom-up.
+        dir_mode = default_dir_mode()
         for d_parts, _d_inode in reversed(created_dirs):
             dfd = _open_verified_assembly_subdir(attempt_fd, d_parts, seen_dirs)
             try:
-                os.fchmod(dfd, 0o555)
+                os.fchmod(dfd, dir_mode)
                 os.fsync(dfd)
             finally:
                 os.close(dfd)

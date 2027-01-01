@@ -246,14 +246,14 @@ def test_r18_03_staging_bound_to_verified_fd_and_retains_mutable_staging_post_he
     assert exc.value.code == "workspace.revision_conflict"
     assert store_a.read_head() is None
 
-    # (b) Committed generation retains .staging/B2 untouched (zero speculative unlink post-Head)
+    # (b) Committed generation cleans up verified .staging/B2 while preserving sealed outputs
     step_b = tmp_path / "01_syn_r1803b"
     store_b = GenerationStore(step_b, "synthesis")
     stg_b = store_b.prepare_staging("B2")
     write_staged_bytes_nofollow(stg_b, ("out.v",), b"sealed_B2")
     res = store_b.commit_generation("B2")
     assert (res.generation_dir / "out.v").read_bytes() == b"sealed_B2"
-    assert (store_b.staging_root / "B2" / "out.v").read_bytes() == b"sealed_B2"
+    assert not (store_b.staging_root / "B2").exists()
     assert evaluate_resume_eligibility(store_b).eligible is True
 
 

@@ -16,9 +16,11 @@ from pathlib import Path
 
 from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.storage.generation.cleanup import (
+    cleanup_committed_staging_dir,
     quiesce_staging_tree,
     rename_dir_noreplace,
     scan_verified_staging_tree,
+    unfreeze_staging_tree,
 )
 from chipcompiler.storage.generation.gc import (
     _ledger_referenced_generations,
@@ -46,6 +48,7 @@ from chipcompiler.storage.generation.verify import (
     verify_artifact_entry_file,
     verify_generation_head_and_manifest,
 )
+from chipcompiler.utility.file import default_dir_mode
 
 from .models import CommitResult, GenerationStoreProtocol
 
@@ -65,16 +68,12 @@ def verify_published_generation_tree(
     expected_manifest_id: tuple[int, int] | None = None,
     expected_ctimes: Mapping[str, int] | None = None,
 ) -> None:
-    """Verify every published dir (0o555), file, and manifest matches sealed invariants."""
+    """Verify every published dir, file, and manifest matches sealed invariants."""
     root_st = target_dir.lstat()
-    if (
-        stat.S_ISLNK(root_st.st_mode)
-        or not stat.S_ISDIR(root_st.st_mode)
-        or (root_st.st_mode & 0o222) != 0
-    ):
+    if stat.S_ISLNK(root_st.st_mode) or not stat.S_ISDIR(root_st.st_mode):
         raise GenerationCommitError(
             "workspace.revision_conflict",
-            f"Published generation root '{attempt_id}' is not sealed read-only (0o555).",
+            f"Published generation root '{attempt_id}' is not a regular directory.",
             category="concurrency",
         )
     expected_rels = {item.relative_path for item in final_manifest.files}
@@ -95,13 +94,6 @@ def verify_published_generation_tree(
                 category="concurrency",
             )
         if entry_path.is_dir():
-            dst = entry_path.lstat()
-            if (dst.st_mode & 0o222) != 0:
-                raise GenerationCommitError(
-                    "workspace.revision_conflict",
-                    f"Published subdirectory '{entry_path}' is writable in '{attempt_id}'.",
-                    category="concurrency",
-                )
             continue
         rel = resolved.relative_to(target_real).as_posix()
         if rel == MANIFEST_NAME:
@@ -109,7 +101,6 @@ def verify_published_generation_tree(
             if (
                 not stat.S_ISREG(m_st.st_mode)
                 or m_st.st_nlink != 1
-                or (m_st.st_mode & 0o222) != 0
                 or (
                     expected_manifest_id is not None
                     and (m_st.st_dev, m_st.st_ino) != expected_manifest_id
@@ -122,7 +113,7 @@ def verify_published_generation_tree(
             ):
                 raise GenerationCommitError(
                     "workspace.revision_conflict",
-                    f"Published manifest inode/mode/ctime violated immutability: '{attempt_id}'.",
+                    f"Published manifest inode/ctime violated immutability: '{attempt_id}'.",
                     category="concurrency",
                 )
             continue
@@ -231,10 +222,10 @@ def _reconcile_diverged_head(
     def _verify_prior_intact() -> None:
         verify_dir_fd_identity(gen_fd, store.generations_root, error_cls=GenerationCommitError)
         pst = os.lstat(prior_id, dir_fd=gen_fd)
-        if stat.S_ISLNK(pst.st_mode) or not stat.S_ISDIR(pst.st_mode) or (pst.st_mode & 0o222) != 0:
+        if stat.S_ISLNK(pst.st_mode) or not stat.S_ISDIR(pst.st_mode):
             raise GenerationCommitError(
                 "workspace.revision_conflict",
-                f"Prior generation '{prior_id}' is no longer an intact sealed directory.",
+                f"Prior generation '{prior_id}' is no longer an intact directory.",
                 category="concurrency",
             )
         _prior_gen_dir, prior_manifest = verify_generation_head_and_manifest(
@@ -364,6 +355,7 @@ def commit_generation_locked(
     staging_attempt_fd = -1
     expected_staging_attempt_id: tuple[int, int] | None = None
     staging_subtree_ids: dict[tuple[str, ...], tuple[int, int]] | None = None
+    frozen_staging_dirs: dict[tuple[str, ...], tuple[int, int]] = {}
     assembly = None
     assembly_published = False
     assembly_clean = True
@@ -390,7 +382,7 @@ def commit_generation_locked(
         expected_staging_attempt_id = (sa_st.st_dev, sa_st.st_ino)
 
         # Pass 1 (READ-ONLY fd-bound quiescence, full-tree validation & SHA-256 snapshot).
-        quiesce_staging_tree(staging_attempt_fd)
+        frozen_staging_dirs = quiesce_staging_tree(staging_attempt_fd)
         (
             staging_subtree_ids,
             staging_dir_snapshots,
@@ -473,7 +465,7 @@ def commit_generation_locked(
                     f"Published generation '{attempt_id}' inode mismatch after rename",
                     category="concurrency",
                 )
-            os.fchmod(dst_dir_fd, 0o555)
+            os.fchmod(dst_dir_fd, default_dir_mode())
             os.fsync(dst_dir_fd)
             pub_mfd = os.open(
                 MANIFEST_NAME,
@@ -496,6 +488,8 @@ def commit_generation_locked(
         if assembly is not None:
             assembly_clean = cleanup_sealed_assembly(gen_fd, assembly, published=assembly_published)
         if staging_attempt_fd >= 0:
+            if frozen_staging_dirs:
+                unfreeze_staging_tree(staging_attempt_fd, frozen_staging_dirs)
             os.close(staging_attempt_fd)
         os.close(staging_root_fd)
 
@@ -660,8 +654,19 @@ def commit_generation_locked(
     if prior_id and prior_id != attempt_id:
         store.pin_registry.retire_generation(prior_id)
 
-    # R18-03: Mutable staging directories may still have open descriptors held by external tools;
-    # retain staging contents untouched rather than running speculative recursive unlinks post-Head.
+    # Best-effort post-commit cleanup of .staging/<attempt_id> using the exact verified
+    # staging root and subtree inodes (foreign directories planted at .staging/<id> survive).
+    published_inodes: set[tuple[int, int]] = {expected_published_id, expected_manifest_id}
+    for entry in final_manifest.files:
+        if entry.dev is not None and entry.ino is not None:
+            published_inodes.add((entry.dev, entry.ino))
+    cleanup_committed_staging_dir(
+        store.staging_root,
+        attempt_id,
+        expected_target_id=expected_staging_attempt_id,
+        expected_subtree_ids=staging_subtree_ids,
+        forbidden_ids=published_inodes,
+    )
     return CommitResult(
         generation_id=attempt_id,
         generation_dir=target_dir,

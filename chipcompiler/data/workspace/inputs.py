@@ -9,12 +9,15 @@ stays focused on the workspace model.
 
 import os
 import shutil
-import stat
 import tempfile
 from contextlib import suppress
 from pathlib import Path
 
-from chipcompiler.utility.file import publish_staged_files
+from chipcompiler.utility.file import (
+    ensure_path_user_rw,
+    ensure_user_rw_mode,
+    publish_staged_files,
+)
 from chipcompiler.utility.filelist import (
     MaterializedFilelist,
     parse_filelist_content,
@@ -201,7 +204,7 @@ def persist_origin_inputs(
                     sdc_id = (sdc_st.st_dev, sdc_st.st_ino)
                     with staged_sdc.open("wb") as dst_handle:
                         shutil.copyfileobj(src_handle, dst_handle)
-                os.chmod(staged_sdc, stat.S_IMODE(sdc_st.st_mode))
+                os.chmod(staged_sdc, ensure_user_rw_mode(sdc_st.st_mode))
                 with suppress(OSError):
                     os.utime(staged_sdc, ns=(sdc_st.st_atime_ns, sdc_st.st_mtime_ns))
                 if not is_generated_sdc(staged_sdc):
@@ -219,6 +222,7 @@ def persist_origin_inputs(
                 else:
                     staged = stage_root / f"extra_{index}"
                     shutil.copy2(src_path, staged)
+                    ensure_path_user_rw(staged)
                     staged_files.append((staged, dst_path))
 
             if frozen_filelist_plan is not None:

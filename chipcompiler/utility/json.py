@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, overload
 
 from .compressed_io import atomic_gzip, open_text_maybe_gzip
-from .file import PostReplaceFsyncError
+from .file import PostReplaceFsyncError, default_file_mode, ensure_user_rw_mode
 
 logger = logging.getLogger(__name__)
 _LAST_JSON_WRITE_POST_REPLACE_ERROR = threading.local()
@@ -117,6 +117,11 @@ def json_write(file_path: str | Path, data: object = None, indent: int | None = 
             existing_mode = None
             if target_path.exists():
                 existing_mode = target_path.stat().st_mode
+            target_mode = (
+                ensure_user_rw_mode(existing_mode)
+                if existing_mode is not None
+                else default_file_mode()
+            )
             with tempfile.NamedTemporaryFile(
                 "w",
                 dir=directory,
@@ -127,9 +132,8 @@ def json_write(file_path: str | Path, data: object = None, indent: int | None = 
                 tmp_path = Path(f.name)
                 json.dump(data, f, indent=indent, separators=separators)
                 f.flush()
+                os.fchmod(f.fileno(), target_mode)
                 os.fsync(f.fileno())
-            if existing_mode is not None:
-                tmp_path.chmod(existing_mode)
             tmp_path.replace(target_path)
             tmp_path = None
             # R14-F09 / R15-06: Durably fsync parent directory after atomic rename; record any

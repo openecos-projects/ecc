@@ -29,6 +29,7 @@ from chipcompiler.data.types import StepEnum
 from chipcompiler.data.workspace.layout import EccStep
 from chipcompiler.data.workspace.models import Workspace
 from chipcompiler.utility import json_write
+from chipcompiler.utility.file import default_file_mode, ensure_user_rw_mode
 from chipcompiler.utility.log import Logger
 
 MASTER_PREFIX = "Master_"
@@ -323,10 +324,26 @@ def merge_pdk_gds(
     options.set_format_from_filename(str(gds_path))
     suffix = "".join(gds_path.suffixes) or ".gds"
     fd, tmp_name = tempfile.mkstemp(dir=gds_path.parent, prefix=f".{gds_path.name}.", suffix=suffix)
-    os.close(fd)
+    try:
+        birth_st = os.fstat(fd)
+        target_mode = (
+            ensure_user_rw_mode(gds_path.stat().st_mode)
+            if gds_path.exists()
+            else default_file_mode()
+        )
+        os.fchmod(fd, target_mode)
+    finally:
+        os.close(fd)
     tmp_path = Path(tmp_name)
     try:
         layout.write(str(tmp_path), options)
+        rfd = os.open(str(tmp_path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            post_st = os.fstat(rfd)
+            if (post_st.st_dev, post_st.st_ino) == (birth_st.st_dev, birth_st.st_ino):
+                os.fchmod(rfd, target_mode)
+        finally:
+            os.close(rfd)
         os.replace(tmp_path, gds_path)
     except BaseException:
         tmp_path.unlink(missing_ok=True)

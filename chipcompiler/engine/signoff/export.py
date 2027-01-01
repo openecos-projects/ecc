@@ -8,6 +8,7 @@ from chipcompiler.engine.signoff.assessment import build_signoff_assessment
 from chipcompiler.engine.signoff.collector import SignoffPackageCollector
 from chipcompiler.engine.signoff.models import SignoffPackageOptions
 from chipcompiler.project.records.journal import read_without_recovery
+from chipcompiler.utility.file import ensure_path_user_rw
 
 
 class SignoffExportError(RuntimeError):
@@ -109,6 +110,7 @@ def export_signoff_package_archive(
         staged_path = Path(staged_name)
         try:
             shutil.copy2(archive, staged_path)
+            ensure_path_user_rw(staged_path)
             os.replace(staged_path, destination)
         finally:
             staged_path.unlink(missing_ok=True)

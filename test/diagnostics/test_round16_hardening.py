@@ -148,11 +148,13 @@ def test_r15_02_copy_on_seal_blocks_same_uid_concurrent_write_and_fchmods_before
     runs strictly BEFORE file fsync.
     """
     import chipcompiler.engine.storage.seal as seal_mod
+    from chipcompiler.utility.file import default_file_mode
 
     step_dir = tmp_path / "01_syn_r1502"
     store = GenerationStore(step_dir, "synthesis")
     stg = store.prepare_staging("S3")
     write_staged_bytes_nofollow(stg, ("out.v",), b"good_bytes")
+    expected_mode = default_file_mode()
 
     events: list[tuple[str, int]] = []
     eacces_seen: list[str] = []
@@ -182,9 +184,9 @@ def test_r15_02_copy_on_seal_blocks_same_uid_concurrent_write_and_fchmods_before
         return fd
 
     def _trace_fchmod(fd: int, mode: int) -> None:
-        if mode == 0o444:
+        if mode == expected_mode:
             st = os.fstat(fd)
-            events.append(("fchmod_444", st.st_ino))
+            events.append(("fchmod_file", st.st_ino))
         real_fchmod(fd, mode)
 
     def _trace_fsync(fd: int) -> None:
@@ -204,12 +206,12 @@ def test_r15_02_copy_on_seal_blocks_same_uid_concurrent_write_and_fchmods_before
     assert any("out.v" in p for p in eacces_seen)
     assert any("artifact-manifest.v1.json" in p for p in eacces_seen)
 
-    # Every fchmod(0o444) on a sealed file inode MUST precede that inode's fsync!
-    fchmod_inos = {ino for kind, ino in events if kind == "fchmod_444"}
+    # Every fchmod(target_mode) on a sealed file inode MUST precede that inode's fsync!
+    fchmod_inos = {ino for kind, ino in events if kind == "fchmod_file"}
     assert len(fchmod_inos) >= 2
     for target_ino in fchmod_inos:
         ino_ops = [kind for kind, ino in events if ino == target_ino]
-        assert ino_ops == ["fchmod_444", "fsync"], f"Wrong barrier order: {ino_ops}"
+        assert ino_ops == ["fchmod_file", "fsync"], f"Wrong barrier order: {ino_ops}"
 
     assert (res.generation_dir / "out.v").read_bytes() == b"good_bytes"
     assert evaluate_resume_eligibility(store).eligible is True

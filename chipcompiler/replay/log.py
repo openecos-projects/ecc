@@ -6,6 +6,7 @@ The initial offset excludes previous runs because ECC normally appends step logs
 
 import gzip
 import logging
+import os
 import shutil
 import sys
 import tempfile
@@ -16,6 +17,7 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from chipcompiler.replay.storage import atomic_json, within
+from chipcompiler.utility.file import default_file_mode
 
 logger = logging.getLogger(__name__)
 MAX_BYTES = 64 * 1024 * 1024
@@ -190,6 +192,7 @@ class LogCapture:
                 ):
                     shutil.copyfileobj(source, archive, length=1024 * 1024)
                 tmp.flush()
+                os.fchmod(tmp.fileno(), default_file_mode())
                 temporary.replace(compressed)
             finally:
                 temporary.unlink(missing_ok=True)

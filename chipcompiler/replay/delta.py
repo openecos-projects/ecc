@@ -102,6 +102,8 @@ def write_frame_with_size(directory, relative, payload):
         # Older v2 readers reject the explicit encoding instead of silently
         # treating this compact checkpoint as the complete physical scene.
         encoding += "+base"
+    from chipcompiler.utility.file import default_file_mode
+
     path = directory / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
@@ -109,6 +111,8 @@ def write_frame_with_size(directory, relative, payload):
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name, delete=False) as stream:
             temporary = Path(stream.name)
             stream.write(data)
+            stream.flush()
+            os.fchmod(stream.fileno(), default_file_mode())
         temporary.replace(path)
     finally:
         if temporary is not None:

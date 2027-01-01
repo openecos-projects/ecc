@@ -44,6 +44,7 @@ from chipcompiler.project.records.manifest import (
     assemble_config,
     load_manifest_in_dir,
 )
+from chipcompiler.utility.file import ensure_path_user_rw
 from chipcompiler.utility.filelist import format_filelist_path
 
 HANDOFF_KIND = "ecc-fe-handoff"
@@ -202,6 +203,7 @@ def _stage_verified(
         counter[0] += 1
         try:
             shutil.copy2(source_path, staged)
+            ensure_path_user_rw(staged)
             digest = hashlib.sha256(staged.read_bytes()).hexdigest()
         except OSError as exc:
             raise RtlImportError(

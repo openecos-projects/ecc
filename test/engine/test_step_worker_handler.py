@@ -194,11 +194,15 @@ def test_worker_seals_synthesis_analysis_with_the_netlist(monkeypatch, tmp_path)
 
     code, result = _run_main(monkeypatch, tmp_path, step, _FakeFlow(workspace), synthesize)
     assert (code, result["error"]) == (0, None)
+    import stat
+
+    from chipcompiler.utility.file import default_file_mode
+
     for relative in evidence:
         (root / relative).write_text('{"refreshed": true}')
         sealed = resolve_step_artifact(root, relative, "synthesis")
         assert sealed.read_text() == "{}"
-        assert sealed.stat().st_mode & 0o222 == 0
+        assert stat.S_IMODE(sealed.stat().st_mode) == default_file_mode()
 
 
 def test_worker_main_rejects_ledger_save_without_writing(monkeypatch, tmp_path):

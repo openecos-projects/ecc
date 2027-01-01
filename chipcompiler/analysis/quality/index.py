@@ -9,6 +9,8 @@ import secrets
 import stat
 from pathlib import Path
 
+from chipcompiler.utility.file import default_dir_mode, default_file_mode, ensure_user_rw_mode
+
 from .assessment import Assessment
 from .files import MIB, open_directory
 from .project import Project, QualityError
@@ -104,7 +106,7 @@ def _publish(project: Project, payload: bytes | None) -> None:
                 open_directory(project.path, Path(".")) as root,
                 contextlib.suppress(FileExistsError),
             ):
-                os.mkdir(_INDEX.parent.name, 0o700, dir_fd=root)
+                os.mkdir(_INDEX.parent.name, default_dir_mode(), dir_fd=root)
         with open_directory(project.path, _INDEX.parent) as fd:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             try:
@@ -124,9 +126,13 @@ def _publish(project: Project, payload: bytes | None) -> None:
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
             out = os.open(part, flags, 0o600, dir_fd=fd)
             try:
+                target_mode = (
+                    ensure_user_rw_mode(st.st_mode) if st is not None else default_file_mode()
+                )
                 with os.fdopen(out, "wb") as stream:
                     stream.write(payload)
                     stream.flush()
+                    os.fchmod(stream.fileno(), target_mode)
                     os.fsync(stream.fileno())
                 os.replace(part, _NAME, src_dir_fd=fd, dst_dir_fd=fd)
             finally:

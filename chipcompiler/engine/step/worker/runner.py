@@ -70,7 +70,6 @@ def _write_staged_text_safe(target_path: Path, text: str) -> None:
         target_path.parent,
         (target_path.name,),
         text.encode("utf-8"),
-        mode=0o644,
         error_cls=GenerationCommitError,
     )
 
@@ -541,7 +540,6 @@ def run_step_worker(
                             staging_dir,
                             ("output", *rel.parts),
                             src_file,
-                            mode=0o444,
                             error_cls=GenerationCommitError,
                         )
                 if recorded and log_start is not None and step.log.file is not None:
@@ -598,13 +596,12 @@ def run_step_worker(
                         continue
                     if source.is_file():
                         copy_file_to_staging_nofollow(
-                            staging_dir, parts, source, mode=0o644, error_cls=GenerationCommitError
+                            staging_dir, parts, source, error_cls=GenerationCommitError
                         )
                 write_staged_bytes_nofollow(
                     staging_dir,
                     (RSP_FILE,),
                     serialize_response(pending_response).encode("utf-8"),
-                    mode=0o644,
                     error_cls=GenerationCommitError,
                 )
                 write_staged_bytes_nofollow(
@@ -621,7 +618,6 @@ def run_step_worker(
                         )
                         + "\n"
                     ).encode("utf-8"),
-                    mode=0o644,
                     error_cls=GenerationCommitError,
                 )
                 commit_res = gen_store.commit_generation(

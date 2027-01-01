@@ -3,7 +3,6 @@
 import contextlib
 import os
 import shutil
-import stat
 import tempfile
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
@@ -32,6 +31,9 @@ from chipcompiler.utility.file import (
     PinnedDirectoryCache,
     PublishedEntry,
     cleanup_published_backups,
+    default_file_mode,
+    ensure_path_user_rw,
+    ensure_user_rw_mode,
     read_text_and_mode,
     rollback_published,
 )
@@ -158,13 +160,14 @@ def import_project_rtl(
     incdir_mappings: dict[str, Path] = {}
     source_list: Path | None = None
     raw_filelist = ""
-    filelist_mode = 0o644
+    filelist_mode = default_file_mode()
     if filelist:
         source_list = Path(filelist).expanduser().resolve()
         if not source_list.is_file():
             raise RtlImportError("filelist_not_found", "filelist was not found", str(source_list))
         try:
-            raw_filelist, filelist_mode = read_text_and_mode(source_list)
+            raw_filelist, raw_mode = read_text_and_mode(source_list)
+            filelist_mode = ensure_user_rw_mode(raw_mode)
             entries = parse_filelist_content(raw_filelist)
         except (OSError, ValueError) as exc:
             raise RtlImportError("filelist_invalid", str(exc), str(source_list)) from exc
@@ -243,6 +246,7 @@ def import_project_rtl(
                     else:
                         try:
                             shutil.copy2(source, staged)
+                            ensure_path_user_rw(staged)
                         except OSError as exc:
                             raise RtlImportError("rtl_copy_failed", str(exc), str(source)) from exc
                     staged_files.append((staged, target))
@@ -397,7 +401,7 @@ def register_rtl(
                         # so even a symlinked private ecc.toml preserves its referenced mode.
                         cfg_fd = os.open(CONFIG_FILENAME, os.O_RDONLY, dir_fd=root_fd)
                         with os.fdopen(cfg_fd, "rb") as cfg_handle:
-                            config_mode = stat.S_IMODE(os.fstat(cfg_handle.fileno()).st_mode)
+                            config_mode = ensure_user_rw_mode(os.fstat(cfg_handle.fileno()).st_mode)
                             original = cfg_handle.read().decode("utf-8")
                         updated = _apply_toml_updates(original, effective_design, effective_flow)
                     except (OSError, UnicodeDecodeError, ValueError) as exc:

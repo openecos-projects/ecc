@@ -20,6 +20,7 @@ from chipcompiler.analysis.diagnostics.evidence import (
 )
 from chipcompiler.data.artifacts.identity import design_input_fingerprints, safe_relative
 from chipcompiler.project.records.manifest import CONFIG_FILENAME, MANIFEST_FILENAME
+from chipcompiler.utility.file import ensure_path_user_rw
 
 SCHEMA_VERSION = 1
 
@@ -92,6 +93,7 @@ def export_package(project: Path, workspace: Path, output: Path) -> dict[str, An
             target = staging / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
+            ensure_path_user_rw(target)
             digest = hashlib.sha256(target.read_bytes()).hexdigest()
             entries.append({"path": relative, "size": target.stat().st_size, "sha256": digest})
         manifest = {

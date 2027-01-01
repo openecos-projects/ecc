@@ -14,6 +14,7 @@ from chipcompiler.cli.core.inputs import InitInput
 from chipcompiler.project.manifest_write import build_project_document
 from chipcompiler.project.records.manifest import CONFIG_FILENAME, MANIFEST_FILENAME
 from chipcompiler.project.records.mpc import MPC66_V1_CONTRACT_VERSION, MpcInitError, load_init_mpc
+from chipcompiler.utility.file import default_dir_mode, default_file_mode, ensure_user_rw_mode
 
 from .timing_template import SDC_INPUT_FILENAME, render_timing_template
 
@@ -63,7 +64,9 @@ def create_project(command_input: InitInput) -> Path:
     published = False
     try:
         if existing is not None:
-            os.chmod(staging, stat.S_IMODE(existing.st_mode))
+            os.chmod(staging, ensure_user_rw_mode(existing.st_mode, is_dir=True))
+        else:
+            os.chmod(staging, default_dir_mode())
         _populate(staging, target, project_name, design_name, mpc, example)
         try:
             if existing is None:
@@ -276,10 +279,12 @@ def _load_mpc(command_input: InitInput) -> dict[str, object] | None:
 
 
 def _write_file(path: Path, content: str) -> None:
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    target_mode = default_file_mode()
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, target_mode)
     with os.fdopen(descriptor, "w", encoding="utf-8") as output:
         output.write(content)
         output.flush()
+        os.fchmod(output.fileno(), target_mode)
         os.fsync(output.fileno())
 
 

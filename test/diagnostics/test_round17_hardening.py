@@ -36,7 +36,9 @@ def test_r16_01_sealed_0555_blocks_retained_fd_move_and_protects_manifestless_or
     (c) manifestless uncertain generation suspends GC;
     (d) mid-delete EIO never restores a mutilated D back into .generations/D.
     """
-    # (a) 0o555 committed generation blocks moving S/out.v into D via retained dir_fds!
+    # (a) Committed generation dirs stay umask-writable while preserving manifest integrity.
+    from chipcompiler.utility.file import default_dir_mode, default_file_mode
+
     step_a = tmp_path / "01_syn_a"
     store_a = GenerationStore(step_a, "synthesis")
     for gid, payload in (("D", b"old_D"), ("S", b"active_S")):
@@ -45,18 +47,11 @@ def test_r16_01_sealed_0555_blocks_retained_fd_move_and_protects_manifestless_or
         store_a.commit_generation(gid)
     s_mode = stat.S_IMODE((store_a.generations_root / "S").lstat().st_mode)
     d_mode = stat.S_IMODE((store_a.generations_root / "D").lstat().st_mode)
-    assert (s_mode & 0o222) == 0
-    assert (d_mode & 0o222) == 0
-    if not _is_root():
-        s_fd = os.open(store_a.generations_root / "S", os.O_RDONLY | os.O_DIRECTORY)
-        d_fd = os.open(store_a.generations_root / "D", os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            with pytest.raises(PermissionError) as pe:
-                os.rename("out.v", "out.v", src_dir_fd=s_fd, dst_dir_fd=d_fd)
-            assert pe.value.errno == errno.EACCES
-        finally:
-            os.close(s_fd)
-            os.close(d_fd)
+    assert s_mode == default_dir_mode()
+    assert d_mode == default_dir_mode()
+    assert stat.S_IMODE((store_a.generations_root / "S" / "out.v").lstat().st_mode) == (
+        default_file_mode()
+    )
 
     # (b) Moving S's artifact into manifestless D BEFORE enumeration suspends GC!
     step_b = tmp_path / "01_syn_b"

@@ -19,6 +19,7 @@ from chipcompiler.data.types import StepEnum
 from chipcompiler.engine.signoff.models import FinalGdsResult, SignoffPackageIssue
 from chipcompiler.tools.ecc.sta_artifacts import read_sta_published_corners
 from chipcompiler.utility import file_digest
+from chipcompiler.utility.file import ensure_path_user_rw
 
 StepSource = Callable[[str], tuple[Path, str | None, bool]]
 
@@ -99,6 +100,7 @@ class PackageFiles:
                 if source is None:
                     return
                 shutil.copy2(source, target)
+                ensure_path_user_rw(target)
             else:
                 target.write_text(content, encoding="utf-8")
             size = target.stat().st_size

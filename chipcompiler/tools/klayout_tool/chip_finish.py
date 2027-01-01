@@ -59,6 +59,7 @@ from chipcompiler.tools.klayout_tool.overlays import (
 from chipcompiler.tools.klayout_tool.overlays import (
     classify_io_bondpad as classify_io_bondpad,
 )
+from chipcompiler.utility.file import ensure_path_user_rw
 
 DEFAULT_HALO_UM = 30.0
 
@@ -273,6 +274,7 @@ def run_chip_finish(workspace: Workspace, step: EccStep) -> bool:
                 "but no IO pad ring instances were found in input GDS"
             )
         shutil.copy2(input_gds, files.output_gds)
+        ensure_path_user_rw(files.output_gds)
         _verify_finished_gds(files.output_gds, cell_name)
         inner_list = [round(die_um[0], 6), round(die_um[1], 6)]
         step_io.write_step_json(

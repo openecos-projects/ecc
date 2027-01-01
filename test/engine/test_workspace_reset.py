@@ -42,14 +42,17 @@ def _publish(store: GenerationStore, attempt_id: str, *, tool: str = "yosys") ->
             warnings=frozenset(),
         ),
     )
+    from chipcompiler.utility.file import default_dir_mode, default_file_mode
+
+    pointer_bytes = json.dumps({"attempt_id": attempt_id}).encode("utf-8")
     pointer = staging / "commit-pointer.json"
-    pointer.write_text(json.dumps({"attempt_id": attempt_id}))
+    pointer.write_bytes(pointer_bytes)
     generation = store.commit_generation(attempt_id).generation_dir
     sealed = generation / pointer.name
-    assert stat.S_IMODE(staging.stat().st_mode) == 0o500
-    assert stat.S_IMODE(generation.stat().st_mode) == 0o555
-    assert stat.S_IMODE(sealed.stat().st_mode) == 0o444
-    assert pointer.read_bytes() == sealed.read_bytes()
+    assert not staging.exists()
+    assert stat.S_IMODE(generation.stat().st_mode) == default_dir_mode()
+    assert stat.S_IMODE(sealed.stat().st_mode) == default_file_mode()
+    assert sealed.read_bytes() == pointer_bytes
 
 
 @pytest.fixture
@@ -105,7 +108,9 @@ def test_reset_child_preserves_source_and_shared_inodes(completed_flow, tmp_path
     source = flow.workspace.directory
     report = store.step_dir / "report/shared.bin"
     report.write_bytes(b"report")
-    report.chmod(0o444)
+    legacy_report = store.step_dir / "report/legacy_readonly.bin"
+    legacy_report.write_bytes(b"legacy")
+    legacy_report.chmod(0o444)
     pointer = store.generations_root / "first/commit-pointer.json"
     artifact = store.step_dir / "output" / "shared.bin"
     artifact.write_bytes(b"mutable mirror")
@@ -120,6 +125,7 @@ def test_reset_child_preserves_source_and_shared_inodes(completed_flow, tmp_path
             )
             for path in [
                 report,
+                legacy_report,
                 artifact,
                 *store.generations_root.rglob("*"),
                 *store.staging_root.rglob("*"),
@@ -132,6 +138,10 @@ def test_reset_child_preserves_source_and_shared_inodes(completed_flow, tmp_path
         derive_workspace(source, child, reset_from_step="pre_floorplan")
         child_report = child / report.relative_to(source)
         assert child_report.samefile(report)
+        child_legacy = child / legacy_report.relative_to(source)
+        assert not child_legacy.samefile(legacy_report)
+        assert stat.S_IMODE(child_legacy.stat().st_mode) & 0o600 == 0o600
+        assert child_legacy.read_bytes() == b"legacy"
         assert (child / artifact.relative_to(source)).read_bytes() == b"committed"
         child_pointer = child / pointer.relative_to(source)
         assert not child_pointer.samefile(pointer)
@@ -163,8 +173,10 @@ def test_reset_refuses_pinned_generation_and_requires_ledger_commit(completed_fl
         with pytest.raises(OSError, match="persist flow reset"):
             reset_workspace_flow(root, 1)
     assert ledger.read_bytes() == before
+    from chipcompiler.utility.file import default_file_mode
+
     sealed = store.generations_root / "first/commit-pointer.json"
-    assert stat.S_IMODE(sealed.stat().st_mode) == 0o444
+    assert stat.S_IMODE(sealed.stat().st_mode) == default_file_mode()
     _assert_reset(reset_workspace_flow(root, 1))
 
 
@@ -181,7 +193,7 @@ def test_interrupted_cleanup_retries_without_completed_ledger_entries(completed_
 
     def interrupt(name, *args, **kwargs):
         if name == "commit-pointer.json":
-            if len(removed) == 2:
+            if len(removed) == 1:
                 raise InterruptedError("mid-reset")
             removed.append(name)
         return unlink(name, *args, **kwargs)
