@@ -125,3 +125,139 @@ def test_configured_floorplan_targets_are_not_measurements():
 def test_die_utilization_array_units(payload, expected):
     data = extract_design_report_data({"step_metrics": {"harden": payload}})
     assert data.physical.die_utilization_pct == expected
+
+
+def test_collection_preserves_payload_ownership_and_unifies_setup_slack(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from chipcompiler.engine.signoff import inputs as mod
+    from chipcompiler.engine.signoff.report_text import format_text_report
+
+    ps_src = {"corner": "POST_SYNTHESIS", "reg2reg_frequency_mhz": 120.0, "frequency_mhz": 110.0}
+    ws = SimpleNamespace(
+        directory=tmp_path, parameters=SimpleNamespace(data={"frequency_max": 200})
+    )
+    monkeypatch.setattr(mod.StepDirectories, "reader_step_names", lambda self: ["sta"])
+    monkeypatch.setattr(mod.StepDirectories, "path", lambda self, name: tmp_path)
+    monkeypatch.setattr(mod, "_step_metric_payloads", lambda p: [ps_src, {"corner": "B"}])
+    monkeypatch.setattr(mod, "_sta_corner_reports", lambda *a: ({}, None))
+    collected = extract_design_report_data(mod.collect_workspace_inputs(ws))
+    assert (collected.timing.fmax_mhz, collected.timing.reg2reg_fmax_mhz) == (200.0, None)
+
+    def _setup(wns: float, **extra) -> dict:
+        return {"summary": {"setup": {"wns": wns, **extra}}}
+
+    def _slack_row(data) -> str:
+        return next(line for line in format_text_report(data).splitlines() if "Setup Slack" in line)
+
+    consistent = extract_design_report_data(
+        {
+            "parameters": {"Frequency max [MHz]": 200.0},
+            "step_metrics": {"sta": {"corner": "POST_SYNTHESIS", "setup_wns": 0.5}},
+            "sta_corner_reports": {"B": _setup(-0.25)},
+        }
+    )
+    assert (consistent.timing.setup_wns_ns, consistent.timing.fmax_mhz) == (-0.25, 190.48)
+    assert next(p for p in consistent.provenance if p.metric == "Setup WNS").corner == "B"
+    assert "VIOLATION" in _slack_row(consistent)
+
+    for sta, rep in (
+        (
+            {
+                "corner": "A",
+                "setup_wns": 1.0,
+                "signoff_metrics": {"coverage": {"unparseable_corners": ["A"]}},
+            },
+            {},
+        ),
+        ({}, {"A": _setup(1.0, frequency_mhz=180.0, reg2reg_frequency_mhz=-1)}),
+        (
+            {},
+            {
+                "B": _setup(
+                    0.5, corner="A", tns=-9.0, nvp=5, frequency_mhz=180.0, reg2reg_frequency_mhz=-1
+                )
+            },
+        ),
+    ):
+        rej = extract_design_report_data(
+            {
+                "parameters": {"Frequency max [MHz]": 200.0},
+                "step_metrics": {**({"sta": sta} if sta else {}), "synthesis": {"setup_wns": 0.23}},
+                "sta_corner_reports": rep,
+            }
+        )
+        assert (
+            rej.timing.setup_wns_ns,
+            rej.timing.setup_tns_ns,
+            rej.timing.violating_endpoints_setup,
+            rej.timing.fmax_mhz,
+        ) == (None, None, None, None)
+        assert "UNKNOWN" in _slack_row(rej)
+
+    sta_over_rt = extract_design_report_data(
+        {
+            "parameters": {"Frequency max [MHz]": 200.0},
+            "step_metrics": {
+                "sta": _setup(
+                    -0.6, corner="A", tns=-9.0, nvp=5, frequency_mhz=150.0, reg2reg_frequency_mhz=-1
+                ),
+                "routing": {"setup_wns": 0.5, "setup_tns": 0.0},
+            },
+            "sta_corner_reports": {"B": _setup(-0.25, tns=-1.0, nvp=1, frequency_mhz=190.48)},
+        }
+    )
+    assert (
+        sta_over_rt.timing.setup_wns_ns,
+        sta_over_rt.timing.setup_tns_ns,
+        sta_over_rt.timing.violating_endpoints_setup,
+        sta_over_rt.timing.fmax_mhz,
+    ) == (-0.25, -1.0, 1.0, 190.48)
+
+    # Rejected summary.corner excluded from multi_corner_timing; inner valid owner survives;
+    # and TNS uses sta_worst_*_tns_corner instead of WNS corner keys.
+    rej_summary = extract_design_report_data(
+        {
+            "sta_corner_reports": {
+                "X": {
+                    "summary": {
+                        "corner": "A",
+                        "setup": {"wns": 0.1, "tns": -1.0, "nvp": 1, "reg2reg_frequency_mhz": -1},
+                        "hold": {"wns": 0.1, "tns": 0.0, "nvp": 0},
+                    }
+                }
+            }
+        }
+    )
+    assert rej_summary.multi_corner_timing == []
+    assert (rej_summary.timing.setup_tns_ns, rej_summary.timing.hold_wns_ns) == (None, None)
+
+    inner_valid = extract_design_report_data(
+        {
+            "step_metrics": {
+                "sta": {"signoff_metrics": {"coverage": {"unparseable_corners": ["A"]}}}
+            },
+            "sta_corner_reports": {
+                "A": _setup(-0.25, corner="B", tns=-1.0, nvp=1, frequency_mhz=190.0)
+            },
+        }
+    )
+    assert (inner_valid.timing.setup_wns_ns, inner_valid.timing.setup_tns_ns) == (-0.25, -1.0)
+    assert [c.corner for c in inner_valid.multi_corner_timing] == ["B"]
+
+    tns_keys = extract_design_report_data(
+        {
+            "step_metrics": {
+                "sta": {
+                    "signoff_metrics": {"coverage": {"unparseable_corners": ["A"]}},
+                    "sta_worst_setup_corner": "A",
+                    "sta_worst_setup_tns_corner": "B",
+                    "setup_tns": -2.5,
+                    "sta_worst_hold_corner": "B",
+                    "sta_worst_hold_tns_corner": "A",
+                    "hold_tns": -0.5,
+                }
+            }
+        }
+    )
+    assert (tns_keys.timing.setup_tns_ns, tns_keys.timing.hold_tns_ns) == (-2.5, None)

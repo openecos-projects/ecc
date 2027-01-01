@@ -276,6 +276,9 @@ class StaQorSummary:
     max_transition_violations: int | None = None
     max_capacitance_violations: int | None = None
     max_fanout_violations: int | None = None
+    # Core register-to-register Fmax when single-cycle on one clock; None when
+    # absent (legacy qor_summary.json) or no single-cycle reg2reg path exists.
+    reg2reg_frequency_mhz: float | None = None
 
 
 def _endpoint_key(path: dict) -> tuple[str, str]:
@@ -446,6 +449,12 @@ def _nonnegative_int(value) -> int | None:
     return int(number)
 
 
+def positive_frequency_mhz(value: object) -> float | None:
+    """Return a strictly positive finite MHz float, or None for invalid/non-numeric inputs."""
+    number = finite_number(value)
+    return float(number) if number is not None and number > 0 else None
+
+
 def read_sta_qor_summary(
     corner: str, path: Path, *, require_hold: bool = True
 ) -> StaQorSummary | None:
@@ -469,7 +478,9 @@ def read_sta_qor_summary(
     setup_nvp = _nonnegative_int(setup.get("nvp"))
     # iSTA reports no Fmax when the worst setup path is not single-cycle on one clock.
     raw_frequency_mhz = setup.get("frequency_mhz")
-    frequency_mhz = finite_number(raw_frequency_mhz)
+    frequency_mhz = positive_frequency_mhz(raw_frequency_mhz)
+    raw_reg2reg_frequency_mhz = setup.get("reg2reg_frequency_mhz")
+    reg2reg_frequency_mhz = positive_frequency_mhz(raw_reg2reg_frequency_mhz)
     hold_wns = finite_number(hold.get("wns")) if isinstance(hold, dict) else None
     hold_tns = finite_number(hold.get("tns")) if isinstance(hold, dict) else None
     hold_nvp = _nonnegative_int(hold.get("nvp")) if isinstance(hold, dict) else None
@@ -480,7 +491,8 @@ def read_sta_qor_summary(
         setup_wns is None
         or setup_tns is None
         or setup_nvp is None
-        or (raw_frequency_mhz is not None and (frequency_mhz is None or frequency_mhz <= 0))
+        or (raw_frequency_mhz is not None and frequency_mhz is None)
+        or (raw_reg2reg_frequency_mhz is not None and reg2reg_frequency_mhz is None)
         or (require_hold and (hold_wns is None or hold_tns is None or hold_nvp is None))
     ):
         return None
@@ -498,4 +510,5 @@ def read_sta_qor_summary(
         max_transition_violations=_nonnegative_int(design_statistics.get("tran")),
         max_capacitance_violations=_nonnegative_int(design_statistics.get("cap")),
         max_fanout_violations=_nonnegative_int(design_statistics.get("fanout")),
+        reg2reg_frequency_mhz=reg2reg_frequency_mhz,
     )

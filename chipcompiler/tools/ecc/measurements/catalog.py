@@ -590,6 +590,13 @@ QOR_METRIC_MAP = {
         "dimension": "timing",
         "polarity": "higher_is_better",
     },
+    "Reg2Reg Frequency [MHz]": {
+        "name": "sta_reg2reg_frequency_mhz",
+        "display_name": "STA Reg2Reg Frequency",
+        "unit": "MHz",
+        "dimension": "timing",
+        "polarity": "higher_is_better",
+    },
     "Suggested Frequency [MHz]": {
         "name": "sta_suggested_frequency_mhz",
         "display_name": "STA Suggested Frequency",

@@ -158,14 +158,22 @@ def format_text_report(
         )
     )
     fmax = _fmt(timing.fmax_mhz, "MHz") if timing.fmax_mhz is not None else "N/A"
-    lines.append(_row("Achieved Fmax", fmax, "Max operating frequency"))
+    fmax_note = (
+        "See Reg2Reg Fmax"
+        if timing.fmax_mhz is None and timing.reg2reg_fmax_mhz is not None
+        else "Max operating frequency"
+    )
+    lines.append(_row("Achieved Fmax", fmax, fmax_note))
+    if timing.reg2reg_fmax_mhz is not None:
+        lines.append(
+            _row("Reg2Reg Fmax", _fmt(timing.reg2reg_fmax_mhz, "MHz"), "Core reg-to-reg Fmax")
+        )
     if timing.suggested_frequency_mhz is not None:
         lines.append(
             _row(
                 "Suggested Fmax",
                 _fmt(timing.suggested_frequency_mhz, "MHz"),
-                f"Retarget with over-provision guard (period: "
-                f"{_fmt(timing.suggested_period_ns, 'ns')})",
+                f"Retarget ({_fmt(timing.suggested_period_ns, 'ns')})",
             )
         )
     lines.append(

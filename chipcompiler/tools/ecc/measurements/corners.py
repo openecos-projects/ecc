@@ -96,6 +96,8 @@ def _sta_signoff_metrics(
     frequency,
     frequency_corner: str,
     drv_counts: dict | None = None,
+    reg2reg_frequency=None,
+    reg2reg_frequency_corner: str = "",
 ) -> dict:
     sta_data = json_read(workspace.config.get(StepEnum.STA.value, ""))
     sta_data = sta_data if isinstance(sta_data, dict) else {}
@@ -177,6 +179,7 @@ def _sta_signoff_metrics(
     setup_status = _sta_group_status(coverage_status, setup_wns, setup_tns, setup_violation_count)
     hold_status = _sta_group_status(coverage_status, hold_wns, hold_tns, hold_violation_count)
     frequency_status = _sta_frequency_status(coverage_status, frequency)
+    reg2reg_frequency_status = _sta_frequency_status(coverage_status, reg2reg_frequency)
     drv_counts = drv_counts or {}
     drv_values = [drv_counts.get(metric_id) for metric_id in STA_DRV_METRIC_IDS]
     if any(value is None for value in drv_values):
@@ -217,6 +220,11 @@ def _sta_signoff_metrics(
             "status": frequency_status,
             "minimum_mhz": frequency,
             "corner": frequency_corner or None,
+        },
+        "reg2reg_frequency": {
+            "status": reg2reg_frequency_status,
+            "minimum_mhz": reg2reg_frequency,
+            "corner": reg2reg_frequency_corner or None,
         },
         "drv": {
             "status": drv_status,

@@ -16,6 +16,7 @@ STA_QOR_CORNER_FIELDS = {
     "min_WNS": "sta_worst_hold_corner",
     "min_TNS": "sta_worst_hold_tns_corner",
     "Frequency [MHz]": "sta_worst_frequency_corner",
+    "Reg2Reg Frequency [MHz]": "sta_worst_reg2reg_frequency_corner",
     "setup_violation_count": "sta_corner_scope",
     "hold_violation_count": "sta_corner_scope",
     "sta_corner_count": "sta_corner_scope",
@@ -205,7 +206,7 @@ def _metric_analysis_group_and_rating(
             return "sta_drv_closure", {"gate": True, "score": False, "trend": True}
         if metric_id == "sta_frequency_mhz":
             return "sta_frequency_margin", {"gate": False, "score": True, "trend": True}
-        if metric_id == "sta_suggested_frequency_mhz":
+        if metric_id in {"sta_reg2reg_frequency_mhz", "sta_suggested_frequency_mhz"}:
             return "sta_frequency_margin", {"gate": False, "score": False, "trend": True}
     return group, rating
 

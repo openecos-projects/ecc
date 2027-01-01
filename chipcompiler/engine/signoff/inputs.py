@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from chipcompiler.data.artifacts.names import (
+    POST_SYNTHESIS_STA_CORNER,
     QOR_SUMMARY_FILENAME,
     STA_POWER_REPORT_FILENAME,
     STA_QOR_REPORT_FILENAME,
@@ -165,11 +166,51 @@ def _norm_key(key: str) -> str:
     return re.sub(r"[\s_-]", "", key.lower())
 
 
-def _get_nested_value(obj: dict, path_str: str):
+def _owner_corner_from(owners: list[dict], corner_keys: tuple[str, ...]) -> str | None:
+    for owner in reversed(owners):
+        for key in corner_keys:
+            val = owner.get(key)
+            if isinstance(val, str) and val:
+                return val
+    return None
+
+
+def is_postsyn_corner(name: object) -> bool:
+    """Match both canonical lowercase ('post_synthesis') and display ('POST_SYNTHESIS') keys."""
+    return isinstance(name, str) and name.casefold() == POST_SYNTHESIS_STA_CORNER.casefold()
+
+
+def _is_excluded_owner(
+    owners: list[dict],
+    value: object,
+    corner_keys: tuple[str, ...],
+    excluded_corners: frozenset[str] = frozenset(),
+    *,
+    exclude_postsyn: bool = True,
+) -> bool:
+    if not exclude_postsyn and not excluded_corners:
+        return False
+    chain = [*owners, value] if _is_record(value) else owners
+    owner = _owner_corner_from(chain, corner_keys)
+    return (exclude_postsyn and is_postsyn_corner(owner)) or (
+        owner is not None and owner in excluded_corners
+    )
+
+
+def _get_nested_value(
+    obj: dict,
+    path_str: str,
+    *,
+    exclude_postsyn: bool = False,
+    corner_keys: tuple[str, ...] = ("corner",),
+    excluded_corners: frozenset[str] = frozenset(),
+):
     current = obj
+    visited: list[dict] = []
     for part in path_str.split("."):
         if not _is_record(current):
             return None
+        visited.append(current)
         if part in current and current[part] is not None:
             current = current[part]
             continue
@@ -180,47 +221,89 @@ def _get_nested_value(obj: dict, path_str: str):
                 break
         else:
             return None
+    if _is_excluded_owner(
+        visited, current, corner_keys, excluded_corners, exclude_postsyn=exclude_postsyn
+    ):
+        return None
     return current
 
 
-def _find_metric_in_record(metrics_record, aliases, stage_name):
-    if not _is_record(metrics_record):
+def _find_metric_in_record(
+    metrics_record,
+    aliases,
+    stage_name,
+    *,
+    exclude_postsyn: bool = False,
+    corner_keys: tuple[str, ...] = ("corner",),
+    skip_subkeys: frozenset[str] = frozenset(),
+    excluded_corners: frozenset[str] = frozenset(),
+):
+    records = (
+        [r for r in metrics_record if _is_record(r)]
+        if isinstance(metrics_record, list)
+        else ([metrics_record] if _is_record(metrics_record) else [])
+    )
+    if not records:
         return None
 
-    metrics = metrics_record.get("metrics")
-    if isinstance(metrics, list):  # schema 3 array format
-        for item in metrics:
-            if not _is_record(item):
-                continue
-            item_id = _norm_key(item.get("id", "") or "")
-            display_name = _norm_key(item.get("display_name", "") or "")
-            for alias in aliases:
-                norm_alias = _norm_key(alias)
-                if (item_id == norm_alias or display_name == norm_alias) and item.get(
-                    "value"
-                ) is not None:
-                    return item, item.get("id") or alias, stage_name
+    def _excluded(owners: list[dict], value: object) -> bool:
+        return _is_excluded_owner(
+            owners, value, corner_keys, excluded_corners, exclude_postsyn=exclude_postsyn
+        )
+
+    for rec in records:
+        metrics = rec.get("metrics")
+        if isinstance(metrics, list):  # schema 3 array format
+            for item in metrics:
+                if not _is_record(item) or _excluded([rec, item], item.get("value")):
+                    continue
+                item_id = _norm_key(item.get("id", "") or "")
+                display_name = _norm_key(item.get("display_name", "") or "")
+                for alias in aliases:
+                    norm_alias = _norm_key(alias)
+                    if (item_id == norm_alias or display_name == norm_alias) and item.get(
+                        "value"
+                    ) is not None:
+                        return item, item.get("id") or alias, stage_name
 
     for alias in aliases:  # direct root keys
-        if metrics_record.get(alias) is not None:
-            return metrics_record[alias], alias, stage_name
+        for rec in records:
+            raw = rec.get(alias)
+            if raw is None or _excluded([rec], raw):
+                continue
+            return raw, alias, stage_name
 
     for alias in aliases:  # dotted paths
         if "." in alias:
-            nested = _get_nested_value(metrics_record, alias)
-            if nested is not None:
-                return nested, alias, stage_name
+            for rec in records:
+                nested = _get_nested_value(
+                    rec,
+                    alias,
+                    exclude_postsyn=exclude_postsyn,
+                    corner_keys=corner_keys,
+                    excluded_corners=excluded_corners,
+                )
+                if nested is not None:
+                    return nested, alias, stage_name
 
-    for key, val in metrics_record.items():  # one-level nested objects
-        if _is_record(val):
+    for rec in records:
+        for key, val in rec.items():  # one-level nested objects
+            if _norm_key(key) in skip_subkeys or not _is_record(val):
+                continue
+            if (exclude_postsyn and is_postsyn_corner(key)) or key in excluded_corners:
+                continue
             for alias in aliases:
-                if val.get(alias) is not None:
-                    return val[alias], f"{key}.{alias}", stage_name
+                raw = val.get(alias)
+                if raw is None or _excluded([rec, val], raw):
+                    continue
+                return raw, f"{key}.{alias}", stage_name
 
     for alias in aliases:  # normalized root keys
         norm_alias = _norm_key(alias)
-        for key, val in metrics_record.items():
-            if _norm_key(key) == norm_alias and val is not None:
+        for rec in records:
+            for key, val in rec.items():
+                if _norm_key(key) != norm_alias or val is None or _excluded([rec], val):
+                    continue
                 return val, key, stage_name
 
     return None
@@ -286,22 +369,50 @@ class StepMetricStore:
 
     def __init__(self) -> None:
         self._stages: dict[str, dict] = {}
+        self._sources: dict[str, list[dict]] = {}
 
     def add(self, stage: str, payload: dict) -> None:
         if not _is_record(payload):
             return
         self._stages.setdefault(stage, {}).update(payload)
+        self._sources.setdefault(stage, []).append(payload)
 
     def stage(self, name: str) -> dict | None:
         return self._stages.get(name)
 
-    def query(self, category, display_name, stage_priority, aliases, unit="", provenance=None):
+    def query(
+        self,
+        category,
+        display_name,
+        stage_priority,
+        aliases,
+        unit="",
+        provenance=None,
+        *,
+        exclude_postsyn: bool = False,
+        corner_keys: tuple[str, ...] = ("corner",),
+        skip_subkeys: frozenset[str] = frozenset(),
+        excluded_corners: frozenset[str] = frozenset(),
+    ):
         """Return (value, stage, source_key); falls back to parameters."""
         for stage in stage_priority:
             step_data = self._stages.get(stage)
             if not step_data:
                 continue
-            finding = _find_metric_in_record(step_data, aliases, stage)
+            target = (
+                list(reversed(self._sources.get(stage) or [step_data]))
+                if exclude_postsyn or excluded_corners
+                else step_data
+            )
+            finding = _find_metric_in_record(
+                target,
+                aliases,
+                stage,
+                exclude_postsyn=exclude_postsyn,
+                corner_keys=corner_keys,
+                skip_subkeys=skip_subkeys,
+                excluded_corners=excluded_corners,
+            )
             if finding is not None:
                 number = _report_number(
                     finding[0], finding[1], display_name, step_data.get("schema_version")
@@ -342,16 +453,37 @@ def _first_str(*candidates):
     return None
 
 
-def _query(store, params, provenance, category, display_name, stage_priority, aliases, unit=""):
+def _query(
+    store,
+    params,
+    provenance,
+    category,
+    display_name,
+    stage_priority,
+    aliases,
+    unit="",
+    *,
+    exclude_postsyn: bool = False,
+    corner_keys: tuple[str, ...] = ("corner",),
+):
     """queryMetric: stage sweep, then parameter fallback (CONFIGURED)."""
     value, stage, source_key = store.query(
-        category, display_name, stage_priority, aliases, unit, provenance
+        category,
+        display_name,
+        stage_priority,
+        aliases,
+        unit,
+        provenance,
+        exclude_postsyn=exclude_postsyn,
+        corner_keys=corner_keys,
     )
     # A configured floorplan target is not a measured utilization.
     if value is not None or (category == "Physical" and unit == "%"):
         return value, stage, source_key
     for alias in aliases:
         if _is_record(params) and params.get(alias) is not None:
+            if exclude_postsyn and _is_excluded_owner([params], params[alias], corner_keys):
+                continue
             number = _report_number(params[alias], alias, display_name)
             if number is not None:
                 if provenance is not None:
@@ -514,21 +646,25 @@ def collect_workspace_inputs(workspace) -> dict:
     }
     # Report stages are the flow step names (``placement``, ``sta``).
     step_metrics: dict[str, dict] = {}
+    step_metric_sources: dict[str, list[dict]] = {}
     for step_name in directories.reader_step_names():
         if not _step_has_current_results(flow_states, step_name):
             continue
         step_dir = directories.path(step_name)
         if not step_dir.is_dir():
             continue
+        payloads = _step_metric_payloads(step_dir)
         merged: dict = {}
-        for payload in _step_metric_payloads(step_dir):
+        for payload in payloads:
             merged.update(payload)
         if merged:
             step_metrics[step_name] = merged
+            step_metric_sources[step_name] = payloads
 
     corners, power_payload = _sta_corner_reports(workspace, directories, flow_states)
     if power_payload:
         step_metrics.setdefault(StepEnum.POWER_ANALYSIS, {}).update(power_payload)
+        step_metric_sources.setdefault(StepEnum.POWER_ANALYSIS, []).append(power_payload)
 
     from chipcompiler.utility.version import version_payload
 
@@ -545,6 +681,7 @@ def collect_workspace_inputs(workspace) -> dict:
         "parameters": parameters,
         "flow": flow,
         "step_metrics": step_metrics,
+        "step_metric_sources": step_metric_sources,
         "sta_corner_reports": corners,
         "version_info": version_payload(),
     }
