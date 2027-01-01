@@ -389,8 +389,17 @@ def test_cts_plan_passes_clock_tree_out_dir_and_publishes_binary_files_and_progr
         ct_file = plan.clock_tree_out_dir / f"geometry.clock_tree.{part}.bin"
         ct_file.write_bytes(b"CT" + part.encode())
 
-    def fake_save_data(*, workspace, step, ecc_module, feature_step=False, clock_tree_graph=None):
+    def fake_save_data(
+        *,
+        workspace,
+        step,
+        ecc_module,
+        feature_step=False,
+        clock_tree_graph=None,
+        skip_clock_tree=False,
+    ):
         assert clock_tree_graph is None
+        assert skip_clock_tree is True
         geom = step.output.geometry
         epoch = geom / "epochs" / "1"
         epoch.mkdir(parents=True, exist_ok=True)
