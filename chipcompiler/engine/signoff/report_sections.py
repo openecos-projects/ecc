@@ -501,8 +501,8 @@ def _extract_verification(q) -> VerificationMetrics:
         antenna_violations=q(
             "Verification",
             "Antenna Violations",
-            [StepEnum.DRC, StepEnum.ROUTING],
-            ["antenna_violations", "antenna_errors", "antenna_count"],
+            [StepEnum.ANTENNA_CHECK, StepEnum.DRC, StepEnum.ROUTING],
+            ["antenna_violation_count", "antenna_violations", "antenna_errors", "antenna_count"],
         )[0],
         erc_violations=q(
             "Verification",

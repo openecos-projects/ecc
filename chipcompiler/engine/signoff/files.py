@@ -160,6 +160,14 @@ class PackageFiles:
         patterns = [
             "*_ecc/feature/**/*",
             "*_ecc/subflow.json",
+            "*_placeopt/feature/**/*",
+            "*_placeopt/subflow.json",
+            "*_placeopt/analysis/telemetry.json",
+            "*_placeopt/analysis/effective_config.json",
+            "*_placeopt/analysis/parameter_consumption.json",
+            "*_yosys/feature/**/*",
+            "*_kepler_formal/feature/**/*",
+            "*_klayout/feature/**/*",
         ]
         for pattern in patterns:
             for path_text in sorted(glob.glob(str(workspace_dir / pattern), recursive=True)):
@@ -172,8 +180,18 @@ class PackageFiles:
                     required=False,
                     ignore_missing=True,
                 )
-        output_db_dirs = sorted(workspace_dir.glob("*_ecc/output/*_db"))
-        output_view_dirs = sorted(workspace_dir.glob("*_ecc/output/*_view"))
+        output_db_dirs = sorted(
+            [
+                *workspace_dir.glob("*_ecc/output/*_db"),
+                *workspace_dir.glob("*_placeopt/output/*_db"),
+            ]
+        )
+        output_view_dirs = sorted(
+            [
+                *workspace_dir.glob("*_ecc/output/*_view"),
+                *workspace_dir.glob("*_placeopt/output/*_view"),
+            ]
+        )
         for source in output_db_dirs + output_view_dirs:
             self.copy_tree_files(
                 source_dir=source,

@@ -201,6 +201,29 @@ def test_an_edit_only_blocks_the_affected_suffix(fork):
     assert not parent_steps(child, parent)
 
 
+@pytest.mark.parametrize("param", ["route.bottom_layer", "route.top_layer"])
+def test_placeopt_routing_layer_edits_invalidate_cts_and_routing(fork, param):
+    child, parent = fork()
+    child.ws.snapshot["workspaceSpec"]["parameters"][param] = "MET4"
+    inherited = parent_steps(child, parent)
+    assert "cts" not in inherited
+    assert "routing" not in inherited
+
+
+@pytest.mark.parametrize("step", ["cts", "routing"])
+@pytest.mark.parametrize(
+    ("config_key", "path"),
+    [
+        ("placeopt", ("gpugr_bottom_routing_layer",)),
+        ("placeopt", ("gpugr_top_routing_layer",)),
+        ("routing", ("RT", "-bottom_routing_layer")),
+        ("routing", ("RT", "-top_routing_layer")),
+    ],
+)
+def test_placeopt_cts_and_routing_declare_routing_layer_reads(step, config_key, path):
+    assert any(read.overlaps(config_key, path) for read in PLACEOPT_READS[step])
+
+
 def test_unchanged_unverified_legalization_allows_the_pending_suffix(fork):
     child, parent = fork()
     rows = assess(parent.ws, details=True).parameters["records"]
