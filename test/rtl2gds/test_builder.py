@@ -70,14 +70,26 @@ def test_default_flow_data_marks_checker_steps():
     }
 
 
+def test_klayout_signoff_extends_the_standard_chain_after_harden():
+    standard = builder_module.build_rtl2gds_flow()
+    extended = builder_module.build_rtl2gds_flow(klayout_signoff=True)
+    assert extended[:17] == standard
+    assert [(str(step), tool) for step, tool, _ in extended[17:]] == [
+        ("chip_finish", "klayout"),
+        ("dummy_fill", "klayout"),
+        ("gds_drc", "klayout"),
+        ("density_check", "klayout"),
+        ("gds_antenna", "klayout"),
+        ("gds_lvs", "klayout"),
+    ]
+
+
 def test_build_rtl2gds_flow_skip_removes_exactly_the_skipped_steps():
-    flow = builder_module.build_rtl2gds_flow(skip=("diff_opt", SkippableStepEnum.TIMING_OPT.value))
+    flow = builder_module.build_rtl2gds_flow(skip=("cts", SkippableStepEnum.POST_ROUTE_LEC.value))
 
     step_names = [step.value for step, _tool, _state in flow]
     unfiltered = [step.value for step, _tool, _state in builder_module.build_rtl2gds_flow()]
-    assert step_names == [
-        name for name in unfiltered if name not in {"diff_opt", "timing_optimization"}
-    ]
+    assert step_names == [name for name in unfiltered if name not in {"cts", "post_route_lec"}]
 
 
 def test_build_flow_range_slices_the_canonical_chain():
@@ -157,6 +169,28 @@ def test_build_flow_range_rejects_skipped_step_as_boundary():
         builder_module.build_flow_range("synthesis", "cts", skip=("cts",))
 
 
+@pytest.mark.parametrize(
+    ("retired", "replacement"),
+    [
+        ("preplace", "placement"),
+        ("diff_opt", "placement"),
+        ("diff_sizing", "placement"),
+        ("legalization", "cts"),
+        ("timing_optimization", "routing"),
+    ],
+)
+def test_retired_selections_name_the_replacement(retired, replacement):
+    hint = f"retired flow step '{retired}' was folded into '{replacement}'"
+    with pytest.raises(ValueError, match=hint):
+        builder_module.resolve_skip_steps({"skip_steps": [retired]})
+    with pytest.raises(ValueError, match=hint):
+        builder_module.build_flow_range(retired, "routing")
+    with pytest.raises(ValueError, match=hint):
+        builder_module.build_flow_range("synthesis", retired)
+    with pytest.raises(ValueError, match=f"retired anchor '{retired}'.*'lec@{replacement}'"):
+        builder_module.resolve_insert_steps({"insert_steps": [f"lec@{retired}"]})
+
+
 def test_resolve_lec_engine_absent_key_yields_the_code_default():
     from chipcompiler.data import DEFAULT_LEC_ENGINE, LECEngineEnum
 
@@ -201,9 +235,9 @@ def test_resolve_skip_steps_explicit_empty_list_runs_everything():
     [
         (["cts"], ("cts",)),
         (["cts", "cts"], ("cts",)),
-        # Retired legacy steps (lec, diff_opt, timing_optimization, ...) are accepted and dropped.
-        (["post_route_lec", "timing_optimization"], ("post_route_lec",)),
-        (["lec", "diff_opt"], ()),
+        (["post_route_lec", "cts"], ("cts", "post_route_lec")),
+        # lec is no chain step: existing files still list it, and it is dropped.
+        (["lec", "cts"], ("cts",)),
         # Any chain step may be named; plan_flow decides whether the rest runs.
         (["routing", "synthesis", "cts"], ("synthesis", "cts", "routing")),
     ],
@@ -217,7 +251,7 @@ def test_resolve_skip_steps_dedupes_in_canonical_order(raw, expected):
 @pytest.mark.parametrize(
     "raw",
     [
-        "diff_opt",
+        "cts",
         None,
         [1],
         ["bogus"],
@@ -263,13 +297,14 @@ def test_all_creation_paths_build_the_same_ledger_for_one_policy(declared_policy
     ]
 
     assert sidecar == ranged == preset
-    assert ("cts" in sidecar) == (not declared_policy)
+    assert len(sidecar) == (16 if declared_policy else 17)
+    assert ("cts" in sidecar, "routing" in sidecar) == (not declared_policy, True)
 
 
 def test_policy_only_flow_config_never_yields_a_ledger():
     from chipcompiler.data.workspace import build_dynamic_flow_data
 
-    assert build_dynamic_flow_data({"skip_steps": ["diff_opt"]}) == {}
+    assert build_dynamic_flow_data({"skip_steps": ["cts"]}) == {}
     assert build_dynamic_flow_data({"skip_steps": []}) == {}
 
 
@@ -322,7 +357,7 @@ def test_preset_ledger_may_start_after_a_skipped_first_step():
 def test_ledger_is_never_built_for_a_selection_missing_required_design_data():
     from chipcompiler.data.workspace import build_dynamic_flow_data
 
-    with pytest.raises(ValueError, match="routing requires legal"):
+    with pytest.raises(ValueError, match="routing requires legal; enable cts or placement"):
         build_dynamic_flow_data({"preset": "rtl2gds", "skip_steps": ["placement", "cts"]})
 
 

@@ -131,10 +131,10 @@ def test_missing_section_is_rejected(tmp_path: Path) -> None:
 
 def test_missing_field_is_rejected(tmp_path: Path) -> None:
     data = _valid_manifest()
-    del data["sizer"]["root_marker"]
+    del data["placeopt"]["root_marker"]
     path = _write_toml(tmp_path, data)
     with pytest.raises(
-        LIST_VERSIONS.RevisionError, match="missing required fields: sizer.root_marker"
+        LIST_VERSIONS.RevisionError, match="missing required fields: placeopt.root_marker"
     ):
         LIST_VERSIONS.load_manifest(path)
 
@@ -155,9 +155,7 @@ def test_unknown_section_is_rejected(tmp_path: Path) -> None:
         LIST_VERSIONS.load_manifest(path)
 
 
-@pytest.mark.parametrize(
-    "section", ["oss_cad_suite", "sizer", "placeopt", "kepler-formal", "e2e-designs"]
-)
+@pytest.mark.parametrize("section", ["oss_cad_suite", "placeopt", "kepler-formal", "e2e-designs"])
 @pytest.mark.parametrize("bad_sha", ["abc123", "A" * 64, "g" * 64, "0" * 63, "0" * 65])
 def test_invalid_sha256_is_rejected(tmp_path: Path, section: str, bad_sha: str) -> None:
     data = _valid_manifest()
@@ -167,7 +165,7 @@ def test_invalid_sha256_is_rejected(tmp_path: Path, section: str, bad_sha: str) 
         LIST_VERSIONS.load_manifest(path)
 
 
-@pytest.mark.parametrize("section", ["sizer", "placeopt", "kepler-formal", "pdk", "e2e-designs"])
+@pytest.mark.parametrize("section", ["placeopt", "kepler-formal", "pdk", "e2e-designs"])
 @pytest.mark.parametrize("bad_commit", ["abc123", "F" * 40, "z" * 40, "0" * 39, "0" * 41])
 def test_invalid_git_commit_is_rejected(tmp_path: Path, section: str, bad_commit: str) -> None:
     data = _valid_manifest()
@@ -177,12 +175,21 @@ def test_invalid_git_commit_is_rejected(tmp_path: Path, section: str, bad_commit
         LIST_VERSIONS.load_manifest(path)
 
 
-@pytest.mark.parametrize("bad_run_id", [0, -5, True, False, "12345"])
-def test_invalid_sizer_run_id_is_rejected(tmp_path: Path, bad_run_id: Any) -> None:
+@pytest.mark.parametrize("bad_commit", ["abc123", "F" * 40, "z" * 40, "0" * 39, "0" * 41])
+def test_invalid_placeopt_ecc_tools_commit_is_rejected(tmp_path: Path, bad_commit: str) -> None:
     data = _valid_manifest()
-    data["sizer"]["run_id"] = bad_run_id
+    data["placeopt"]["ecc_tools_commit"] = bad_commit
     path = _write_toml(tmp_path, data)
-    with pytest.raises(LIST_VERSIONS.RevisionError, match="invalid run ID for sizer"):
+    with pytest.raises(LIST_VERSIONS.RevisionError, match="invalid placeopt.ecc_tools_commit"):
+        LIST_VERSIONS.load_manifest(path)
+
+
+@pytest.mark.parametrize("bad_run_id", [0, -5, True, False, "12345"])
+def test_invalid_placeopt_run_id_is_rejected(tmp_path: Path, bad_run_id: Any) -> None:
+    data = _valid_manifest()
+    data["placeopt"]["run_id"] = bad_run_id
+    path = _write_toml(tmp_path, data)
+    with pytest.raises(LIST_VERSIONS.RevisionError, match="invalid run ID for placeopt"):
         LIST_VERSIONS.load_manifest(path)
 
 

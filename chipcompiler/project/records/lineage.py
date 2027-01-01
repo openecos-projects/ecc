@@ -138,6 +138,23 @@ def _inherited_layout_issues(
     ]
 
 
+def _physical_provenance(root: Path) -> dict[str, Any] | None:
+    """Trace the frozen handoff, including locally inherited signoff evidence."""
+    proof = read_upstream_provenance(root)
+    if not proof or proof.get("mode") != "continuation":
+        return proof
+    origin = bounded_origin(proof)
+    if not origin:
+        return proof
+    return {
+        **origin,
+        "inherited_steps": {
+            **origin.get("inherited_steps", {}),
+            **proof.get("inherited_steps", {}),
+        },
+    }
+
+
 def resolve_lineage_records(
     workspace: Any,
     *,
@@ -152,7 +169,7 @@ def resolve_lineage_records(
     step_set = set(step_names)
     has_synthesis = StepEnum.SYNTHESIS.value in step_set
     design = getattr(getattr(workspace, "design", None), "name", "") or ""
-    provenance = read_upstream_provenance(workspace_dir)
+    provenance = _physical_provenance(workspace_dir)
 
     manifest = _load_project_manifest(workspace_dir)
     manifest_entry = _manifest_entry_for_workspace(manifest, workspace_dir)
@@ -163,8 +180,6 @@ def resolve_lineage_records(
     )
     manifest_source_id, manifest_branch_step = _manifest_branch_info(manifest_entry)
 
-    if provenance and not has_synthesis and provenance.get("mode") == "continuation":
-        provenance = bounded_origin(provenance) or provenance
     if isinstance(provenance, Mapping) and provenance.get("mode") == "continuation":
         source_id = str(provenance.get("source_workspace_id") or manifest_source_id or "") or None
         branch_step = str(provenance.get("branch_step") or manifest_branch_step or "") or None
@@ -362,7 +377,7 @@ def _resolve_step_sources(
                 verified, reason = verify_hop_handoff(
                     root,
                     None,
-                    read_upstream_provenance(root),
+                    _physical_provenance(root),
                     entry_step,
                     *parents[source_id],
                     design,
@@ -539,7 +554,7 @@ def _resolve_bounded_lineage(
             )
             break
 
-        parent_prov = read_upstream_provenance(parent_dir)
+        parent_prov = _physical_provenance(parent_dir)
         parent_mismatches = inherited_layout_mismatches(parent_dir, parent_prov)
         if parent_mismatches:
             for mismatch in parent_mismatches:
@@ -635,7 +650,7 @@ def find_lineage_dependents(project_dir: Path | str, workspace_id: str) -> list[
             ws_dir = Path(entry.workspace_path) if entry.workspace_path else project / candidate_id
             if not ws_dir.is_dir():
                 continue
-            prov = read_upstream_provenance(ws_dir)
+            prov = _physical_provenance(ws_dir)
             if isinstance(prov, Mapping):
                 if prov.get("mode") != "bounded":
                     continue

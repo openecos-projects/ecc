@@ -73,17 +73,17 @@ def test_selection_missing_required_data_is_not_written(capsys, create_cli_proje
     with open(os.path.join(project_dir, "ecc.toml")) as f:
         before = f.read()
 
-    rc, records = _edit(capsys, project_dir, "--disable", "routing")
+    rc, records = _edit(capsys, project_dir, "--disable", "placement")
 
     assert rc == 1
     assert records == [
         {
             "kind": "error",
             "error": "flow_selection_invalid",
-            "step": "filler",
-            "missing": ["routed"],
-            "fixes": ["routing"],
-            "reason": "filler requires routed; enable routing",
+            "step": "cts",
+            "missing": ["placed"],
+            "fixes": ["placement"],
+            "reason": "cts requires placed; enable placement",
         }
     ]
     with open(os.path.join(project_dir, "ecc.toml")) as f:
@@ -220,7 +220,7 @@ def test_the_flag_with_a_selection_missing_required_data_is_not_written(capsys, 
         capsys,
         project_dir,
         "--disable",
-        "routing",
+        "placement",
         "--max-parallel-steps",
         "2",
         "--yes",
@@ -264,8 +264,8 @@ def test_a_dumb_terminal_cannot_draw_the_checkbox(capsys, monkeypatch, create_cl
     assert "flow_edit_requires_terminal" in capsys.readouterr().out
 
 
-#: Down from Synthesis to post_route_lec (index 11).
-_TO_POST_ROUTE_LEC = "\x1b[B" * 11
+#: Down from synthesis to cts.
+_TO_CTS = "\x1b[B" * 5
 
 
 def _scripted_terminal(monkeypatch, keys):
@@ -283,10 +283,10 @@ def _scripted_terminal(monkeypatch, keys):
 @pytest.mark.parametrize(
     ("args", "keys"),
     [
-        # One read may hold several keys: disable post_route_lec (row 12), save, confirm.
-        ([], [_TO_POST_ROUTE_LEC + " ", "\r", "y"]),
-        (["--disable", "post_route_lec"], ["y"]),
-        (["--yes"], [_TO_POST_ROUTE_LEC + " ", "\r"]),
+        # One read may hold several keys: disable cts (row 6), save, confirm.
+        ([], [_TO_CTS + " ", "\r", "y"]),
+        (["--disable", "cts"], ["y"]),
+        (["--yes"], [_TO_CTS + " ", "\r"]),
     ],
 )
 def test_terminal_selection_is_written_once_confirmed(
@@ -299,7 +299,7 @@ def test_terminal_selection_is_written_once_confirmed(
 
     assert rc == 0
     assert "+ wrote [flow] to" in capsys.readouterr().out
-    assert _toml(project_dir)["flow"]["skip_steps"] == ["post_route_lec"]
+    assert _toml(project_dir)["flow"]["skip_steps"] == ["cts"]
 
 
 def test_the_checkbox_saves_the_chosen_max_parallel_steps(capsys, monkeypatch, create_cli_project):
@@ -320,7 +320,7 @@ def test_the_checkbox_saves_the_chosen_max_parallel_steps(capsys, monkeypatch, c
     }
 
 
-@pytest.mark.parametrize("keys", [["\r", "y"], [_TO_POST_ROUTE_LEC + " ", "\r", "y"]])
+@pytest.mark.parametrize("keys", [["\r", "y"], [_TO_CTS + " ", "\r", "y"]])
 def test_the_checkbox_keeps_the_current_value_unless_asked(
     capsys, monkeypatch, create_cli_project, keys
 ):
@@ -350,7 +350,7 @@ def test_the_terminal_flag_change_is_confirmed_before_it_is_written(
 
 @pytest.mark.parametrize(
     ("args", "keys"),
-    [([], ["\r", "y"]), (["--disable", "diff_opt", "--yes"], [])],
+    [([], ["\r", "y"]), (["--disable", "cts", "--yes"], [])],
 )
 def test_a_policy_skipping_the_flow_target_is_edited_with_it_enabled(
     capsys, monkeypatch, create_cli_project, set_flow_preset, args, keys
@@ -374,7 +374,7 @@ def test_declined_selection_is_not_written(capsys, monkeypatch, create_cli_proje
     project_dir = create_cli_project()
     with open(os.path.join(project_dir, "ecc.toml")) as f:
         before = f.read()
-    _scripted_terminal(monkeypatch, [_TO_POST_ROUTE_LEC + " ", "\r", answer])
+    _scripted_terminal(monkeypatch, [_TO_CTS + " ", "\r", answer])
 
     rc = cli_main.run(["flow", "edit", "--project", project_dir])
 

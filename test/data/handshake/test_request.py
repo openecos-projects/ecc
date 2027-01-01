@@ -53,7 +53,7 @@ def _request(flow: EngineFlow, name: str):
 
 def _run_succeeded(flow: EngineFlow, name: str) -> None:
     """Mark the ledger record of *name* as the run the flow claims."""
-    record = flow.get_step(name, "ecc") or flow.get_step(name, "dreamplace")
+    record = flow.get_step(name, "ecc") or flow.get_step(name, "placeopt")
     assert record is not None
     record["state"] = StateEnum.Success.value
 

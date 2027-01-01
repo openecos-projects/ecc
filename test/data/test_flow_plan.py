@@ -3,6 +3,7 @@
 import pytest
 
 from chipcompiler.data import DEFAULT_SKIP_STEPS
+from chipcompiler.data.flow.catalog import build_default_flow_catalog, resolve_flow_plan
 from chipcompiler.data.flow.check import Severity
 from chipcompiler.data.flow.needs import StepNeeds, plan_needs
 from chipcompiler.data.flow.plan import (
@@ -18,7 +19,7 @@ from chipcompiler.data.types import AnalysisData, DesignState
 _RTL2GDS = preset_chain("rtl2gds")
 
 
-def test_plan_marks_skipped_and_optional_steps():
+def test_plan_marks_skipped_cts_and_keeps_routing():
     plan = plan_flow(_RTL2GDS, skip_steps=["cts"], start="placement", end="routing")
 
     assert plan == FlowPlan(
@@ -39,13 +40,20 @@ def test_plan_marks_skipped_and_optional_steps():
         ),
         violations=(
             PlanViolation(
-                "routing",
-                Severity.WARNING,
-                frozenset({DesignState.CLOCK_TREE}),
-                ("cts",),
+                "routing", Severity.WARNING, frozenset({DesignState.CLOCK_TREE}), ("cts",)
             ),
         ),
     )
+
+
+def test_a_skipped_post_route_check_stays_optional_in_the_plan():
+    plan = plan_flow(_RTL2GDS, skip_steps=["post_route_lec"], start="antenna_check", end="rcx")
+    assert plan.steps == (
+        PlannedStep("antenna_check", "ecc", enabled=True, optional=False),
+        PlannedStep("post_route_lec", "kepler_formal", enabled=False, optional=True),
+        PlannedStep("rcx", "ecc", enabled=True, optional=False),
+    )
+    assert plan.violations == ()
 
 
 def test_default_skip_policy_plans_a_clean_chain():
@@ -55,6 +63,16 @@ def test_default_skip_policy_plans_a_clean_chain():
     assert plan.enabled_steps == tuple(
         name for name, _tool in _RTL2GDS if name not in DEFAULT_SKIP_STEPS
     )
+
+
+@pytest.mark.parametrize("skipped", [set(), {"cts"}])
+def test_catalog_keeps_the_standard_chain_and_providers_with_or_without_cts(skipped):
+    # The catalog exposes the standard post-route check as an opt-in capability.
+    plan = resolve_flow_plan(
+        build_default_flow_catalog(), skip_steps=skipped, enable_optional={"post_route_lec"}
+    )
+    expected = [(name, tool) for name, tool in _RTL2GDS if name not in skipped]
+    assert [(name, plan.step_providers[name]) for name in plan.step_order] == expected
 
 
 def test_skipping_cts_degrades_timing_steps_and_names_cts_as_the_fix():
@@ -71,7 +89,7 @@ def test_skipping_cts_degrades_timing_steps_and_names_cts_as_the_fix():
     )
 
 
-def test_unlegalized_clock_tree_blocks_routing_and_names_every_legalizing_fix():
+def test_missing_legal_placement_blocks_routing_and_names_every_legalizing_fix():
     plan = plan_flow(_RTL2GDS, skip_steps=["placement", "cts"])
 
     error = PlanViolation(
@@ -85,7 +103,7 @@ def test_unlegalized_clock_tree_blocks_routing_and_names_every_legalizing_fix():
 
 
 def test_leading_steps_are_supplied_by_the_entry_inputs():
-    plan = plan_flow(_RTL2GDS, skip_steps=["synthesis", "diff_opt"])
+    plan = plan_flow(_RTL2GDS, skip_steps=["synthesis", "post_route_lec"])
 
     assert plan.enabled_steps[0] == "pre_floorplan"
     assert plan.available == frozenset(

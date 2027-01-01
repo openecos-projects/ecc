@@ -6,6 +6,7 @@ import pytest
 
 from chipcompiler.tools.ecc.sta_qor import (
     StaPowerSummary,
+    StaQorSummary,
     read_power_step_summary_json,
     read_sta_power_summary,
     read_sta_power_summary_json,
@@ -239,17 +240,78 @@ def test_read_sta_power_summary_json_returns_none_for_malformed_json(tmp_path):
     assert read_sta_power_summary_json(summary_path) is None
 
 
-def _write_qor_summary(path, design_statistics):
+def _write_qor_summary(path, design_statistics, *, frequency_mhz=100):
     payload = {
         "path_groups": [],
         "summary": {
-            "setup": {"wns": 1.0, "tns": 0.0, "nvp": 0, "frequency_mhz": 100},
+            "setup": {"wns": 1.0, "tns": 0.0, "nvp": 0, "frequency_mhz": frequency_mhz},
             "hold": {"wns": 0.1, "tns": 0.0, "nvp": 0},
         },
     }
     if design_statistics is not None:
         payload["design_statistics"] = design_statistics
     path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+@pytest.mark.parametrize("omit_frequency", [False, True], ids=["null", "omitted"])
+def test_read_sta_qor_summary_without_single_cycle_frequency(tmp_path, omit_frequency):
+    # USB MAX_125/Cworst has a virtual IO clock on the worst setup path.
+    path = tmp_path / "qor_summary.json"
+    setup = {"wns": 3.226, "tns": 0.0, "nvp": 0, "frequency_mhz": None}
+    summary_setup = dict(setup)
+    if omit_frequency:
+        del summary_setup["frequency_mhz"]
+    hold = {"wns": 0.094, "tns": 0.0, "nvp": 0}
+    payload = {
+        "path_groups": [
+            {"name": "VCLK_clk_48", "setup": setup, "hold": {**hold, "wns": 5.199}},
+            {"name": "CLK_clk_48", "setup": {**setup, "wns": 3.702}, "hold": hold},
+            {
+                "name": "**async_default**",
+                "setup": {**setup, "wns": 4.903},
+                "hold": {**hold, "wns": 0.800},
+            },
+        ],
+        "summary": {"setup": summary_setup, "hold": hold},
+        "design_statistics": {
+            "cap": 0,
+            "fanout": 0,
+            "tran": 0,
+            "tdrc": 0,
+            "min_period": 0,
+            "min_pulse_width": 0,
+            "cella": 8408,
+            "bufs": None,
+            "leafs_k": 2,
+            "tnets_k": None,
+            "ctbuf": None,
+            "regs": None,
+        },
+    }
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    assert read_sta_qor_summary("MAX_125/Cworst", path, require_hold=True) == StaQorSummary(
+        corner="MAX_125/Cworst",
+        path=path,
+        setup_wns=3.226,
+        setup_tns=0.0,
+        setup_nvp=0,
+        frequency_mhz=None,
+        hold_wns=0.094,
+        hold_tns=0.0,
+        hold_nvp=0,
+        max_transition_violations=0,
+        max_capacitance_violations=0,
+        max_fanout_violations=0,
+    )
+
+
+@pytest.mark.parametrize("require_hold", [True, False])
+@pytest.mark.parametrize("frequency", [0, -1, "100", "bad", True, float("inf"), float("nan")])
+def test_read_sta_qor_summary_rejects_invalid_frequency(tmp_path, require_hold, frequency):
+    path = tmp_path / "qor_summary.json"
+    _write_qor_summary(path, None, frequency_mhz=frequency)
+    assert read_sta_qor_summary("MAX_125/Cworst", path, require_hold=require_hold) is None
 
 
 def test_read_sta_qor_summary_reads_drv_counts(tmp_path):

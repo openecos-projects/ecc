@@ -55,13 +55,15 @@ def test_flow_without_clock_tree_runs_on_ideal_clocks():
 @pytest.mark.parametrize(
     ("without", "expected"),
     [
-        # Unified placeopt CTS includes post-CTS legalization, so routing has legal placement.
+        # Unified CTS legalizes its output. Without CTS, placement supplies legality.
         ((), ()),
         (
             ("placement", "cts"),
-            (_error("routing", DesignState.LEGAL), _warning("routing", DesignState.CLOCK_TREE)),
+            (
+                _error("routing", DesignState.LEGAL),
+                _warning("routing", DesignState.CLOCK_TREE),
+            ),
         ),
-        # Placement is legal; skipping CTS leaves legal placement with ideal clocks.
         (("cts",), (_warning("routing", DesignState.CLOCK_TREE),)),
     ],
 )

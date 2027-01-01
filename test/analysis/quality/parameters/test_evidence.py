@@ -64,8 +64,11 @@ def test_edit_journal_does_not_rewrite_creation_or_project(parameter_workspace):
 def test_explicit_zero_and_generated_override_have_different_meaning(parameter_workspace):
     key = "timing_opt.hold_margin"
     ws = parameter_workspace(explicit={key: 0})
-    path = ws.path / "custom_timing_optimization/params.json"
-    _edit(path, lambda doc: doc["config"]["sizer"].update({"hold_stage.hold_margin": 0.06}))
+    for name in ("cts", "routing"):
+        path = ws.path / f"custom_{name}/params.json"
+        _edit(
+            path, lambda doc: doc["config"]["optimization"].update({"hold_stage.hold_margin": 0.06})
+        )
     result = analyze_parameters(ws)
     row = _row(result, key)
     assert (row["status"], row["resolved"], row["config"]) == ("adjusted", 0, 0.06)
@@ -109,7 +112,8 @@ def test_an_old_attempt_cannot_be_mixed_with_a_new_generation(
     parameter_workspace, artifact, change, reason
 ):
     ws = parameter_workspace()
-    _edit(ws.path / "custom_timing_optimization" / artifact, lambda doc: doc.update(change))
+    for name in ("cts", "routing"):
+        _edit(ws.path / f"custom_{name}" / artifact, lambda doc: doc.update(change))
     snapshot = parameter_snapshot(ws)
     assert not snapshot.complete and reason in snapshot.reasons
     assert "timing_opt.hold_margin" not in snapshot.values

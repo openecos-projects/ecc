@@ -16,9 +16,9 @@ def indexed_workspace(tmp_path):
     steps = [
         {
             "name": "placement",
-            "tool": "dreamplace",
+            "tool": "placeopt",
             "state": "Success",
-            **step_fields("placement", "dreamplace"),
+            **step_fields("placement", "placeopt"),
         }
     ]
     (root / "home" / "flow.json").write_text(json.dumps({"schema_version": 3, "steps": steps}))
@@ -32,7 +32,7 @@ def indexed_workspace(tmp_path):
     snapshot["stepOutputs"]["steps"] = [
         {
             "step": "placement",
-            "tool": "dreamplace",
+            "tool": "placeopt",
             "state": "Success",
             "verilog": {"path": "output.v", "exists": True},
             "def": {"path": "output.def", "exists": True},

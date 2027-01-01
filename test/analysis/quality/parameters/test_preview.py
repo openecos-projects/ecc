@@ -61,7 +61,7 @@ def test_multiple_edits_use_project_flow_and_schema_without_writes(parameter_wor
                 "changed": True,
             }
             for key, old, new, first in (
-                ("timing_opt.hold_margin", 0.09, 0.07, "timing_optimization"),
+                ("timing_opt.hold_margin", 0.09, 0.07, "placement"),
                 ("placement:place.target_density", 0.52, 0.59, "placement"),
                 ("floorplan.core_util", 0.48, 0.42, "pre_floorplan"),
             )
@@ -108,6 +108,7 @@ def test_incomplete_flow_does_not_report_future_work_as_lost(parameter_workspace
         ("place.target_density=0.66", "parameter_step_required"),
         ("sta:place.target_density=0.4", "parameter_not_applicable"),
         ("pre_floorplan:floorplan.core_util=0.6", "parameter_not_applicable"),
+        ("cts:legalization.num_threads=4", "unsupported_native_parameter"),
         ("pdk.libs=[]", "parameter_requires_refresh"),
         ("synthesis.strategy=guess", "invalid_parameter"),
         ("floorplan.core_util=NaN", "invalid_parameter"),
@@ -118,7 +119,7 @@ def test_incomplete_flow_does_not_report_future_work_as_lost(parameter_workspace
         ("design.frequency_mhz=120", "invalid_frequency"),
         ("timing_opt.hold_margin=0.17", "conflicting_parameter_patch"),
         ('timing_opt.global_routing_rc={"x":1e500}', "invalid_parameter"),
-        ("cts.skew_bound=0.03", "invalid_scope"),
+        ("emir.technology_file_path=tech.dat", "invalid_scope"),
     ],
 )
 def test_invalid_batches_are_rejected_as_a_whole(parameter_workspace, override, code):
@@ -156,7 +157,7 @@ def test_invalid_combined_profile_never_leaks_internal_file_names(parameter_work
 
 def test_derived_configuration_drift_blocks_an_unsafe_preview(parameter_workspace):
     ws = parameter_workspace()
-    path = workspace_config_paths(ws.path)["dreamplace"]
+    path = workspace_config_paths(ws.path)["placeopt"]
     manifest = {"files": {path.name: {"sha256": hashlib.sha256(path.read_bytes()).hexdigest()}}}
     (ws.path / "home/config-derived-manifest.json").write_text(json.dumps(manifest))
     path.write_text(json.dumps({"target_density": 0.68}))
@@ -177,7 +178,7 @@ def test_derived_configuration_drift_blocks_an_unsafe_preview(parameter_workspac
     ],
 )
 def test_typed_inputs_match_physical_quantity_and_config_arity(parameter_workspace, override):
-    ws = parameter_workspace(extra_steps={"cts": "ecc"})
+    ws = parameter_workspace()
     preview = analyze_parameters(ws, [override])["preview"]
     assert not preview["valid"]
     assert preview["errors"][0]["code"] == "invalid_parameter"
@@ -205,19 +206,25 @@ def test_shared_config_collision_is_reported_before_resolving_a_profile(
     "edits",
     [
         ["route.bottom_layer=M3", "placement:place.gpugr_bottom_routing_layer=M3"],
-        ["placement:place.num_threads=6", "legalization:legalization.num_threads=4"],
+        ["placement:place.num_threads=6", "placeopt.dr_mode=fresh"],
     ],
 )
 def test_same_rendered_value_or_disjoint_step_targets_are_safe(parameter_workspace, edits):
-    ws = parameter_workspace(
-        placement_resolver=lambda *_: {}, extra_steps={"legalization": "dreamplace"}
-    )
+    ws = parameter_workspace(placement_resolver=lambda *_: {})
     result = analyze_parameters(ws, edits)["preview"]
     assert result["valid"] and len(result["changes"]) == 2
 
 
-def test_hold_preview_honors_sizer_nonnegative_limit(parameter_workspace):
-    from chipcompiler.data.config_params import sizer_native
+def test_legalization_is_unsupported_and_not_recommended(parameter_workspace):
+    key = "legalization.cell_padding_sites"
+    result = analyze_parameters(parameter_workspace(), [f"{key}=3"])
+    assert result["preview"]["errors"] == [{"key": key, "code": "unsupported_native_parameter"}]
+    row = next(row for row in result["records"] if row["key"] == key)
+    assert row["support"]["recommendable"] is False
+
+
+def test_hold_preview_honors_placeopt_nonnegative_limit(parameter_workspace):
+    from chipcompiler.data.config_params import placeopt_native
 
     ws = parameter_workspace()
     result = analyze_parameters(ws, ["timing_opt.hold_margin=-0.01"])
@@ -225,11 +232,12 @@ def test_hold_preview_honors_sizer_nonnegative_limit(parameter_workspace):
     assert not preview["valid"]
     assert preview["errors"][0]["code"] == "invalid_parameter"
     assert not preview["affected"] and not preview["invalidated"]
-    for key in ("timing_opt.hold_margin", "timing_opt.hold_rc_mode"):
-        row = next(r for r in result["records"] if r["key"] == key)
-        assert row["support"]["native"] == "supported"
-        assert row["support"]["sourceVersion"] == sizer_native.SOURCE_VERSION
-        assert row["support"]["consumption"] == "unknown"
+    rows = {row["key"]: row["support"] for row in result["records"]}
+    assert rows["timing_opt.hold_margin"]["native"] == "supported"
+    assert rows["timing_opt.hold_margin"]["sourceVersion"] == placeopt_native.SOURCE_VERSION
+    assert rows["timing_opt.hold_rc_mode"]["native"] == "unknown"
+    assert rows["timing_opt.hold_rc_mode"]["sourceVersion"] is None
+    assert rows["timing_opt.hold_margin"]["consumption"] == "unknown"
     assert analyze_parameters(parameter_workspace(name="zero"), ["timing_opt.hold_margin=0"])[
         "preview"
     ]["valid"]

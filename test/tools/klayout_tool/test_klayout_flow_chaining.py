@@ -138,7 +138,7 @@ def test_rtl2gds_flow_target_stays_harden_and_stages_group_post_harden_checkers(
 
     chain = preset_chain("rtl2gds", klayout_signoff=True)
     assert flow_target(chain) == StepEnum.HARDEN.value
-    full_plan = plan_flow(chain, skip_steps=())
+    full_plan = plan_flow(chain, skip_steps=resolve_skip_steps(None))
     stages = {
         step.name: stage
         for step, stage in zip(full_plan.steps, plan_stages(full_plan.steps), strict=True)
@@ -362,7 +362,7 @@ def test_every_creation_path_follows_klayout_signoff(klayout_signoff):
     ranged = [
         str(step)
         for step, _tool, _state in build_flow_range(
-            "synthesis", last, skip=(), klayout_signoff=klayout_signoff
+            "synthesis", last, klayout_signoff=klayout_signoff
         )
     ]
 
@@ -373,7 +373,7 @@ def test_every_creation_path_follows_klayout_signoff(klayout_signoff):
     # A rerun (`ecc run --from`) reconciles against the same chain.
     from chipcompiler.engine.reconcile import _target_entries
 
-    reconciled = [name for name, _tool in _target_entries({**config, "skip_steps": []})]
+    reconciled = [name for name, _tool in _target_entries(config)]
     assert reconciled == ledger
 
 

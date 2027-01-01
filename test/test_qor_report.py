@@ -5,20 +5,14 @@ from types import SimpleNamespace
 import pytest
 
 from chipcompiler.analysis.qor.report import build_qor_report, generate_qor_report
+from chipcompiler.data.flow.build import build_dynamic_flow_data
+from chipcompiler.data.step import unindexed_step_directory
 from chipcompiler.engine.signoff.report_checklist import (
     build_checklist_report,
     generate_checklist_report,
 )
-from test.analysis.qor.helpers import touch_qor_evidence
-from test.flow_fixture import step_fields
-
-
-def _write(path, payload):
-    if str(path).endswith("qor_metrics.json"):
-        touch_qor_evidence(path, payload)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
-        json.dump(payload, f)
+from test.analysis.qor.helpers import write_json as _write
+from test.analysis.qor.helpers import write_lec_proof
 
 
 def _metric(metric_id, value, project_role="final", **overrides):
@@ -50,78 +44,27 @@ def _metrics_payload(metrics):
 
 def _make_workspace(tmp_path, *, with_metrics=True, with_checklist=True):
     root = tmp_path / "ws"
-    _write(
-        root / "home" / "flow.json",
-        {
-            "schema_version": 3,
-            "steps": [
-                {
-                    "name": "synthesis",
-                    "tool": "yosys",
-                    "state": "Success",
-                    **step_fields("synthesis", "yosys"),
-                },
-                {
-                    "name": "floorplan",
-                    "tool": "ecc",
-                    "state": "Success",
-                    **step_fields("floorplan", "ecc"),
-                },
-                {
-                    "name": "placement",
-                    "tool": "dreamplace",
-                    "state": "Success",
-                    **step_fields("placement", "dreamplace"),
-                },
-                {
-                    "name": "cts",
-                    "tool": "ecc",
-                    "state": "Success",
-                    **step_fields("cts", "ecc"),
-                },
-                {
-                    "name": "routing",
-                    "tool": "ecc",
-                    "state": "Success",
-                    **step_fields("routing", "ecc"),
-                },
-                {
-                    "name": "drc",
-                    "tool": "ecc",
-                    "state": "Success",
-                    **step_fields("drc", "ecc"),
-                },
-                {
-                    "name": "lvs",
-                    "tool": "ecc",
-                    "state": "Success",
-                    **step_fields("lvs", "ecc"),
-                },
-                {
-                    "name": "rcx",
-                    "tool": "ecc",
-                    "state": "Success",
-                    **step_fields("rcx", "ecc"),
-                },
-                {
-                    "name": "sta",
-                    "tool": "ecc",
-                    "state": "Success",
-                    **step_fields("sta", "ecc"),
-                },
-                {
-                    "name": "harden",
-                    "tool": "ecc",
-                    "state": "Success",
-                    **step_fields("harden", "ecc"),
-                },
-            ],
-        },
-    )
+    flow = build_dynamic_flow_data({"start_step": "synthesis", "end_step": "harden"})
+    assert "steps" in flow
+    for step in flow["steps"]:
+        step["directory"] = unindexed_step_directory(step["directory"])
+        step["state"] = "Success"
+    _write(root / "home" / "flow.json", flow)
     from chipcompiler.data.workspace.config import save_workspace_config
 
     assert save_workspace_config(root, {"design": "gcd", "frequency_max": 50.0})
     if with_metrics:
+        write_lec_proof(root)
+        _write(
+            root / "antenna_check_ecc" / "analysis" / "qor_metrics.json",
+            _metrics_payload(
+                [
+                    _metric("antenna_violation_count", 0, "gate"),
+                    _metric("antenna_signal_net_count", 42, "trend"),
+                    _metric("antenna_gate_pin_count", 91, "trend"),
+                ]
+            ),
+        )
         _write(
             root / "drc_ecc" / "analysis" / "qor_metrics.json",
             _metrics_payload([_metric("drc_count", 0, "gate")]),

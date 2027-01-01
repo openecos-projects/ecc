@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from chipcompiler.cli import main as cli_main
 
 
@@ -30,7 +32,7 @@ def test_new_workspace_range_uses_ecc_toml_inputs_and_registers_after_execution(
     design_def, netlist = _set_design_inputs(project_dir)
     monkeypatch.setattr(
         "chipcompiler.rtl2gds.builder.build_rtl2gds_flow",
-        lambda *, skip=(), lec_engine=None, **_: [("cts", "ecc", "Unstart")],
+        lambda *, skip=(), lec_engine=None, **_: [("cts", "placeopt", "Unstart")],
     )
 
     rc = cli_main.run(
@@ -67,6 +69,32 @@ def test_new_workspace_range_uses_ecc_toml_inputs_and_registers_after_execution(
     assert result["status"] == "success"
 
 
+@pytest.mark.parametrize(
+    ("start", "end", "retired"),
+    [("preplace", "routing", "preplace"), ("synthesis", "diff_sizing", "diff_sizing")],
+)
+def test_retired_range_boundary_reports_placement_before_creation(
+    create_cli_project, mock_pdk_validation, capsys, start, end, retired
+):
+    mock_pdk_validation()
+    project = create_cli_project()
+    rc = cli_main.run(["run", "--project", project, "--from", start, "--to", end, "--json"])
+
+    assert rc == 1
+    assert json.loads(capsys.readouterr().out) == [
+        {
+            "kind": "error",
+            "error": "flow_range_invalid",
+            "reason": (
+                f"retired flow step {retired!r} was folded into 'placement' in the 17-step "
+                "PlaceOpt flow; historical workspaces remain read-only, create a new workspace "
+                "and target 'placement' instead"
+            ),
+        }
+    ]
+    assert not (Path(project) / "project.json").exists()
+
+
 def test_fresh_workspace_requires_a_complete_flow_range(
     tmp_path, capsys, create_cli_project, plain_records
 ):
@@ -83,7 +111,20 @@ def test_fresh_workspace_requires_a_complete_flow_range(
     assert not (Path(project_dir) / "project.json").exists()
 
 
-def test_flow_range_rejects_overwrite(tmp_path, capsys, create_cli_project, plain_records):
+def test_overwrite_replaces_existing_workspace_with_fresh_range(
+    create_cli_project, create_flow_json, flow_mocks
+):
+    project = create_cli_project()
+    create_flow_json(str(Path(project) / "ws"))
+    args = ["run", "--project", project, "--workspace", "ws", "--overwrite"]
+    assert cli_main.run([*args, "--from", "synthesis", "--to", "synthesis"]) == 0
+    assert flow_mocks.capture["create_kwargs"]["flow_config"] == {
+        "start_step": "synthesis",
+        "end_step": "synthesis",
+    }
+
+
+def test_new_flow_range_rejects_overwrite(tmp_path, capsys, create_cli_project, plain_records):
     project_dir = create_cli_project()
 
     rc = cli_main.run(
@@ -218,7 +259,7 @@ def test_skipped_extend_to_does_not_fail_as_non_canonical(tmp_path):
     from chipcompiler.rtl2gds.builder import rtl2gds_step_names
 
     all_steps = rtl2gds_step_names()
-    skipped_step = "post_route_lec"
+    skipped_step = "cts"
     end_index = all_steps.index(skipped_step) - 1
     run_dir = tmp_path / "ws_skip"
     _bounded_existing_workspace(run_dir, step_count=end_index + 1, skip_steps=[skipped_step])

@@ -20,20 +20,14 @@ REQUIRED: dict[str, tuple[str, ...]] = {
         "version",
         "sha256",
     ),
-    "sizer": (
+    "placeopt": (
         "repo",
         "workflow",
         "run_id",
         "git_commit",
+        "ecc_tools_commit",
+        "profile",
         "artifact",
-        "archive",
-        "root_marker",
-        "sha256",
-    ),
-    "placeopt": (
-        "repo",
-        "release",
-        "git_commit",
         "archive",
         "root_marker",
         "sha256",
@@ -60,14 +54,12 @@ REQUIRED: dict[str, tuple[str, ...]] = {
 
 SHA_SECTIONS: tuple[str, ...] = (
     "oss_cad_suite",
-    "sizer",
     "placeopt",
     "kepler-formal",
     "e2e-designs",
 )
 
 COMMIT_SECTIONS: tuple[str, ...] = (
-    "sizer",
     "placeopt",
     "kepler-formal",
     "pdk",
@@ -142,14 +134,18 @@ def validate_manifest(manifest: Any) -> dict[str, dict[str, Any]]:
     if bad_commits:
         raise RevisionError(f"revision.toml has invalid Git commits in: {', '.join(bad_commits)}")
 
-    run_id = manifest["sizer"]["run_id"]
+    ecc_tools_commit = manifest["placeopt"]["ecc_tools_commit"]
+    if not isinstance(ecc_tools_commit, str) or _COMMIT_RE.fullmatch(ecc_tools_commit) is None:
+        raise RevisionError("revision.toml has invalid placeopt.ecc_tools_commit")
+
+    run_id = manifest["placeopt"]["run_id"]
     if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0:
-        raise RevisionError("revision.toml has invalid run ID for sizer")
+        raise RevisionError("revision.toml has invalid run ID for placeopt")
 
     bad_values: list[str] = []
     for section in sorted(REQUIRED):
         for field in REQUIRED[section]:
-            if section == "sizer" and field == "run_id":
+            if section == "placeopt" and field == "run_id":
                 continue
             value = manifest[section][field]
             if not isinstance(value, str) or not value or "\n" in value or "\r" in value:

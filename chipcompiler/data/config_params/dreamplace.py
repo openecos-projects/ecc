@@ -230,13 +230,14 @@ def _place(
 ):
     return config_param(
         f"place.{param}",
-        "dreamplace",
+        "placeopt",
         (param,),
         default,
         applies=applies,
         description=DREAMPLACE_PARAMETER_DESCRIPTIONS[param],
         type=type,
         choices=choices,
+        step_scoped=True,
     )
 
 

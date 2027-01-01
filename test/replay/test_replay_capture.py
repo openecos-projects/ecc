@@ -36,7 +36,7 @@ def test_diffs_preserve_input_pdn_and_checkpoint_touched_state(tmp_path):
     sample(capture, 0, baseline)
     sample(capture, 1, {"inst:a": instance(20), "inst:b": instance(40)}, scope="instances")
     sample(capture, 2, {"inst:a": instance(0)}, scope="instances", final=True)
-    publish(tmp_path, "a", "placement", "dreamplace", 300)
+    publish(tmp_path, "a", "placement", "placeopt", 300)
     manifest = json.loads((tmp_path / "attempts/a/manifest.json").read_text())
     frames = [
         json.loads((tmp_path / "attempts/a" / f["path"]).read_text()) for f in manifest["frames"]
@@ -75,8 +75,8 @@ def execution(tmp_path):
     workspace = SimpleNamespace(directory=tmp_path, parameters=SimpleNamespace(data={}))
     step = SimpleNamespace(
         name="placement",
-        tool="dreamplace",
-        output=SimpleNamespace(geometry=tmp_path / "place_dreamplace/output/geometry"),
+        tool="placeopt",
+        output=SimpleNamespace(geometry=tmp_path / "placement_placeopt/output/geometry"),
     )
     return workspace, step
 
@@ -136,10 +136,10 @@ def test_missing_final_and_failed_sampler_never_publish(tmp_path):
     capture = tmp_path / "attempts/a/capture"
     sample(capture, 0, {"inst:a": instance(0)})
     with pytest.raises(ValueError, match="committed"):
-        publish(tmp_path, "a", "placement", "dreamplace", 10)
+        publish(tmp_path, "a", "placement", "placeopt", 10)
     atomic_json(capture / "error.json", {"error": "disk full"})
     with pytest.raises(ValueError, match="capture failed"):
-        publish(tmp_path, "a", "placement", "dreamplace", 10)
+        publish(tmp_path, "a", "placement", "placeopt", 10)
     assert not (tmp_path / "manifest.json").exists()
 
 
@@ -210,7 +210,7 @@ def test_partial_samples_preserve_master_and_orientation(tmp_path):
     sample(capture, 0, baseline)
     sample(capture, 1, {"inst:a": instance(0)}, scope="instances")
     sample(capture, 2, {"inst:a": {**instance(0), "master": "BUF_X2", "orient": 1}}, final=True)
-    publish(tmp_path, "a", "placement", "dreamplace", 300)
+    publish(tmp_path, "a", "placement", "placeopt", 300)
     directory = tmp_path / "attempts/a/subflows/000/frames"
     assert "touched_add" not in json.loads((directory / "000001.json").read_text())
     assert json.loads((directory / "000002.json").read_text())["touched"] == ["inst:a"]
@@ -268,7 +268,7 @@ def test_runner_boundaries_include_stages_without_geometry(tmp_path, monkeypatch
     capture_subflow("load data", "Success")
     capture_subflow("run placement", "Success")
     capture_subflow("analysis", "Success")
-    publish(tmp_path, "a", "placement", "dreamplace", 300)
+    publish(tmp_path, "a", "placement", "placeopt", 300)
     manifest = json.loads((tmp_path / "attempts/a/manifest.json").read_text())
     assert manifest["subflow_timing"] == [
         {"name": "load data", "state": "Success", "start_ns": 0, "end_ns": 25},
@@ -313,7 +313,7 @@ def test_subflow_ongoing_and_success_form_one_timed_node(tmp_path, begin, end, e
             for state, elapsed in [("Ongoing", begin), ("Success", end)]
         )
     )
-    publish(tmp_path, "a", "placement", "dreamplace", 100)
+    publish(tmp_path, "a", "placement", "placeopt", 100)
     manifest = json.loads((tmp_path / "attempts/a/manifest.json").read_text())
     assert manifest["subflow_timing"] == [
         {
@@ -350,7 +350,7 @@ def test_route_replacement_preserves_power_and_pin_vias(tmp_path):
     routed = {"new": {"kind": "wire", "bbox": [10, 10, 20, 20]}}
     sample(capture, 0, baseline)
     sample(capture, 1, routed, scope="routing", final=True)
-    publish(tmp_path, "a", "routing", "ecc", 100)
+    publish(tmp_path, "a", "routing", "placeopt", 100)
     final = json.loads((tmp_path / "attempts/a/subflows/000/frames/000001.json").read_text())
     assert final["upsert"] == {"power": baseline["power"], "pin": baseline["pin"], **routed}
 
@@ -479,7 +479,7 @@ def test_state_changes_and_clip_summaries(tmp_path):
                 "objects": scene,
             },
         )
-    publish(tmp_path, "a", "placement", "dreamplace", 10)
+    publish(tmp_path, "a", "placement", "placeopt", 10)
     frames = json.loads((directory / "manifest.json").read_text())["frames"]
     assert [(frame["clip_kind"], frame["clip_seconds"]) for frame in frames] == [
         ("hold", 0.35),
@@ -556,7 +556,7 @@ def test_earlier_patch_is_applied_after_native_input(tmp_path):
     sample(capture, 4, {"inst:a": instance(20)}, scope="patch", final=True)
     (capture / "4.json").rename(capture / "native-final.json")
 
-    publish(tmp_path, "a", "placement", "dreamplace", 400)
+    publish(tmp_path, "a", "placement", "placeopt", 400)
     manifest = json.loads((directory / "manifest.json").read_text())
     frames = manifest["frames"]
     assert [frame["elapsed_ns"] for frame in frames] == [250, 250, 400]

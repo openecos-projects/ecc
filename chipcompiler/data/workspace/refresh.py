@@ -7,7 +7,7 @@ from chipcompiler.utility.path import path_text
 from ..parameter import reload_parameter
 from ..pdk.profile_catalog import validate_ics55_cell_paths
 from ..types import StepEnum
-from .layout import EccData
+from .layout import EccData, LecInput
 from .macro_location import refresh_generated_macro_location
 from .models import Workspace, WorkspaceStep
 from .paths import build_workspace_config_paths
@@ -146,6 +146,9 @@ def _refresh_floorplan_config(workspace: Workspace, step: WorkspaceStep | None =
     side_endcap["left_cell_name"] = workspace.pdk.end_cap or side_endcap.get("left_cell_name", "")
     side_endcap["right_cell_name"] = workspace.pdk.end_cap or side_endcap.get("right_cell_name", "")
 
+    # PDN defaults depend on the restored mode before the managed JSON is rewritten.
+    if "floorplan.io_placer.mode" in workspace.pending_config_resets:
+        floorplan["io_placer"]["mode"] = workspace.pending_config_resets["floorplan.io_placer.mode"]
     refresh_pdn_defaults(
         floorplan,
         workspace.parameters.data,
@@ -211,7 +214,7 @@ def refresh_workspace_config(workspace: Workspace) -> None:
     from chipcompiler.data.parameter_targets import derive_parameter_configs
     from chipcompiler.utility import json_read, json_write
 
-    from .parameters import refresh_dreamplace_config
+    from .parameters import refresh_placeopt_config
 
     _reload_workspace_parameters(workspace)
 
@@ -262,9 +265,11 @@ def refresh_workspace_config(workspace: Workspace) -> None:
         )
 
     _refresh_floorplan_config(workspace)
-    derive_parameter_configs(workspace.config, workspace.parameters.data)
+    derive_parameter_configs(
+        workspace.config, workspace.parameters.data, resets=workspace.pending_config_resets
+    )
 
-    refresh_dreamplace_config(workspace)
+    refresh_placeopt_config(workspace)
 
     from .config_manifest import record_derived_config
     from .config_overrides import apply_config_overrides
@@ -289,6 +294,7 @@ def refresh_workspace_config(workspace: Workspace) -> None:
 
     sync_bondpad_libraries(workspace, write_sdc=True)
     record_derived_config(workspace)
+    workspace.pending_config_resets.clear()
 
 
 def update_step_config(workspace: Workspace, step: WorkspaceStep) -> None:
@@ -304,7 +310,8 @@ def update_step_config(workspace: Workspace, step: WorkspaceStep) -> None:
             f"DB config missing or corrupt (no 'INPUT' or 'OUTPUT' key): {workspace.config['db']}"
         )
     db["INPUT"]["def_path"] = path_text(step.input.def_)
-    db["INPUT"]["verilog_path"] = path_text(step.input.verilog)
+    verilog = step.input.gate_verilog if isinstance(step.input, LecInput) else step.input.verilog
+    db["INPUT"]["verilog_path"] = path_text(verilog)
     db["OUTPUT"]["output_dir_path"] = path_text(step.output.dir)
     json_write(workspace.config["db"], db)
 

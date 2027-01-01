@@ -29,6 +29,7 @@ from chipcompiler.data.types import (
 from chipcompiler.data.workspace.logging import log_flow
 from chipcompiler.data.workspace.models import WorkspaceStep
 from chipcompiler.engine.db import EngineDB
+from chipcompiler.engine.flow.compatibility import migration_hint, require_active_flow
 from chipcompiler.engine.flow.completion import (
     finalize_interrupted_subflow as _finalize_interrupted_subflow,
 )
@@ -138,6 +139,7 @@ class EngineFlow(FlowWorkspace):
         require_full_ledger: bool,
         prepare_step: Callable[[WorkspaceStep], None] | None,
     ) -> bool:
+        require_active_flow(self.workspace.flow.data.get("steps", []))
         index = 0
         while index < len(selection):
             end = self._analysis_wave_end(selection, index)
@@ -365,10 +367,13 @@ class EngineFlow(FlowWorkspace):
         same lock for each callback (``WaveObserver``), so there is one lock to
         order and none can invert.
         """
+        if hint := migration_hint(workspace_step.name, workspace_step.tool):
+            raise ValueError(hint)
         step_tag = f"{workspace_step.name}({workspace_step.tool})"
         ledger = self.workspace.flow
 
         with ledger_lock(ledger):
+            require_active_flow(ledger.data.get("steps", []))
             blocked_by = self._apply_checklist_gate(workspace_step)
             if blocked_by is not None:
                 # Reported like a step that failed: the run names it and why.
@@ -646,8 +651,6 @@ class EngineFlow(FlowWorkspace):
         plugin_manifest = get_tool_manifest(str(workspace_step.tool or ""))
         if plugin_manifest is not None and plugin_manifest.distribution == "plugin":
             # External SPI plugins run out-of-process and do not bind native ECC iDB.
-            return True
-        if self._uses_openroad_placement_db(workspace_step):
             return True
 
         return self.engine_db.create_db_engine(step=workspace_step)

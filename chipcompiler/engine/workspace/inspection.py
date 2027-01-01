@@ -1,21 +1,41 @@
 """Read the configuration projection at a committed workspace revision."""
 
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
 from chipcompiler.data.config_params.common import ParamSchema
 from chipcompiler.data.workspace.errors import WorkspaceLifecycleError
 from chipcompiler.data.workspace.sizer import check_workspace_rc
+from chipcompiler.engine.flow.compatibility import historical_flow_hint, migration_hint
 from chipcompiler.engine.snapshot.store import EngineeringSnapshotError, open_workspace_snapshot
 from chipcompiler.engine.workspace.projection import build_workspace_configuration_projection
 from chipcompiler.storage.workspace import load_workspace
+from chipcompiler.utility.json import JsonReadError
 
 
-def check_sizer_configuration(workspace: Any, changes: list[tuple[ParamSchema, object]]) -> None:
-    """Validate a complete RC patch before saving parameters or invalidating any step."""
+def require_editable_flow(
+    records: Iterable[Mapping[str, object]], step_id: str | None = None
+) -> None:
+    if hint := migration_hint(step_id or "") or historical_flow_hint(records):
+        raise WorkspaceLifecycleError("retired_flow_step", hint)
+
+
+def check_placeopt_configuration(workspace: Any, changes: list[tuple[ParamSchema, object]]) -> None:
+    """Validate placement and optimization changes before committing the edit."""
     try:
-        check_workspace_rc(workspace.config.get("sizer"), changes, require_active=False)
-    except ValueError as exc:
+        check_workspace_rc(workspace.config.get("optimization"), changes, require_active=False)
+        if any(
+            target.config_key in {"placeopt", "optimization"}
+            for schema, _ in changes
+            for target in schema.config_targets
+        ):
+            from chipcompiler.tools.ecc_placeopt.config import (
+                validate_workspace_placement_parameters,
+            )
+
+            validate_workspace_placement_parameters(workspace)
+    except (OSError, ValueError, JsonReadError) as exc:
         raise WorkspaceLifecycleError("invalid_parameter", str(exc)) from exc
 
 

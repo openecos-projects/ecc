@@ -12,6 +12,10 @@ min(0, WS)`` for gating; the legacy id stays the wire name for
 compatibility with already-published artifacts.
 """
 
+from collections.abc import Mapping
+
+from chipcompiler.data.types import RETIRED_FLOW_STEPS
+
 # metric id -> (unit, polarity)
 METRIC_REGISTRY = {
     "synthesis_cell_area": ("um^2", "lower_is_better"),
@@ -114,16 +118,22 @@ SCORED_STEP_VALUES = (
     "post_floorplan",
     "placement",
     "cts",
-    "legalization",
     "routing",
-    "drc",
     "lvs",
+    "drc",
     "antenna_check",
     "rcx",
     "sta",
     "power_analysis",
     "harden",
 )
+
+
+def evidence_steps(active: tuple[str, ...], states: Mapping[str, str]) -> tuple[str, ...]:
+    """Keep the recorded order of historical physical passes when reading their metrics."""
+    if RETIRED_FLOW_STEPS.isdisjoint(states):
+        return active
+    return tuple(step for step in states if step in active or step in RETIRED_FLOW_STEPS)
 
 
 def clamped_wns(ws_ns):

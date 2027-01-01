@@ -77,7 +77,7 @@ def test_recommendation_gate_covers_agent_and_scoped_keys(key, allowed):
 def test_displayed_invalidation_uses_the_actual_enabled_readers():
     schema = lookup_schema("route.bottom_layer")
     assert schema is not None
-    flow = [("pre_floorplan", "ecc"), ("placement", "dreamplace"), ("routing", "ecc")]
+    flow = [("pre_floorplan", "ecc"), ("placement", "placeopt"), ("routing", "placeopt")]
     for index, (expected, _tool) in enumerate(flow):
         chain = flow[index:]
         rows = [{"name": name, "tool": tool} for name, tool in chain]

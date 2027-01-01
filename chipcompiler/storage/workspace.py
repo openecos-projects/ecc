@@ -237,8 +237,10 @@ def create_workspace(
     return workspace
 
 
-def load_workspace(directory: str | Path, *, read_only: bool = False) -> Any:
-    """Return the hydrated Workspace, or None for a missing or empty workspace."""
+def load_workspace(
+    directory: str | Path, *, read_only: bool = False, defer_flow_options: bool = False
+) -> Any:
+    """Hydrate a workspace. Staged forks project options with their first valid ledger."""
     from chipcompiler.data.schema_versions import PARAMS_TOML, require_file_schema_version
     from chipcompiler.data.workspace.logging import log_parameters, log_workspace
     from chipcompiler.data.workspace.read import read_workspace
@@ -261,7 +263,8 @@ def load_workspace(directory: str | Path, *, read_only: bool = False) -> Any:
         return None
     parameters = workspace.parameters
 
-    sync_flow_options_projection(workspace, persist=not read_only)
+    if not defer_flow_options:
+        sync_flow_options_projection(workspace, persist=not read_only)
     if read_only:
         workspace.logger = Logger(name=parameters.data["design"])
     else:

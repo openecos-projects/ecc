@@ -176,14 +176,12 @@ WORKSPACE_GATES = (
 
 #: The flow step that owns repair when a workspace gate fails. The gate's
 #: stage measures the evidence; the owner step is where the flow fixes it.
-#: Timing closure is owned by the timing optimization step (the Sizer's setup
-#: and FF hold passes), which runs before routing: a violation that survives
-#: routing is repaired by rerunning from that step, never in the reports.
+#: PlaceOpt closes setup and hold during routing. Clock skew edits start at CTS.
 GATE_REPAIR_OWNERS: dict[str, str] = {
-    "GATE_SETUP_SLACK": SkippableStepEnum.TIMING_OPT.value,
-    "GATE_HOLD_SLACK": SkippableStepEnum.TIMING_OPT.value,
-    "GATE_SETUP_NVP": SkippableStepEnum.TIMING_OPT.value,
-    "GATE_HOLD_NVP": SkippableStepEnum.TIMING_OPT.value,
+    "GATE_SETUP_SLACK": StepEnum.ROUTING.value,
+    "GATE_HOLD_SLACK": StepEnum.ROUTING.value,
+    "GATE_SETUP_NVP": StepEnum.ROUTING.value,
+    "GATE_HOLD_NVP": StepEnum.ROUTING.value,
 }
 
 

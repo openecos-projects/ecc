@@ -6,13 +6,6 @@ from chipcompiler.data.types import ToolName
 TOOLS: dict[ToolName, ToolSpec] = {
     ToolName.YOSYS: ToolSpec("yosys"),
     ToolName.ECC: ToolSpec("ecc"),
-    ToolName.DREAMPLACE: ToolSpec("ecc_dreamplace", deferred=True),
-    ToolName.SIZER: ToolSpec(
-        "ecc_sizer",
-        deferred=True,
-        skip_dependency_check=True,
-        closes_db_after_step=True,
-    ),
     ToolName.PLACEOPT: ToolSpec(
         "ecc_placeopt",
         deferred=True,

@@ -44,35 +44,31 @@ POST = (
         r"(?:PDN|power (?:net|layer)).*(?:missing|not found|invalid|unknown|failed)",
     ),
 )
+_LIBERTY_OR_SDC = r"(?:failed to (?:read|parse)|cannot open).*(?:liberty|\.lib\b|\.sdc\b)"
+_SUBSTAGE = r"(?P<substage>setup_opt|hold_opt|legaliz(?:e|ation)) (?:stage )?failed"
+PLACEOPT = (
+    Pattern("placeopt.liberty_or_sdc_error", _LIBERTY_OR_SDC),
+    Pattern("placeopt.substage_failed", _SUBSTAGE),
+    Pattern(
+        "placeopt.substage_failed", r"PlaceOpt (?:FF )?hold repair failed", substage="hold_opt"
+    ),
+    Pattern(
+        "placeopt.cli_or_config_error",
+        r"ecc-placeopt:\s*(?:error|unknown (?:option|mode)|missing required)",
+    ),
+    Pattern("placeopt.dr_failed", r"\[iECO-DR\].*(?:failed|abort|error)"),
+    Pattern("placeopt.flow_failed", r"ecc-placeopt failed for step .*failure_reason="),
+)
+# Historical log messages retain their published diagnostic IDs.
 SIZER = (
     Pattern(
         "sizer.whitespace_path",
         r"(?:path|filename).*(?:contains whitespace|spaces (?:are )?not supported)",
     ),
-    Pattern(
-        "sizer.liberty_or_sdc_error",
-        r"(?:failed to (?:read|parse)|cannot open).*(?:liberty|\.lib\b|\.sdc\b)",
-    ),
+    Pattern("sizer.liberty_or_sdc_error", _LIBERTY_OR_SDC),
     Pattern("sizer.substage_failed", r"Sizer FF hold repair failed for step", substage="hold_opt"),
     Pattern("sizer.substage_failed", r"Sizer failed for step", substage="setup_opt"),
-    Pattern(
-        "sizer.substage_failed",
-        r"(?P<substage>setup_opt|hold_opt|legaliz(?:e|ation)) (?:stage )?failed",
-    ),
-)
-PLACEOPT = (
-    Pattern(
-        "placeopt.cli_or_config_error",
-        r"ecc-placeopt:\s*(?:error|unknown (?:option|mode)|missing required)",
-    ),
-    Pattern(
-        "placeopt.dr_failed",
-        r"\[iECO-DR\].*(?:failed|abort|error)",
-    ),
-    Pattern(
-        "placeopt.flow_failed",
-        r"ecc-placeopt failed for step .*failure_reason=",
-    ),
+    Pattern("sizer.substage_failed", _SUBSTAGE),
 )
 PLACEMENT = (
     Pattern(

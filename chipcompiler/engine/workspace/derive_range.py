@@ -5,8 +5,9 @@ from contextlib import suppress
 from pathlib import Path
 
 from chipcompiler.data.flow.document import FlowStepEntry
+from chipcompiler.data.handshake.inputs import step_inputs
 from chipcompiler.data.parameter import save_parameter
-from chipcompiler.data.types import StepEnum
+from chipcompiler.data.types import LEC_STEP_TOOLS
 from chipcompiler.data.workspace.config import FLOW_POLICY_KEYS, flow_section_from_flow_config
 from chipcompiler.data.workspace.errors import WorkspaceLifecycleError
 from chipcompiler.data.workspace.inputs import origin_timing_parameters, persist_origin_inputs
@@ -18,11 +19,17 @@ from chipcompiler.data.workspace.range import (
     bounded_indices as bounded_indices,
 )
 from chipcompiler.data.workspace.range import (
+    entry_golden_verilog,
+    range_requires_def,
+    validate_lec_golden,
+)
+from chipcompiler.data.workspace.range import (
     validate_entry_outputs as validate_entry_outputs,
 )
 from chipcompiler.data.workspace.refresh import refresh_workspace_config
 from chipcompiler.engine.flow.runner import EngineFlow
 from chipcompiler.engine.workspace.clone import remove_workspace_copy
+from chipcompiler.engine.workspace.paths import relocate_input
 from chipcompiler.engine.workspace.reset import prepare_steps_for_rerun
 from chipcompiler.utility.path import path_is_within
 
@@ -40,22 +47,32 @@ def bound_derived_flow(
     names = [record["name"] for record in records]
     start, end = bounded_indices(names, from_step, through_step)
     selected = records[start : end + 1]
-    if start:
-        entry = flow.workspace_steps[start]
-        validate_entry_outputs(entry.input.verilog, entry.input.def_, entry.name)
-        source = source or workspace.directory
-        workspace.design.golden_verilog = _resolve_golden_verilog(
-            workspace, flow, start, entry.input.verilog, source
-        )
-        _freeze_entry_inputs(
-            workspace, entry.input.verilog, entry.input.def_, selected, source, pruned_dirs
-        )
-
-    # Clear every downstream artifact before dropping ledger entries, so stale
-    # outputs beyond the new endpoint cannot be mistaken for results of this flow.
-    prepare_steps_for_rerun(workspace, flow, flow.workspace_steps[start:])
-    workspace.flow.data["steps"] = selected
     first = selected[0]
+    if start or first["tool"] in LEC_STEP_TOOLS:
+        entry = flow.workspace_steps[start]
+        inputs = step_inputs(entry)
+        entry_def = inputs.design.def_
+        entry_verilog = validate_entry_outputs(
+            inputs.design.verilog, entry_def, entry.name, require_def=range_requires_def(selected)
+        )
+        source = source or workspace.directory
+        reference = entry_golden_verilog(
+            workspace, first, flow.workspace_steps[:start], entry=entry
+        )
+        golden = relocate_input(reference.path, source, workspace.directory)
+        if entry.tool in LEC_STEP_TOOLS:
+            validate_lec_golden(golden, entry_verilog, entry.name)
+        elif reference.declared and (golden is None or not golden.is_file()):
+            raise WorkspaceLifecycleError(
+                "step_input_missing", f"Declared golden netlist is missing: {golden}"
+            )
+        elif golden is not None and (not golden.is_file() or golden.samefile(entry_verilog)):
+            golden = None
+        workspace.design.golden_verilog = golden
+        if start:
+            _freeze_entry_inputs(workspace, entry_verilog, entry_def, selected, source, pruned_dirs)
+
+    workspace.flow.data["steps"] = selected
     first.pop("input_step", None)
     info = first.get("info", {})
     info.pop("input_step", None)
@@ -73,9 +90,11 @@ def bound_derived_flow(
         },
     }
     workspace.parameters.data["_flow"] = flow_section_from_flow_config(config)
-    if not save_parameter(workspace.parameters) or not flow.save():
+    if not save_parameter(workspace.parameters):
         raise OSError("Failed to persist derived flow range")
-    # The initial flow walk can recreate empty directories even for skipped copies.
+    # Reset saves the trimmed ledger. Keep the full suffix for artifact cleanup,
+    # including steps beyond the new endpoint.
+    prepare_steps_for_rerun(workspace, flow, flow.workspace_steps[start:])
     for directory in pruned_dirs:
         candidate = workspace.directory / directory
         if candidate.is_dir() and path_is_within(candidate, workspace.directory):
@@ -84,44 +103,6 @@ def bound_derived_flow(
     with suppress(FileNotFoundError):
         refresh_workspace_config(workspace)
     flow.create_step_workspaces(executable_steps=set())
-
-
-def _staged_input(path: Path, source: Path, staging: Path) -> Path:
-    # Skipped directories are readable only in the locked source. Prefer the
-    # staged copy when present, even if hardlinking fell back to copying.
-    if path.is_relative_to(source):
-        local = staging / path.relative_to(source)
-        if local.is_file():
-            return local
-    elif path.is_relative_to(staging) and not path.is_file():
-        candidate = source / path.relative_to(staging)
-        if candidate.is_file():
-            return candidate
-    return path
-
-
-def _resolve_golden_verilog(
-    workspace: Workspace, flow: EngineFlow, start: int, entry_verilog: Path, source: Path
-) -> Path | None:
-    """Keep the LEC reference across origin replacement, unless it is the entry itself."""
-    golden = workspace.design.golden_verilog
-    if golden is not None:
-        golden = _staged_input(golden, source, workspace.directory)
-        if not golden.is_file():
-            raise WorkspaceLifecycleError(
-                "step_input_missing", f"declared golden netlist is missing: {golden}"
-            )
-    else:
-        for index, step in enumerate(flow.workspace_steps):
-            if step.name == StepEnum.SYNTHESIS.value:
-                golden = step.output.verilog if index < start else None
-                break
-        else:
-            # A post-synthesis ledger can carry its original golden only as the entry.
-            golden = workspace.design.origin_verilog
-    if golden is None or not golden.is_file() or golden.samefile(entry_verilog):
-        return None
-    return golden
 
 
 def _freeze_entry_inputs(
@@ -135,21 +116,22 @@ def _freeze_entry_inputs(
     origin = workspace.directory / "origin"
     backup = workspace.directory / ".derive-origin"
     overrides = []
-    for row in selected:
+    # The entry's reference is already bound as the workspace golden.
+    for row in selected[1:]:
         info = row.get("info", {})
         if path := info.get("golden_verilog"):
-            original = _staged_input(workspace.directory / path, source, workspace.directory)
+            original = relocate_input(workspace.directory / path, source, workspace.directory)
             overrides.append((row["name"], info, original))
     origin.rename(backup)
     origin.mkdir()
-    workspace.pdk.sdc = _relocated_input(workspace.pdk.sdc, origin, backup)
-    workspace.pdk.spef = _relocated_input(workspace.pdk.spef, origin, backup)
-    golden = _relocated_input(workspace.design.golden_verilog, origin, backup)
+    workspace.pdk.sdc = relocate_input(workspace.pdk.sdc, origin, backup)
+    workspace.pdk.spef = relocate_input(workspace.pdk.spef, origin, backup)
+    golden = relocate_input(workspace.design.golden_verilog, origin, backup)
     workspace.design.input_filelist = None
     workspace.parameters.data.pop("file_list", None)
     workspace.parameters.data["_input_mode"] = "postSynthesis"
-    entry_verilog = _relocated_input(netlist, origin, backup)
-    entry_def = _relocated_input(def_path, origin, backup)
+    entry_verilog = relocate_input(netlist, origin, backup)
+    entry_def = relocate_input(def_path, origin, backup)
     persist_origin_inputs(
         workspace,
         origin,
@@ -166,7 +148,7 @@ def _freeze_entry_inputs(
         *(root / name for root in (source, workspace.directory) for name in pruned_dirs),
     }
     for name, info, path in overrides:
-        original = _relocated_input(path, origin, backup)
+        original = relocate_input(path, origin, backup)
         if original is None or not original.is_file():
             continue
         if golden is not None and original.samefile(golden):
@@ -182,9 +164,3 @@ def _freeze_entry_inputs(
                 shutil.copyfileobj(src, dst)
             info["golden_verilog"] = str(frozen)
     shutil.rmtree(backup)
-
-
-def _relocated_input(path: Path | None, origin: Path, backup: Path) -> Path | None:
-    if path is None or not path.is_relative_to(origin):
-        return path
-    return backup / path.relative_to(origin)

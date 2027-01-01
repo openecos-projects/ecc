@@ -58,7 +58,7 @@ def _initialize_worker_db(workspace, workspace_step):
     return flow.engine_db
 
 
-def _write_request(workspace, workspace_step, attempt_id, layout_image):
+def _write_request(workspace, workspace_step, attempt_id, layout_image, declared_spef):
     """Write req.json as the real launcher does; None for test steps outside a workspace."""
     from pathlib import Path
 
@@ -75,6 +75,7 @@ def _write_request(workspace, workspace_step, attempt_id, layout_image):
                 workspace_step,
                 attempt_id=attempt_id,
                 layout_image=layout_image,
+                declared_spef=declared_spef,
             )
     except (AttributeError, TypeError, ValueError):
         return None
@@ -123,7 +124,8 @@ def _execute_in_process(
     log_file = _prepare_log_file(workspace_step)
     pid = os.getpid()
     attempt_id = new_attempt_id()
-    request = _write_request(workspace, workspace_step, attempt_id, layout_image)
+    declared_spef = getattr(getattr(workspace, "pdk", None), "spef", None)
+    request = _write_request(workspace, workspace_step, attempt_id, layout_image, declared_spef)
     worker_workspace = _worker_view(workspace)
     resources = start_observation(
         pid,
@@ -164,7 +166,6 @@ def _execute_in_process(
                 if request is not None:
                     from chipcompiler.data.handshake import missing_design_data
 
-                    declared_spef = getattr(getattr(workspace, "pdk", None), "spef", None)
                     if missing := missing_design_data(
                         request, workspace_step, declared_spef=declared_spef
                     ):
@@ -195,7 +196,7 @@ def _execute_in_process(
                             request,
                             workspace_step,
                             succeeded=step_error is None,
-                            declared_spef=None,
+                            declared_spef=declared_spef,
                         ),
                     )
             except (Exception, SystemExit) as exc:

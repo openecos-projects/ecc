@@ -141,20 +141,14 @@ def test_waive_checklist_rolls_back_when_persistence_fails():
     assert step == previous
 
 
-def test_skipped_timing_optimization_is_transparent_to_route_input():
-    from chipcompiler.data.flow.policy import FlowInputResolver
-
-    workspace = _Workspace(
-        [
-            {"name": "legalization", "tool": "dreamplace", "category": "PNR", "state": "Success"},
-            {"name": "timing_optimization", "tool": "sizer", "category": "PNR", "state": "Unstart"},
-            {"name": "routing", "tool": "ecc", "category": "PNR", "state": "Unstart"},
-        ]
-    )
-
-    mark_step_skipped(workspace, "timing_optimization", "omit optional optimization")
-
-    assert FlowInputResolver(workspace.flow.steps()).input_step_name(2) == "legalization"
+def test_skip_rejects_retired_step_without_changing_the_ledger():
+    step = {"name": "timing_optimization", "tool": "sizer", "category": "PNR", "state": "Unstart"}
+    workspace = _Workspace([step])
+    previous = deepcopy(step)
+    with pytest.raises(ValueError, match="timing_optimization.*folded into 'routing'.*read-only"):
+        mark_step_skipped(workspace, "timing_optimization", "omit optional optimization")
+    assert step == previous
+    assert workspace.flow.saves == 0
 
 
 def _waived_workspace(tmp_path):

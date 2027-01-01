@@ -317,7 +317,7 @@ def test_change_of_controller_limits_blocks_single_change_attribution(archive, k
     "key",
     [
         "placement:place.num_threads",
-        "legalization:legalization.num_threads",
+        "legalization.num_threads",
         "rcx.thread_num",
         "route.RT.-thread_number",
         "db.thread_number",

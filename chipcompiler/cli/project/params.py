@@ -4,6 +4,8 @@ from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 
+from chipcompiler.data.config_params.capabilities import native_support
+from chipcompiler.data.config_params.common import ParamSchema
 from chipcompiler.data.step_parameters import STEP_PARAMS_KEY
 from chipcompiler.data.types import StepEnum
 from chipcompiler.project.config import ProjectConfig, resolve_pdk_overrides, resolve_pdk_root
@@ -15,16 +17,26 @@ from chipcompiler.project.config.parameters import (
 )
 
 
+def unsupported_native_parameter(schema: ParamSchema | None) -> bool:
+    """Reject writes to unsupported PlaceOpt fields while allowing their removal."""
+    return (
+        schema is not None
+        and schema.config_target is not None
+        and schema.config_target.config_key == "optimization"
+        and native_support(schema) == "unsupported"
+    )
+
+
 def project_placement_parameters(cfg: ProjectConfig, overrides: Mapping[str, object]) -> dict:
     """Resolve a project's placement parameters using the actual tool profile."""
     from chipcompiler.data.workspace.tool_configs import tool_config
-    from chipcompiler.tools.ecc_dreamplace import builder
+    from chipcompiler.tools.ecc_placeopt import config
 
     pdk = project_parameter_pdk(cfg)
     assert pdk is not None
-    base = tool_config(Path(builder.__file__).parent / "configs", builder.STEP_CONFIG_FILE, pdk)
+    base = tool_config(Path(config.__file__).parent / "configs", config.STEP_CONFIG_FILE, pdk)
     values = placement_overrides(overrides)
-    return builder.resolve_placement_parameters(
+    return config.resolve_placement_parameters(
         base, {STEP_PARAMS_KEY: {StepEnum.PLACEMENT.value: values}}, pdk.name
     )
 

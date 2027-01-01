@@ -130,6 +130,7 @@ def execute_fresh_run(
     from chipcompiler.engine import EngineFlow
     from chipcompiler.storage.generation.tree import remove_workspace_tree
     from chipcompiler.storage.workspace import create_workspace
+    from chipcompiler.utility.log import close_workspace_logger
 
     project = ctx.project
     project_dir = ctx.project_dir
@@ -208,6 +209,7 @@ def execute_fresh_run(
         problems: list[str] = []
         if not owns_target or committed_state["value"]:
             return problems
+        close_workspace_logger(cfg.design_name, Path(run_dir))
         shutil.rmtree(run_dir, ignore_errors=True)
         if os.path.lexists(run_dir):
             problems.append(f"partial target could not be removed: {run_dir}")

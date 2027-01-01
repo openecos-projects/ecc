@@ -20,9 +20,7 @@ def test_step_base_enum_defines_no_members_and_defaults_to_not_skippable():
 
 def test_skippable_step_enum_members_are_marked_skippable():
     assert {member.name for member in SkippableStepEnum} == {
-        "DIFF_OPT",
         "POST_ROUTE_LEC",
-        "TIMING_OPT",
         "CHIP_FINISH",
         "DUMMY_FILL",
         "GDS_DRC",
@@ -32,9 +30,7 @@ def test_skippable_step_enum_members_are_marked_skippable():
     }
     assert all(member.is_skippable() is True for member in SkippableStepEnum)
     assert {member.value for member in SkippableStepEnum} == {
-        "diff_opt",
         "post_route_lec",
-        "timing_optimization",
         "chip_finish",
         "dummy_fill",
         "gds_drc",
@@ -105,10 +101,10 @@ def test_enum_members_render_and_compare_as_their_persisted_values():
 
 def test_step_hierarchy_survives_the_string_enum_base():
     assert isinstance(StepEnum.STA, StepBaseEnum)
-    assert isinstance(SkippableStepEnum.DIFF_OPT, StepBaseEnum)
+    assert isinstance(SkippableStepEnum.POST_ROUTE_LEC, StepBaseEnum)
     assert isinstance(StepEnum.STA, str)
     assert StepEnum.SYNTHESIS.is_skippable() is False
-    assert SkippableStepEnum.DIFF_OPT.is_skippable() is True
+    assert SkippableStepEnum.POST_ROUTE_LEC.is_skippable() is True
 
 
 def test_yaml_safe_dump_rejects_enum_members():

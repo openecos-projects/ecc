@@ -1,4 +1,4 @@
-"""Mode-specific Sizer model checks precede all workspace saves and invalidation."""
+"""Mode-specific PlaceOpt model checks precede all workspace saves and invalidation."""
 
 from pathlib import Path
 
@@ -16,7 +16,7 @@ from test.engine.workspace_fixture import workspace_spec_fixture
 
 
 @pytest.mark.parametrize("entry", ["apply", "configuration", "step"])
-def test_invalid_sizer_rc_is_atomic_across_workspace_edits(
+def test_invalid_placeopt_rc_is_atomic_across_workspace_edits(
     tmp_path, minimal_ics55_pdk_factory, entry
 ):
     spec, bindings = workspace_spec_fixture()
@@ -24,13 +24,16 @@ def test_invalid_sizer_rc_is_atomic_across_workspace_edits(
     ws = create_workspace_from_spec(tmp_path / "workspace", spec, bindings, "create-1")
     initial = read_engineering_snapshot(ws)
     root = Path(ws.directory)
+    assert ws.config["placeopt"] == root / "config/placement.json"
+    assert ws.config["optimization"] == root / "config/optimization.json"
     before = {
         path: path.read_bytes()
         for path in (
             root / "home/params.toml",
             root / "home/flow.json",
             root / "home/engineering-snapshot.json",
-            ws.config["sizer"],
+            ws.config["placeopt"],
+            ws.config["optimization"],
         )
     }
     revision = initial["workspaceRevision"]
@@ -47,7 +50,7 @@ def test_invalid_sizer_rc_is_atomic_across_workspace_edits(
         elif entry == "configuration":
             update_workspace_configuration(root, revision, {"parameters": patch}, bindings)
         else:
-            update_workspace_step_configuration(root, revision, "cts", patch)
+            update_workspace_step_configuration(root, revision, "routing", patch)
     assert error.value.code == "invalid_parameter"
     assert all(path.read_bytes() == raw for path, raw in before.items())
 

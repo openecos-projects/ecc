@@ -1,8 +1,9 @@
 #!/usr/bin/env python
 import os
+from collections.abc import Callable
 from pathlib import Path
 
-from chipcompiler.data.types import StateEnum, StepEnum
+from chipcompiler.data.types import StateEnum, StepEnum, ToolName
 from chipcompiler.data.workspace.layout import EccStep
 from chipcompiler.data.workspace.macro_location import (
     clear_ifp_macro_placement_provenance,
@@ -173,30 +174,7 @@ def _run_ifp_macro_placement(
     )
 
 
-def _run_dreamplace_macro_placement(
-    workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule
-) -> bool:
-    from chipcompiler.tools.ecc_dreamplace.utility import is_eda_exist as dreamplace_available
-
-    if not dreamplace_available():
-        workspace.logger.error("DreamPlace tools not available for step %s", step.name)
-        return False
-
-    from chipcompiler.tools.ecc_dreamplace.config import step_config_path, write_step_config
-    from chipcompiler.tools.ecc_dreamplace.module import DreamplaceModule
-
-    # Ensure the DreamPlace step config exists before execution.
-    if step.directory is not None and not step_config_path(workspace, step).is_file():
-        write_step_config(workspace, step)
-    return DreamplaceModule(
-        workspace=workspace,
-        step=step,
-        ecc_module=ecc_module,
-        input_def=step.input.def_,
-        input_verilog=step.input.verilog,
-        output_def=step.output.def_,
-        output_verilog=step.output.verilog,
-    ).run_macro_placement()
+MacroPlacer = Callable[[Workspace, EccStep, ECCToolsModule], bool]
 
 
 def run_macro_placement(
@@ -205,6 +183,7 @@ def run_macro_placement(
     ecc_module: ECCToolsModule | None = None,
     *,
     ops: StepOperations,
+    placeopt: MacroPlacer | None = None,
 ) -> bool:
     """Run macro-only placement between the two floorplan phases."""
     clear_ifp_macro_placement_provenance(workspace)
@@ -233,18 +212,24 @@ def run_macro_placement(
             location,
         )
     else:
-        engine = macro_engine(workspace)
-        if engine == "dreamplace":
-            placed = _run_dreamplace_macro_placement(workspace, step, ecc_module)
-        else:
-            placed = _run_ifp_macro_placement(workspace, step, ecc_module)
+        if macro_engine(workspace) == ToolName.PLACEOPT:
+            # PlaceOpt writes --macro-tcl, closes the input DB and publishes the
+            # reloaded design itself. Never save or query the old handle again.
+            if placeopt is None:
+                raise RuntimeError("PlaceOpt macro placement requires the ECC tool entry point")
+            placed = placeopt(workspace, step, ecc_module)
+            sub_flow.update_step(
+                step_name=EccSubFlowEnum.macro_place.value,
+                state=StateEnum.Success if placed else StateEnum.Imcomplete,
+            )
+            return finalize_save_stage(sub_flow, saved=placed)
+        placed = _run_ifp_macro_placement(workspace, step, ecc_module)
         if not placed or not ecc_module.tcl_save(location):
             sub_flow.update_step(
                 step_name=EccSubFlowEnum.macro_place.value, state=StateEnum.Imcomplete
             )
             return False
-        if engine == "ifp":
-            record_ifp_macro_placement_provenance(workspace)
+        record_ifp_macro_placement_provenance(workspace)
 
     sub_flow.update_step(step_name=EccSubFlowEnum.macro_place.value, state=StateEnum.Success)
     saved = ops.save_data(workspace=workspace, step=step, ecc_module=ecc_module, feature_step=False)

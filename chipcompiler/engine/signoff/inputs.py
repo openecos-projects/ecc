@@ -1,6 +1,7 @@
 """Parsers and alias-based metric lookup for the design-summary report."""
 
 import dataclasses
+import math
 import re
 from pathlib import Path
 
@@ -123,28 +124,31 @@ def parse_power_rpt(text: str | None) -> ParsedPowerMetrics:
 
 
 def parse_qor_summary_rpt(text: str | None) -> ParsedQorSummaryMetrics:
-    if not text:
-        return ParsedQorSummaryMetrics()
-    for line in text.splitlines():
-        trimmed = line.strip()
-        if not (trimmed.startswith("Summary") or trimmed.startswith("clk")):
-            continue
-        parts = trimmed.split()
-        if len(parts) < 8:
+    first_clk = None
+    saw_summary = False
+    for line in (text or "").splitlines():
+        if line.lstrip().startswith("Summary"):
+            saw_summary = True
+        parts = line.split()
+        if len(parts) < 8 or (parts[0] != "Summary" and not parts[0].startswith("clk")):
             continue
         try:
-            values = (
-                float(parts[1]),
-                float(parts[2]),
-                float(parts[3]),
-                float(re.sub(r"mhz", "", parts[4], flags=re.IGNORECASE)),
-                float(parts[5]),
-                float(parts[6]),
-                float(parts[7]),
-            )
+            wns, tns, nvp = map(float, parts[1:4])
+            freq = None if parts[4] == "~" else float(parts[4].lower().removesuffix("mhz"))
+            hold_wns, hold_tns, hold_nvp = map(float, parts[5:8])
         except ValueError:
             continue
-        return ParsedQorSummaryMetrics(*values)
+        if not all(map(math.isfinite, (wns, tns, nvp, hold_wns, hold_tns, hold_nvp))):
+            continue
+        if freq is not None and (not math.isfinite(freq) or freq <= 0):
+            continue
+        parsed = ParsedQorSummaryMetrics(wns, tns, nvp, freq, hold_wns, hold_tns, hold_nvp)
+        if parts[0] == "Summary":
+            return parsed
+        if first_clk is None:
+            first_clk = parsed
+    if not saw_summary and first_clk is not None:
+        return first_clk
     return ParsedQorSummaryMetrics()
 
 

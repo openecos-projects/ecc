@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import cast
 
-from chipcompiler.data.config_params.common import ParamSchema
+from chipcompiler.data.config_params.common import ConfigTarget, ParamSchema
 from chipcompiler.data.config_params.scope import is_step_scoped, step_key
 from chipcompiler.data.flow.document import FlowDocument
 from chipcompiler.data.parameter_schema import list_schemas, validate_schema_type, validate_value
@@ -18,10 +18,27 @@ from chipcompiler.data.workspace.models import Flow
 from chipcompiler.data.workspace.parameters import workspace_param_step
 
 from ..files import MIB
-from ..reader import Workspace, mapping, records
+from ..reader import EVIDENCE_FILE, Workspace, mapping, records
 from .values import Fingerprints, configured, normalized
 
 CandidateChecker = Callable[[str, object], bool]
+
+
+def _read_targets(schema: ParamSchema, step: dict) -> tuple[ConfigTarget, ...]:
+    reads = step_config_reads(step["name"], step.get("tool"))
+    return tuple(
+        target
+        for target in schema.config_targets
+        if any(read.overlaps(target.config_key, target.json_path) for read in reads)
+    )
+
+
+def _comparison_value(value: object, schema: ParamSchema, *, has_config: bool) -> object:
+    # Keep edits detectable without equating an unread setting with a verified
+    # config value or offering it as a single-knob suggestion.
+    if schema.config_targets and not has_config:
+        return {"unverified": value}
+    return value
 
 
 @dataclass(frozen=True)
@@ -40,6 +57,16 @@ class Binding:
     schema: ParamSchema
     scope: str | None
     first: str | None
+
+    def planned_value(self, value: object, steps: list[dict]) -> object:
+        """A shared config can be read later than the first affected step."""
+        has_config = any(
+            _read_targets(self.schema, step)
+            for step in steps
+            if step.get("state") != StateEnum.Skipped.value
+            and (self.scope is None or self.scope == step["name"])
+        )
+        return _comparison_value(normalized(value, self.schema), self.schema, has_config=has_config)
 
 
 @dataclass
@@ -129,11 +156,7 @@ class Run:
             value = obs.value
             if obs.config is not MISSING and obs.config != value:
                 value = obs.config
-            if obs.config is MISSING and obs.schema.config_targets:
-                # Some step-scoped values are listed even though this tool
-                # publishes no matching config. Keep differences detectable
-                # but never offer such a value as a single-knob suggestion.
-                value = {"unverified": value}
+            value = _comparison_value(value, obs.schema, has_config=obs.config is not MISSING)
             encoded = fingerprints.comparable(value, obs.schema)
             if encoded is MISSING:
                 reasons.add("invalid_value")
@@ -146,11 +169,8 @@ class Run:
 
 def _config(schema: ParamSchema, step: dict, configs: dict, conflicts: set[str]) -> object:
     """Reassemble parameter-domain values, including multi-target lists."""
-    reads = step_config_reads(step["name"], step.get("tool"))
     parts: dict[int | None, object] = {}
-    for target in schema.config_targets:
-        if not any(read.overlaps(target.config_key, target.json_path) for read in reads):
-            continue
+    for target in _read_targets(schema, step):
         config = mapping(configs.get(target.config_key))
         field_name = ".".join(target.json_path)
         if field_name not in config:
@@ -234,7 +254,7 @@ def read_run(ws: Workspace) -> Run:
         if folder is None or not ws.generation_ok(step):
             run.issue("generation_mismatch", step["name"])
             continue
-        record = mapping(ws.read_json(folder / "params.json", limit=MIB))
+        record = mapping(ws.read_json(folder / EVIDENCE_FILE, limit=MIB))
         if record.get("step") != step["name"] or record.get("tool") != step.get("tool"):
             run.issue("mismatched_record" if record else "missing_record", step["name"])
             continue

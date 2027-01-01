@@ -17,11 +17,11 @@ from chipcompiler.analysis.qor.triage import (
     verified_route_overflow,
 )
 from chipcompiler.data.config_params.capabilities import recommendation_allowed
+from chipcompiler.data.step import STEP_DIRECTORIES
 from chipcompiler.data.workspace.config import load_workspace_config, save_workspace_config
 from chipcompiler.data.workspace.paths import workspace_config_paths
 from test.analysis.qor.helpers import (
     FULL_FLOW,
-    STEP_DIRECTORIES,
     loader_metric,
     make_loader_workspace,
     make_metric,
@@ -46,7 +46,7 @@ def _patches(report):
 def _routed(*, drc=0, overflow=None, dr=0, setup=0.038, hold=0.088):
     inputs = QorInputs(
         design="pipeline",
-        flow_states={**FULL_FLOW, "pre_floorplan": "Success", "timing_optimization": "Success"},
+        flow_states={**FULL_FLOW, "pre_floorplan": "Success"},
         current_core_util_param=0.50,
         fixed_outline=False,
         tclk_ns=10,
@@ -125,6 +125,21 @@ def test_confirmed_route_and_drc_issue_has_one_consistent_trial():
     assert not _patches(_assessment(inputs))
 
 
+@pytest.mark.parametrize(
+    ("hold", "restart", "expected"),
+    [
+        (-0.01, "routing", {"timing_opt.hold_margin": 0.14}),
+        (-0.10, "cts", {"timing_opt.hold_margin": 0.14, "cts.skew_bound": "0.05"}),
+    ],
+)
+def test_hold_repair_starts_at_the_owner_of_the_patch(hold, restart, expected):
+    report = _assessment(_routed(hold=hold))
+    [repair] = [
+        row for row in report["prescriptions"] if row["root_cause_code"] == "hold.violation"
+    ]
+    assert (repair["rerun_from_step"], repair["param_patch"]) == (restart, expected)
+
+
 def test_unsupported_member_prevents_both_views_of_a_coupled_recipe():
     inputs = _routed(hold=-0.10)
     first = _assessment(inputs)
@@ -149,7 +164,7 @@ def test_warning_is_not_a_stop_and_does_not_override_routed_results():
     inputs = _routed()
     inputs.flow_states = {
         "placement": "Success",
-        "timing_optimization": "Success",
+        "cts": "Success",
         "routing": "Ongoing",
     }
     inputs.metrics = {
@@ -162,7 +177,7 @@ def test_warning_is_not_a_stop_and_does_not_override_routed_results():
     inputs.stage_trajectory = StageTrajectory(
         points=[
             StageTrajectoryPoint("placement", std_ut=0.98),
-            StageTrajectoryPoint("timing_optimization", std_ut=0.6901799505609223),
+            StageTrajectoryPoint("cts", std_ut=0.6901799505609223),
             StageTrajectoryPoint("filler", std_ut=1.0),
         ]
     )
@@ -280,11 +295,11 @@ def test_residual_hold_never_lowers_or_repeats_an_existing_margin(previous):
     assert any(r["recommended_recipe"] == "inspect_hold_paths" for r in report["prescriptions"])
 
 
-def test_skipped_sizer_cannot_receive_a_hold_recipe():
+def test_skipped_routing_cannot_receive_a_hold_recipe():
     inputs = _routed(hold=-0.1)
-    inputs.skipped_steps = frozenset({"timing_optimization"})
+    inputs.skipped_steps = frozenset({"routing"})
     assert not _patches(_assessment(inputs))
-    del inputs.flow_states["timing_optimization"]
+    del inputs.flow_states["routing"]
     inputs.skipped_steps = frozenset()
     assert not _patches(_assessment(inputs))
 

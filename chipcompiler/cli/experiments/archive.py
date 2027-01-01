@@ -5,8 +5,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
-import sys
 import tarfile
 import time
 import tomllib
@@ -35,29 +33,14 @@ def payload_fingerprint(payload: Any) -> str:
 
 
 def runtime_versions(project: Path) -> dict[str, Any]:
-    versions: dict[str, Any] = {}
-    command_line = (
-        [sys.argv[0], "version", "--json"]
-        if getattr(sys, "frozen", False)
-        else [sys.executable, "-m", "chipcompiler.cli.main", "version", "--json"]
-    )
-    try:
-        completed = subprocess.run(command_line, capture_output=True, text=True, check=False)
-        payload = json.loads(completed.stdout)
-        versions["ecc"] = str(payload.get("version", payload.get("ecc", "unknown")))
-    except (OSError, json.JSONDecodeError):
-        versions["ecc"] = "unknown"
-    try:
-        from chipcompiler.cli.core.version_info import version_payload
-        from chipcompiler.cli.inspection.tool_versions import tool_versions
+    from chipcompiler.cli.core.version_info import distribution_version, ecc_version
+    from chipcompiler.cli.inspection.tool_versions import tool_versions
 
-        versions.update(
-            {
-                key: str(value)
-                for key, value in version_payload().items()
-                if key in {"ecc", "dreamplace", "ecc_tools"}
-            }
-        )
+    versions: dict[str, Any] = {
+        "ecc": ecc_version(),
+        "ecc_tools": distribution_version("ecc-tools-bin"),
+    }
+    try:
         versions["tools"] = tool_versions()
     except (ImportError, OSError):
         versions["tools"] = {}

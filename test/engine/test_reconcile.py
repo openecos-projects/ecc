@@ -167,7 +167,7 @@ class TestReconcile:
 
     def test_ledger_starting_off_synthesis_is_still_a_mismatch(self, tmp_path):
         workspace_dir = _write_workspace(
-            tmp_path, [("placement", "dreamplace")], flow_section={"preset": "rtl2gds"}
+            tmp_path, [("placement", "placeopt")], flow_section={"preset": "rtl2gds"}
         )
 
         result = reconcile_workspace(workspace_dir, {"preset": "rtl2gds"})
@@ -269,6 +269,29 @@ class TestReconcile:
         assert result.outcome == "no_op"
         assert _flow_section(workspace_dir) == {"start": "synthesis", "end": "harden"}
 
+    def test_historical_ledger_can_be_inspected_but_not_reconciled(self, tmp_path):
+        from chipcompiler.data.flow.document import load_flow_document
+        from chipcompiler.data.types import retired_step_migration_hint
+
+        ledger = [
+            ("placement", "dreamplace"),
+            ("diff_opt", "dreamplace"),
+            ("lec@diff_opt", "kepler_formal"),
+        ]
+        root = _write_workspace(tmp_path, ledger, flow_section={"preset": "rtl2gds"})
+        paths = [root / "home/flow.json", root / "home/params.toml"]
+        before = {path: path.read_bytes() for path in paths}
+
+        steps = load_flow_document(paths[0]).get("steps", [])
+        assert [(s["name"], s["tool"]) for s in steps] == ledger
+        result = reconcile_workspace(root, {"preset": "rtl2gds"})
+
+        assert (result.outcome, result.error) == (
+            "mismatch",
+            retired_step_migration_hint("diff_opt"),
+        )
+        assert {path: path.read_bytes() for path in paths} == before
+
     def test_unknown_persisted_steps_are_a_mismatch_not_a_crash(self, tmp_path):
         workspace_dir = _write_workspace(
             tmp_path, [("MysteryStep", "ecc"), ("synthesis", "yosys")], flow_section=None
@@ -324,53 +347,42 @@ def test_adoption_failure_is_an_error_not_a_tolerated_stale_target(tmp_path, mon
 
 
 class TestSkipPolicyReconcile:
-    """Policy-driven targets: skipped ledger steps are inert, never removed
-    or re-inserted."""
+    """A skip policy filters the target while preserving recorded steps."""
 
-    def test_skip_policy_reproduces_ledger_without_post_route_lec(self, tmp_path):
-        without_lec = [(name, tool) for name, tool in RTL2GDS_STEPS if name != "post_route_lec"]
-        section = {"preset": "rtl2gds", "skip_steps": ["post_route_lec"]}
-
-        workspace_dir = _write_workspace(tmp_path, without_lec, flow_section=section)
-
-        result = reconcile_workspace(workspace_dir, section)
+    def test_default_policy_runs_the_entire_placeopt_chain(self, tmp_path):
+        workspace_dir = _write_workspace(
+            tmp_path, RTL2GDS_STEPS, flow_section={"preset": "rtl2gds"}
+        )
+        result = reconcile_workspace(workspace_dir, {"preset": "rtl2gds"})
         assert result.outcome == "no_op"
+        assert len(result.target) == 17
+        assert result.target == tuple(name for name, _ in RTL2GDS_STEPS)
 
-    def test_ledger_with_post_route_lec_stays_runnable_when_skipped(self, tmp_path):
+    def test_skipped_lec_stays_in_the_ledger(self, tmp_path):
         workspace_dir = _write_workspace(
             tmp_path, RTL2GDS_STEPS, flow_section={"preset": "rtl2gds"}
         )
 
         result = reconcile_workspace(
-            workspace_dir,
-            {"preset": "rtl2gds", "skip_steps": ["post_route_lec"]},
+            workspace_dir, {"preset": "rtl2gds", "skip_steps": ["post_route_lec"]}
         )
 
         assert result.outcome == "no_op"
-        # The ledger keeps its post_route_lec entry: policy changes never remove steps.
-        names = [step["name"] for step in _flow_steps(workspace_dir)]
-        assert "post_route_lec" in names
+        assert "post_route_lec" not in result.target
+        assert [step["name"] for step in _flow_steps(workspace_dir)] == [
+            name for name, _ in RTL2GDS_STEPS
+        ]
 
-    def test_a_ledger_without_post_route_lec_never_gains_it_when_policy_enables_it(self, tmp_path):
-        without_lec = [(name, tool) for name, tool in RTL2GDS_STEPS if name != "post_route_lec"]
+    def test_reenabling_missing_lec_cannot_insert_it_into_the_ledger(self, tmp_path):
+        ledger = [(name, tool) for name, tool in RTL2GDS_STEPS if name != "post_route_lec"]
         workspace_dir = _write_workspace(
-            tmp_path,
-            without_lec,
-            flow_section={
-                "start": "synthesis",
-                "end": "harden",
-                "skip_steps": ["post_route_lec"],
-            },
+            tmp_path, ledger, flow_section={"preset": "rtl2gds", "skip_steps": ["post_route_lec"]}
         )
 
-        result = reconcile_workspace(
-            workspace_dir,
-            {"start": "synthesis", "end": "harden", "skip_steps": []},
-        )
+        result = reconcile_workspace(workspace_dir, {"preset": "rtl2gds", "skip_steps": []})
 
         assert result.outcome == "mismatch"
-        names = [step["name"] for step in _flow_steps(workspace_dir)]
-        assert "post_route_lec" not in names
+        assert [step["name"] for step in _flow_steps(workspace_dir)] == [name for name, _ in ledger]
 
     def test_partial_ledger_with_lec_appends_only_the_missing_suffix(self, tmp_path):
         prefix = RTL2GDS_STEPS[: RTL2GDS_STEPS.index(("cts", "placeopt")) + 1]
@@ -406,24 +418,16 @@ class TestTargetPrefixWithSkippedLedgerSteps:
         """A skipped ledger entry before the target boundary must not shift
         the state evaluation: an unfinished in-range step means resume, not
         no_op."""
-        ledger = RTL2GDS_STEPS  # full chain including post_route_lec
-        target_end = next(
-            index for index, (name, _tool) in enumerate(RTL2GDS_STEPS) if name == "sta"
-        )
-        # Everything finished except rcx: inside the target range by name,
-        # but shifted out of a positional slice by the skipped post_route_lec.
-        unfinished = next(
-            index for index, (name, _tool) in enumerate(RTL2GDS_STEPS) if name == "rcx"
-        )
-        states = ["Unstart" if index == unfinished else "Success" for index in range(len(ledger))]
-        assert unfinished < target_end
+        ledger = RTL2GDS_STEPS
+        # Skipping the upstream LEC shifts rcx beyond a positional prefix.
+        states = ["Unstart" if name == "rcx" else "Success" for name, _ in ledger]
         workspace_dir = _write_workspace(
             tmp_path, ledger, states=states, flow_section={"preset": "rtl2gds"}
         )
 
         result = reconcile_workspace(
             workspace_dir,
-            {"start": "synthesis", "end": "sta", "skip_steps": ["post_route_lec"]},
+            {"start": "synthesis", "end": "rcx", "skip_steps": ["post_route_lec"]},
         )
 
         assert result.outcome == "resume"
@@ -475,10 +479,10 @@ def test_a_malformed_lec_engine_stays_an_invalid_workspace_config(tmp_path):
     )
 
 
-@pytest.mark.parametrize("anchor", ["synthesis", "placement", "cts"])
+@pytest.mark.parametrize("anchor", ["synthesis", "cts", "placement"])
 def test_a_ledger_without_a_flow_target_keeps_its_inserted_steps(tmp_path, anchor):
     # No [flow] in home/params.toml: the target is derived from the ledger,
-    # whose inserted step is no range boundary but an insertion.
+    # including its inserted check.
     names = [name for name, _tool in RTL2GDS_STEPS]
     ledger = _with_lec_after(anchor, RTL2GDS_STEPS[: names.index(anchor) + 2])
     workspace_dir = _write_workspace(tmp_path, ledger, flow_section=None)

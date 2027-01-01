@@ -2,6 +2,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from chipcompiler.data.flow.status import read_flow_json
 from chipcompiler.data.parameter import save_parameter
 from chipcompiler.data.step_parameters import (
     ParameterStepError,
@@ -9,7 +10,7 @@ from chipcompiler.data.step_parameters import (
     is_step_scoped,
     split_step_key,
 )
-from chipcompiler.data.types import StateEnum, StepEnum
+from chipcompiler.data.types import StateEnum
 from chipcompiler.data.workspace.paths import workspace_config_paths
 from chipcompiler.data.workspace.transaction import WorkspaceFileTransaction
 from chipcompiler.engine.flow.runner import EngineFlow
@@ -23,7 +24,8 @@ from chipcompiler.engine.snapshot.store import (
 )
 from chipcompiler.engine.workspace.inspection import (
     _read_snapshot_metadata,
-    check_sizer_configuration,
+    check_placeopt_configuration,
+    require_editable_flow,
 )
 from chipcompiler.engine.workspace.inspection import (
     read_workspace_configuration as read_workspace_configuration,
@@ -114,6 +116,7 @@ def apply_workspace_parameters(
             command_id=command_id,
             revision_pinned=revision_pinned,
         ),
+        step_id=step_id,
     )
 
 
@@ -151,6 +154,7 @@ def _apply_workspace_parameters(
         return read_committed_workspace(target)
 
     workspace = read_committed_workspace(target)
+    require_editable_flow(workspace.flow.steps(), step_id)
     snapshot = ensure_engineering_snapshot(workspace)
     if snapshot["workspaceRevision"] != expected_workspace_revision:
         raise WorkspaceLifecycleError(
@@ -255,16 +259,7 @@ def _apply_workspace_parameters(
             snapshot["workspaceRevision"],
         )
         return workspace
-    check_sizer_configuration(workspace, changes)
-    if StepEnum.PLACEMENT.value in scopes.values():
-        from chipcompiler.tools.ecc_dreamplace.builder import (
-            validate_workspace_placement_parameters,
-        )
-
-        try:
-            validate_workspace_placement_parameters(workspace)
-        except (OSError, ValueError) as exc:
-            raise WorkspaceLifecycleError("invalid_parameter", f"placement: {exc}") from exc
+    check_placeopt_configuration(workspace, changes)
     if not save_parameter(workspace.parameters):
         raise OSError("Failed to save Workspace parameters")
     from chipcompiler.data.workspace.refresh import refresh_workspace_config
@@ -360,6 +355,7 @@ def _update_workspace_configuration(
         return read_committed_workspace(target)
 
     workspace = read_committed_workspace(target)
+    require_editable_flow(workspace.flow.steps())
     current = ensure_engineering_snapshot(workspace)
     if current["workspaceRevision"] != expected_workspace_revision:
         raise WorkspaceLifecycleError(
@@ -399,7 +395,7 @@ def _update_workspace_configuration(
             current["workspaceRevision"],
         )
         return workspace
-    check_sizer_configuration(workspace, changes)
+    check_placeopt_configuration(workspace, changes)
     changed_schemas = [schema for schema, _ in changes]
     if not save_parameter(workspace.parameters):
         raise OSError("Failed to save Workspace parameters")
@@ -490,6 +486,7 @@ def update_workspace_step_configuration(
             parameters,
             command_id,
         ),
+        step_id=step_id,
     )
 
 
@@ -515,6 +512,7 @@ def _update_workspace_step_configuration(
         return read_committed_workspace(target)
 
     workspace = read_committed_workspace(target)
+    require_editable_flow(workspace.flow.steps(), step_id)
     snapshot = ensure_engineering_snapshot(workspace)
     if snapshot["workspaceRevision"] != expected_workspace_revision:
         raise WorkspaceLifecycleError(
@@ -558,7 +556,7 @@ def _update_workspace_step_configuration(
             snapshot["workspaceRevision"],
         )
         return workspace
-    check_sizer_configuration(workspace, changes)
+    check_placeopt_configuration(workspace, changes)
     changed_schemas = [schema for schema, _ in changes]
     if not save_parameter(workspace.parameters):
         raise OSError("Failed to save Workspace parameters")
@@ -644,7 +642,11 @@ def _public_parameter_record(workspace: Any, schema, step: str) -> dict[str, Any
     return record
 
 
-def _run_file_transaction(target: Path, apply):
+def _run_file_transaction(target: Path, apply, *, step_id: str | None = None):
+    # Even opening a transaction creates a lock and rollback files. Check before
+    # opening it, then recheck the committed workspace under the writer lock.
+    ledger = read_flow_json(str(target))
+    require_editable_flow(ledger.get("steps", []) if isinstance(ledger, dict) else [], step_id)
     transaction = WorkspaceFileTransaction.begin(target, _workspace_file_paths(target))
     try:
         result = apply()

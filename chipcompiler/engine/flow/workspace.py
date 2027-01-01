@@ -2,7 +2,7 @@
 
 import logging
 import os
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from pathlib import Path
 
 from chipcompiler.analysis.diagnostics.failure import (
@@ -34,6 +34,7 @@ from chipcompiler.data.workspace.layout import EccOutput
 from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.data.workspace.sdc_inputs import clock_frequency
 from chipcompiler.engine.db import EngineDB
+from chipcompiler.engine.flow.compatibility import migration_hint, require_active_flow
 from chipcompiler.engine.signoff.collector import SignoffPackageCollector
 from chipcompiler.engine.signoff.models import (
     SignoffPackageOptions,
@@ -65,6 +66,7 @@ class FlowWorkspace:
         resolve their own target and policy before seeding)."""
         from chipcompiler.rtl2gds import build_rtl2gds_flow
 
+        require_active_flow(self.workspace.flow.data.get("steps", []))
         steps = [
             self.init_flow_step(step, tool, state, index=index)
             for index, (step, tool, state) in enumerate(build_rtl2gds_flow(), start=1)
@@ -90,6 +92,8 @@ class FlowWorkspace:
     ) -> FlowStepEntry:
         """A new ledger record; *index* prefixes its step directory when given."""
         step_value = str(step)
+        if hint := migration_hint(step_value, tool):
+            raise ValueError(hint)
         state_value = str(state)
         if (
             category == FlowStepCategory.PNR
@@ -121,6 +125,7 @@ class FlowWorkspace:
         input_step: str | None = None,
     ) -> None:
         steps = self.workspace.flow.data.get("steps", [])
+        require_active_flow(steps)
         steps.append(
             self.init_flow_step(
                 step,
@@ -145,9 +150,9 @@ class FlowWorkspace:
         if not flow.path:
             flow.data = {}
             return False
-        # Read and replace under the ledger lock so no concurrent save lands
-        # between them and is dropped from memory.
-        with ledger_lock(flow):
+        # A read-only snapshot must not create a writer lock. For mutable flows
+        # keep the read and replacement together so no concurrent save is lost.
+        with nullcontext() if flow.read_only else ledger_lock(flow):
             flow.data = load_flow_document(flow.path)
             return len(flow.data.get("steps", [])) > 0
 
@@ -157,6 +162,7 @@ class FlowWorkspace:
         """
         from chipcompiler.storage.ledger.writer import save_ledger
 
+        require_active_flow(self.workspace.flow.data.get("steps", []))
         return save_ledger(self.workspace.flow)
 
     def get_step(self, name: str, tool: str) -> FlowStepEntry | None:
@@ -191,6 +197,9 @@ class FlowWorkspace:
     ) -> bool:
         from chipcompiler.storage.ledger.writer import set_flow_state
 
+        if hint := migration_hint(name, tool):
+            raise ValueError(hint)
+        require_active_flow(self.workspace.flow.data.get("steps", []))
         return set_flow_state(
             self.workspace.flow,
             name,
@@ -207,6 +216,7 @@ class FlowWorkspace:
     def clear_states(self) -> bool:
         from chipcompiler.storage.ledger.writer import clear_flow_states
 
+        require_active_flow(self.workspace.flow.data.get("steps", []))
         return clear_flow_states(self.workspace.flow, persist=self.save)
 
     def is_flow_success(self):
@@ -225,7 +235,7 @@ class FlowWorkspace:
     def _is_placement_only_step(workspace_step: WorkspaceStep) -> bool:
         return (
             workspace_step.name == StepEnum.PLACEMENT.value
-            and workspace_step.tool == ToolName.DREAMPLACE
+            and workspace_step.tool == ToolName.PLACEOPT
             and any(
                 item.get("name") == "run placement"
                 and item.get("info", {}).get("placement_only") is True
@@ -316,14 +326,6 @@ class FlowWorkspace:
                 success = bool(spef_list) and all(
                     os.path.isfile(spef) and os.path.getsize(spef) > 0 for spef in spef_list
                 )
-            case (
-                SkippableStepEnum.TIMING_OPT.value
-                | SkippableStepEnum.DIFF_OPT.value
-                | StepEnum.PREPLACE.value
-                | StepEnum.DIFF_SIZING.value
-            ):
-                if os.path.exists(output.def_ or "") and os.path.exists(output.verilog or ""):
-                    success = True
             case StepEnum.DEFVIEW.value:
                 if ecc_output and os.path.exists(output.def_ or ""):
                     success = True
@@ -382,8 +384,12 @@ class FlowWorkspace:
         input/output chaining stays intact when a non-selected tool is absent.
         initialize_config: whether step factories may regenerate tool configs.
         """
-        self.workspace_steps = []
         records = self.workspace.flow.data.get("steps", [])
+        require_active_flow(records)
+        for name in executable_steps or ():
+            if hint := migration_hint(name):
+                raise ValueError(hint)
+        self.workspace_steps = []
         resolver = FlowInputResolver(records)
         for index, step in enumerate(records):
             input_source = resolver.input_source(index)
@@ -438,21 +444,6 @@ class FlowWorkspace:
                     step.get("tool", "?"),
                 )
                 break
-
-    def _uses_openroad_placement_db(self, workspace_step: WorkspaceStep) -> bool:
-        if (
-            workspace_step.name != StepEnum.PLACEMENT.value
-            or workspace_step.tool != ToolName.DREAMPLACE
-        ):
-            return False
-        from chipcompiler.tools.ecc_dreamplace.builder import effective_config_path
-        from chipcompiler.utility import json_read
-
-        config_path = effective_config_path(self.workspace, workspace_step)
-        if config_path is None:
-            return False
-
-        return str(json_read(config_path).get("place_io_engine", "") or "").lower() == "openroad"
 
     def clear_db_engine_after_step(self, workspace_step: WorkspaceStep, state: StateEnum) -> None:
         _ = state

@@ -74,23 +74,39 @@ def classify(root: Path, step: str, text: str, *, message: str | None = None, **
             "post_floorplan.pdn_error",
             "post_floorplan",
         ),
+        ("placement", "ERROR: cannot open slow.sdc", "placeopt.liberty_or_sdc_error", "placement"),
+        ("cts", "ERROR: legalization stage failed", "placeopt.substage_failed", "cts"),
+        ("routing", "ERROR: PlaceOpt FF hold repair failed", "placeopt.substage_failed", "routing"),
+        (
+            "placement",
+            "ERROR: ecc-placeopt: unknown option --bad",
+            "placeopt.cli_or_config_error",
+            "placement",
+        ),
+        ("routing", "ERROR: [iECO-DR] repair failed", "placeopt.dr_failed", "routing"),
+        (
+            "cts",
+            "ERROR: ecc-placeopt failed for step cts failure_reason=timeout",
+            "placeopt.flow_failed",
+            "cts",
+        ),
         (
             "preplace",
             "ERROR: path contains whitespace: /tmp/my design",
             "sizer.whitespace_path",
-            "preplace",
+            "placement",
         ),
         (
             "timing_optimization",
             "ERROR: cannot open slow.sdc",
             "sizer.liberty_or_sdc_error",
-            "timing_optimization",
+            "routing",
         ),
         (
             "timing_optimization",
             "ERROR: hold_opt stage failed",
             "sizer.substage_failed",
-            "timing_optimization",
+            "routing",
         ),
         (
             "timing_optimization",
@@ -159,8 +175,12 @@ def test_terminal_evidence(tmp_path, step, text, code, restart):
         and action.get("cli_command") is None
         and failure.get("confidence") == "confirmed"
     )
-    if step == "placement":
+    if step == "placement" and code == "placement.area_or_density_infeasible":
         assert action.get("prefer_fork")
+    if code == "placeopt.substage_failed":
+        assert failure.get("facts", {}).get("substage") == (
+            "legalization" if step == "cts" else "hold_opt"
+        )
     if step == "legalization" and code == "legalization.overlap_or_fixed_conflict":
         assert {"instance", "x", "y"} <= failure.get("facts", {}).keys()
     if code == "placement.area_or_density_infeasible" and restart == "pre_floorplan":

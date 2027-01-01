@@ -20,8 +20,8 @@ def _load(tmp_path: Path) -> Any:
     workspace = load_workspace(str(tmp_path / "workspace"))
     assert workspace is not None
     workspace.flow.data = current_flow_document(
-        {"name": name, "tool": "dreamplace", "state": "Unstart"}
-        for name in ("placement", "diff_opt")
+        {"name": name, "tool": "placeopt", "state": "Unstart"}
+        for name in ("macro_placement", "placement")
     )
     return workspace
 

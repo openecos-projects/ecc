@@ -6,15 +6,10 @@ import zlib
 from math import ceil
 from pathlib import Path
 
-from chipcompiler.analysis.qor.physical import (
-    buffer_commit_count,
-    count,
-    is_clean_skipped_buffer_commit,
-)
+from chipcompiler.data.types import StepEnum
 from chipcompiler.data.workspace.models import WorkspaceStep
-from chipcompiler.utility import json_read
 
-ACTION_STEPS = {"preplace", "diff_opt", "diff_sizing", "legalization", "timing_optimization"}
+ACTION_STEPS = {StepEnum.PLACEMENT, StepEnum.CTS, StepEnum.ROUTING}
 _COMPONENT = re.compile(r"^-\s+(\S+)\s+(\S+)")
 _POSITION = re.compile(r"\+\s+(PLACED|FIXED|COVER)\s+\(\s*(-?\d+)\s+(-?\d+)\s*\)\s+(\w+)")
 Cell = tuple[str, str, int, int, str]
@@ -114,89 +109,11 @@ def phase_actions(step: WorkspaceStep, workspace: Path) -> dict:
                 path.resolve().is_relative_to(root) and path.is_file() for path in (before, after)
             )
         ):
-            result.update(_changes(before, after, displacement=step.name == "legalization"))
+            result.update(_changes(before, after, displacement=step.name == StepEnum.CTS))
             result["input_def"] = before.resolve().relative_to(root).as_posix()
             result["output_def"] = after.resolve().relative_to(root).as_posix()
     except (ValueError, IndexError, EOFError, OSError, RuntimeError, zlib.error):
         result["reason"] = "unsupported_or_incomplete_def"
     if "matched_instances" not in result:
         result.setdefault("reason", "missing_or_unverified_def_pair")
-
-    if step.name in {"diff_sizing", "diff_opt"} and step.directory:
-        step_dir = step.directory
-        try:
-            step_root = step_dir.resolve()
-        except (OSError, RuntimeError):
-            return result
-        path = None
-        for candidate in (
-            step_dir / "feature" / "debug" / step.name / f"{step.name}_summary.json.gz",
-            step_dir / "feature" / "debug" / step.name / f"{step.name}_summary.json",
-            step_dir / "data" / step.name / f"{step.name}_summary.json",
-        ):
-            try:
-                if candidate.resolve().is_relative_to(step_root) and candidate.is_file():
-                    path = candidate
-                    break
-            except (OSError, RuntimeError):
-                continue
-        if path is not None:
-            summary_rel = path.relative_to(step_dir).as_posix()
-            data = json_read(path)
-            if not isinstance(data, dict) or data.get("status") != "ok":
-                return result
-            if step.name == "diff_opt":
-                # The earlier diff_opt_flow_summary only describes a request.
-                # This terminal report follows native commit, rebuild and legalization.
-                commit = data.get("commit")
-                if (
-                    data.get("flow_kind") == "diff_opt"
-                    and data.get("legal") is True
-                    and isinstance(commit, dict)
-                ):
-                    result.update(terminal_legal=True, summary=summary_rel)
-                    if commit.get("status") == "accepted":
-                        requested = buffer_commit_count(
-                            commit, "requested_action_count", "action_count"
-                        )
-                        accepted = buffer_commit_count(
-                            commit, "accepted_action_count", "accepted_count"
-                        )
-                        rejected = buffer_commit_count(
-                            commit, "rejected_action_count", "rejected_count", default=0
-                        )
-                        failed = buffer_commit_count(
-                            commit, "failed_action_count", "failed_count", default=0
-                        )
-                        if (
-                            commit.get("ok") is not False
-                            and requested is not None
-                            and accepted is not None
-                            and accepted <= requested
-                            and rejected == 0
-                            and failed == 0
-                        ):
-                            result.update(
-                                buffer_actions_requested=requested, buffer_actions_accepted=accepted
-                            )
-                    elif is_clean_skipped_buffer_commit(commit):
-                        result["buffer_commit_skipped"] = True
-                return result
-            if (
-                isinstance(data, dict)
-                and data.get("artifact") == step.name
-                and data.get("artifact_version") == 1
-                and data.get("status") == "ok"
-            ):
-                commit = data.get("sizing_commit")
-                if isinstance(commit, dict) and commit.get("ok") is True:
-                    requested = count(commit.get("requested_count"))
-                    accepted = count(commit.get("accepted_count"))
-                    if requested is not None and accepted is not None and accepted <= requested:
-                        result.update(
-                            requested_count=requested,
-                            accepted_count=accepted,
-                            timing_rc_mode=data.get("timing_rc_mode"),
-                            summary=summary_rel,
-                        )
     return result

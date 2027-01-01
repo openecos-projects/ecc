@@ -68,17 +68,25 @@ def test_timing_retains_corner_slack_and_pin_path_without_guessing_geometry(tmp_
     assert "bboxes" not in view["items"][0]
 
 
-def test_sizer_output_cleanup_preserves_live_replay(tmp_path, monkeypatch):
-    from chipcompiler.tools.ecc_sizer import runner
+def test_placeopt_republishing_outputs_preserves_live_replay(tmp_path):
+    from chipcompiler.tools.ecc_placeopt.artifacts import materialize_isolated_outputs
 
-    geometry = tmp_path / "geometry"
+    output = tmp_path / "output"
+    geometry = output / "geometry"
     capture = geometry / "replay/attempts/live/capture"
     capture.mkdir(parents=True)
-    (geometry / "replay/manifest.json").write_text('{"status":"recording"}')
-    (geometry / "old_shapes.bin").write_bytes(b"stale")
-    step = EccStep(name="timingOpt", tool="sizer", output=EccOutput(geometry=geometry))
-    monkeypatch.setattr(runner, "_published_paths", lambda _: [geometry])
-    runner._delete_published_outputs(step)
+    manifest = geometry / "replay/manifest.json"
+    manifest.write_text('{"status":"recording"}')
+    sources = (tmp_path / "new.def", tmp_path / "new.v")
+    destinations = (output / "design.def", output / "design.v")
+    for source, destination in zip(sources, destinations, strict=True):
+        source.write_text(source.name)
+        destination.write_text("stale")
+
+    materialize_isolated_outputs(*sources, *destinations)
+
+    assert [path.read_text() for path in destinations] == ["new.def", "new.v"]
+    assert manifest.read_text() == '{"status":"recording"}'
     assert capture.is_dir()
     assert list(geometry.iterdir()) == [geometry / "replay"]
 

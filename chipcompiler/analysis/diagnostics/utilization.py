@@ -1,4 +1,4 @@
-"""Recognize capacity failures before generic Sizer and placement failures."""
+"""Recognize capacity failures before generic PlaceOpt failures."""
 
 import re
 from collections.abc import Mapping
@@ -7,6 +7,7 @@ from pathlib import Path
 from chipcompiler.analysis.qor.context import fixed_outline
 from chipcompiler.analysis.qor.triage import next_core_util
 from chipcompiler.data.step.failure_types import Cause, FailureKind
+from chipcompiler.data.types import RETIRED_FLOW_STEPS, StepEnum
 from chipcompiler.data.workspace.config import workspace_config_path
 from chipcompiler.diagnostics.core.model import make_action
 from chipcompiler.utility.json import finite_number
@@ -14,7 +15,12 @@ from chipcompiler.utility.json import finite_number
 from .parameters import core_utilization, read_toml
 
 _CODE = "placement.area_or_density_infeasible"
-_STEPS = {"preplace", "timing_optimization", "placement", "diff_opt", "diff_sizing", "legalization"}
+_STEPS = RETIRED_FLOW_STEPS | {
+    StepEnum.MACRO_PLACEMENT,
+    StepEnum.PLACEMENT,
+    StepEnum.CTS,
+    StepEnum.ROUTING,
+}
 _MEASURED = re.compile(
     r"(?:\butilization\s*[:=]?\s*|area exceeded core capacity \()(\d{1,8}(?:\.\d+)?)\s*%\s*"
     r"(?:is larger than|is greater than|exceeds|>)\s*(?:the\s+)?(\d{1,3}(?:\.\d+)?)\s*%",
@@ -44,6 +50,7 @@ def overflow_cause(
         "step.input_error",
         "step.failed",
         "tool.unclassified_failure",
+        "placeopt.substage_failed",
         "sizer.substage_failed",
         "physical.utilization_overflow",
     }:

@@ -1,4 +1,4 @@
-"""Validate Sizer model edits against the final workspace configuration in memory."""
+"""Validate PlaceOpt optimization RC model edits against workspace configuration."""
 
 from collections.abc import Iterable
 from copy import deepcopy
@@ -30,7 +30,7 @@ def rc_edits(changes: Iterable[tuple[ParamSchema, object]]) -> list[ResolvedPara
         target = schema.config_target
         if (
             target
-            and target.config_key == "sizer"
+            and target.config_key == "optimization"
             and target.json_path[1:2]
             in (
                 ("global_routing_rc",),
@@ -52,7 +52,7 @@ def check_workspace_rc(
     try:
         config = json_read_strict(path) if path else None
     except (OSError, JsonReadError, RecursionError) as exc:
-        raise ValueError("Cannot read the Sizer RC configuration") from exc
+        raise ValueError("Cannot read the optimization RC configuration") from exc
     validate_rc_edits(config, edits, require_active=require_active)
 
 
@@ -68,10 +68,10 @@ def validate_rc_edits(
         return
     key = edits[0].param
     if not isinstance(config, dict):
-        raise SizerEditError(key, "missing_parameters", "Sizer configuration unavailable")
+        raise SizerEditError(key, "missing_parameters", "Optimization configuration unavailable")
     try:
         result = deepcopy(config)
-        patch = build_config_overrides(edits)["sizer"]
+        patch = build_config_overrides(edits)["optimization"]
         merge_config_patch(result, patch)
         if "setup_stage" in patch:
             raw = result["setup_stage"]["global_routing_rc"]

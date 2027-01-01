@@ -1,9 +1,9 @@
 """Content identities of the installed tools selected by this controller.
 
 The worker remains the only process that loads native bindings. Hash the actual
-runtime files and known packaged launchers, without executing a version probe,
-trusting a wheel label or publishing local paths. General system dependencies
-(e.g. libc, the GPU driver and Torch) are outside this tool-build identity.
+runtime files and known packaged launchers without publishing local paths.
+PlaceOpt also reports its runtime version through the installed tool probe.
+System libraries, GPU drivers and Torch are outside this identity.
 """
 
 import hashlib
@@ -84,7 +84,7 @@ class _Build:
             raise ValueError("unverified wrapper payload")
         return path
 
-    def package(self, label: str, root: Path, *, library_prefix: str = "") -> set[str]:
+    def package(self, label: str, root: Path, *, library_prefix: str | None = None) -> set[str]:
         """Inspect only a selected package, never all of site-packages or PATH."""
         root = root.resolve(strict=True)
         if root == self.workspace or self.workspace in root.parents:
@@ -104,12 +104,12 @@ class _Build:
                     if library_prefix and not entry.name.startswith(library_prefix):
                         continue
                     if entry.is_symlink():
-                        if library_prefix:
+                        if library_prefix is not None:
                             # Packaged shared-library aliases must resolve to another
                             # member of this same hashed library set.
-                            dest = (root / entry.name).resolve(strict=True)
+                            dest = (root / folder / entry.name).resolve(strict=True)
                             if (
-                                dest.parent == root
+                                dest.parent == root / folder
                                 and dest.name.startswith(library_prefix)
                                 and ".so" in dest.suffixes
                                 and dest.is_file()
@@ -129,7 +129,9 @@ class _Build:
                     pending.append(key)
                     continue
                 shared = ".so" in key.suffixes
-                if shared or key.suffix in (".py", ".json", ".dat", ".tcl"):
+                if shared or (
+                    library_prefix is None and key.suffix in (".py", ".json", ".dat", ".tcl")
+                ):
                     prefix = self.file(f"{label}/{key.as_posix()}", root / key)
                     if shared:
                         if not prefix.startswith(_ELF):
@@ -152,8 +154,6 @@ def _module(build: _Build, name: str) -> Path:
         raise ValueError("no native components")
     if name == "ecc_tools_bin" and not any("ecc_py" + ext in native for ext in EXTENSION_SUFFIXES):
         raise ValueError("missing ECC binding")
-    if name == "dreamplace" and not any(key.startswith("ops/") for key in native):
-        raise ValueError("missing placement operators")
     return root
 
 
@@ -167,43 +167,21 @@ def _resolve(command: list[str], env: dict[str, str]) -> Path:
 def _identify(build: _Build, tool: ToolName) -> None:
     if tool == ToolName.ECC:
         _module(build, "ecc_tools_bin")
-    elif tool == ToolName.DREAMPLACE:
-        root = _module(build, "dreamplace")
-        if not (root / "Placer.py").is_file():
-            raise ValueError("missing placement driver")
-        for name in ("flute", "xplace"):
-            bundled = root.parent / "thirdparty" / name
-            if bundled.is_dir():
-                build.package(name, bundled)
-    elif tool == ToolName.SIZER:
-        from chipcompiler.tools.ecc_sizer.utility import find_sizer_root, get_sizer_command
-
-        sizer = find_sizer_root()
-        if not sizer:
-            raise ValueError("missing Sizer runtime")
-        build.executable(tool, _resolve(get_sizer_command(), dict(os.environ)))
-        build.file("tcl", sizer / "src/sizer_os.tcl")
-        template = sizer / "submit/env_base_file"
-        if os.path.lexists(template):
-            build.file("env", template)
     elif tool == ToolName.PLACEOPT:
-        from chipcompiler.tools.ecc_placeopt.utility import get_placeopt_runtime
+        from chipcompiler.tools.ecc_placeopt.utility import find_placeopt_binary, query_version
 
-        command, env = get_placeopt_runtime()
-        path = _resolve(command, env)
-        if not path.is_absolute() or not os.access(path, os.X_OK):
-            raise ValueError("unresolved command")
-        path = path.resolve(strict=True)
-        prefix = build.file(tool, path)
-        if not prefix.startswith(_ELF):
-            target = path.parent.parent / "libexec/ecc-placeopt/ecc-placeopt"
-            if (
-                path.parent.name != "bin"
-                or not prefix.startswith(b"#!")
-                or not os.access(target, os.X_OK)
-                or not build.file(f"{tool}/elf", target).startswith(_ELF)
-            ):
-                raise ValueError("unverified wrapper payload")
+        binary = find_placeopt_binary()
+        if binary is None:
+            raise ValueError("missing PlaceOpt runtime")
+        root = build.executable(tool, binary).parent.parent
+        manifest = root / "share/ecc-placeopt/build-manifest.json"
+        if os.path.lexists(manifest):
+            build.file("manifest", manifest)
+        libraries = root / "lib/ecc-placeopt"
+        if libraries.is_dir():
+            build.package("libraries", libraries, library_prefix="")
+        version = query_version(binary).encode()
+        build.digest.update(b"version\0" + len(version).to_bytes(8, "big") + version)
     elif tool == ToolName.YOSYS:
         from chipcompiler.tools.yosys.utility import get_yosys_runtime
 

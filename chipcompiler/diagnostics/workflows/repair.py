@@ -104,7 +104,7 @@ def _parameters(
                     **({"step": scope} if scope else {}),
                 }
             )
-    check_workspace_rc(ws.config.get("sizer"), edits, require_active=True)
+    check_workspace_rc(ws.config.get("optimization"), edits, require_active=True)
     if starts:
         plan.invalidates = names[min(starts) :]
 

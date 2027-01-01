@@ -280,7 +280,7 @@ def test_config_preflight_rejects_external_source_mode_without_emir_ploc(tmp_pat
     assert real_config_issues(workspace, steps) == []
 
 
-def test_config_preflight_accepts_dreamplace_steps_before_their_step_configs_exist(tmp_path):
+def test_config_preflight_accepts_placeopt_steps_before_their_step_configs_exist(tmp_path):
     from pathlib import Path
 
     from chipcompiler.data import PDK, OriginDesign, Workspace
@@ -298,17 +298,15 @@ def test_config_preflight_accepts_dreamplace_steps_before_their_step_configs_exi
         SimpleNamespace(name=name, tool=tool)
         for name, tool in (
             ("macro_placement", "ecc"),
-            ("placement", "dreamplace"),
-            ("diff_opt", "dreamplace"),
-            ("diff_sizing", "dreamplace"),
-            ("legalization", "dreamplace"),
-            ("timing_optimization", "sizer"),
+            ("placement", "placeopt"),
+            ("cts", "placeopt"),
+            ("routing", "placeopt"),
         )
     ]
 
     issues = real_config_issues(workspace, steps)
 
-    assert (issues, sorted(workspace.directory.glob("*/config/dreamplace_ecc.json"))) == ([], [])
+    assert (issues, sorted(workspace.directory.glob("*/config/placement.json"))) == ([], [])
 
 
 @pytest.mark.parametrize("step", ["harden", "drc", "lvs", "antenna_check"])

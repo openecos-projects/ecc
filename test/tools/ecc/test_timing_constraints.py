@@ -116,7 +116,7 @@ def test_native_probe_is_closed_and_failed_export_never_reuses_old_count(
 @pytest.mark.parametrize(
     ("step_name", "phase"),
     [
-        (StepEnum.PREPLACE, "pre_CTS"),
+        (StepEnum.PLACEMENT, "pre_CTS"),
         (StepEnum.CTS, "pre_CTS"),
         (StepEnum.ROUTING, "post_CTS"),
         (StepEnum.STA, "post_CTS"),
@@ -236,7 +236,7 @@ def test_custom_sta_selection_preserves_typical_consumers_and_custom_scenarios(t
 
     # The workspace no longer declares TYP, so default consumers follow its
     # own first scenario rather than a corner name its config dropped.
-    for name, phase in ((StepEnum.PREPLACE, "pre_CTS"), (StepEnum.HARDEN, "post_CTS")):
+    for name, phase in ((StepEnum.PLACEMENT, "pre_CTS"), (StepEnum.HARDEN, "post_CTS")):
         step = build_step(workspace, name.value, input_def=None, input_verilog=None)
         default = step_tcl_path(workspace, step)
         assert default == workspace.directory / "origin" / phase / "MAX_85_Cworst.tcl"
@@ -388,51 +388,30 @@ def test_post_synthesis_sta_receives_pre_cts_typical(timing_workspace, native_mo
     )
 
 
-@pytest.mark.parametrize("custom", [False, True])
 @pytest.mark.parametrize(
-    ("dreamplace_overrides", "phase"),
-    [
-        ({}, "pre_CTS"),
-        ({"diff_sizing_timing_rc_mode": "gr"}, "pre_CTS"),
-        ({"diff_sizing_timing_rc_mode": "placement"}, "pre_CTS"),
-        ({"diff_sizing_timing_rc_mode": "spef"}, "post_CTS"),
-    ],
-)
-def test_diff_sizing_selects_post_cts_constraints_only_in_spef_mode(
-    timing_workspace, custom, dreamplace_overrides, phase
-):
-    workspace = timing_workspace
-    filename = "TYP_25_TYPICAL.tcl"
-    if custom:
-        workspace.pdk.sdc = workspace.directory / "user.sdc"
-        workspace.pdk.sdc.write_text("create_clock -period 10 [get_ports clk]\n")
-        generate_timing_scripts(workspace)
-        filename = "user.sdc.ecc.tcl"
-    workspace.parameters.data["config_overrides"] = {"dreamplace": dreamplace_overrides}
-    step = build_step(workspace, StepEnum.DIFF_SIZING.value, input_def=None, input_verilog=None)
-    assert step_tcl_path(workspace, step) == workspace.directory / "origin" / phase / filename
-
-
-@pytest.mark.parametrize(
-    ("source_states", "phase"),
+    ("source_step", "source_states", "phase"),
     [
         # CTS ran upstream: the clock tree travels with the design.
-        (frozenset({DesignState.PLACED, DesignState.CLOCK_TREE, DesignState.LEGAL}), "post_CTS"),
+        (
+            "cts",
+            frozenset({DesignState.PLACED, DesignState.CLOCK_TREE, DesignState.LEGAL}),
+            "post_CTS",
+        ),
         # The flow skipped CTS: routing keeps the ideal-clock constraints.
-        (frozenset({DesignState.PLACED, DesignState.LEGAL}), "pre_CTS"),
+        ("placement", frozenset({DesignState.PLACED, DesignState.LEGAL}), "pre_CTS"),
     ],
 )
 def test_constraint_phase_follows_the_clock_tree_of_the_input_design(
-    timing_workspace, source_states, phase
+    timing_workspace, source_step, source_states, phase
 ):
     workspace = timing_workspace
-    source = UpstreamResponse("11_legalization_dreamplace", "attempt-legal")
+    source = UpstreamResponse(f"{source_step}_placeopt", "attempt-upstream")
     write_response(
         workspace.directory / source.step_directory,
         StepResponse(
-            step=StepEnum.LEGALIZATION.value,
-            tool="dreamplace",
-            attempt_id="attempt-legal",
+            step=source_step,
+            tool="placeopt",
+            attempt_id="attempt-upstream",
             status=ResponseStatus.SUCCESS,
             design=DesignFiles(),
             design_states=source_states,
@@ -448,7 +427,7 @@ def test_constraint_phase_follows_the_clock_tree_of_the_input_design(
         StepRequest(
             workspace_directory=workspace.directory,
             step=StepEnum.ROUTING.value,
-            tool="ecc",
+            tool="placeopt",
             step_directory=step.directory.name,
             attempt_id="attempt-route",
             inputs=StepInputs(),

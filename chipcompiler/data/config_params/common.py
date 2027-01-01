@@ -89,6 +89,8 @@ class ParamSchema:
     # Fork the PDK-effective default out to every config target at each refresh,
     # for parameters whose shipped tool template is empty or ICS55-only.
     fork: bool = False
+    # Step-scoped parameter whose value is stored per step (``[params.step.<step>]``).
+    step_scoped: bool = False
     # Step-scoped parameter whose default overrides the shared tool template at its step.
     step_default: bool = False
     # Optional subjects for read-only review. No target, default or runtime effect.
@@ -192,6 +194,7 @@ def config_param(
     unit: str | None = None,
     quality_topics: tuple[str, ...] = (),
     reporting_only: bool = False,
+    step_scoped: bool = False,
 ) -> ParamSchema:
     if type is None:
         type = _infer_type(default)
@@ -213,6 +216,7 @@ def config_param(
         unit=unit,
         quality_topics=quality_topics,
         reporting_only=reporting_only,
+        step_scoped=step_scoped,
     )
 
 

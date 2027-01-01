@@ -149,7 +149,7 @@ def test_create_workspace_persists_dynamic_flow_steps(
             "schema_version": 3,
             "start_step": "placement",
             "end_step": "drc",
-            "steps": ["placement", "cts", "legalization", "routing", "drc"],
+            "steps": ["placement", "cts", "routing", "drc"],
         },
     )
     assert workspace is not None
@@ -412,7 +412,7 @@ def test_create_workspace_from_step_output_copies_only_origin_inputs_and_rebuild
         pdk_root=pdk_root,
         flow_config={
             "start_step": "placement",
-            "end_step": "routing",
+            "end_step": "cts",
         },
     )
     assert workspace is not None
@@ -428,7 +428,6 @@ def test_create_workspace_from_step_output_copies_only_origin_inputs_and_rebuild
     assert [step["name"] for step in flow_data["steps"]] == [
         "placement",
         "cts",
-        "routing",
     ]
     assert all(step["state"] == "Unstart" for step in flow_data["steps"])
     assert all(step["runtime"] == "" for step in flow_data["steps"])
@@ -470,8 +469,10 @@ def test_build_flow_for_dynamic_workspace_initializes_step_metadata_files(
     home_checklist = json_read(workspace_dir / "home" / "checklist.json")
 
     assert [step["name"] for step in step_subflow["steps"]] == [
-        "run placeopt",
+        "load data",
+        "run CTS",
         "save data",
+        "analysis",
     ]
     assert all(step["state"] == "Unstart" for step in step_subflow["steps"])
     assert step_checklist["schema_version"] == 3

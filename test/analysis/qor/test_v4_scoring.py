@@ -16,6 +16,7 @@ from chipcompiler.analysis.qor.renderer import _robustness_note
 from chipcompiler.analysis.qor.schema import validate_report
 from chipcompiler.analysis.qor.scoring import evaluate_interim_summary, evaluate_scalar_summary
 from chipcompiler.data import StepEnum, StepMetrics, Workspace
+from chipcompiler.data.step import STEP_DIRECTORIES
 from chipcompiler.engine.snapshot.qor import (
     build_qor_snapshot_extension,
     validate_qor_snapshot_extension,
@@ -281,9 +282,9 @@ def test_partial_workspace_report_snapshot_and_rendering(tmp_path):
     params.write_text(
         original + '\n[params.qor]\ncalibration_preset="aggressive"\npower_baseline_w=0.01\n'
     )
-    for step, area in (("placement_dreamplace", 30), ("post_floorplan_ecc", 25)):
+    for step, area in (("placement", 30), ("post_floorplan", 25)):
         write_json(
-            root / step / "feature/current.db.json",
+            root / STEP_DIRECTORIES[step] / "feature/current.db.json",
             {
                 "Design Layout": {"die_area": 300, "core_area": 100},
                 "Instances": {"iopads": {"area": 20}, "logic": {"area": area}},

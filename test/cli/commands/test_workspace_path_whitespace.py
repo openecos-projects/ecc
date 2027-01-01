@@ -1,4 +1,4 @@
-"""A workspace path with whitespace and a flow that has Sizer steps (#594)."""
+"""A workspace path with whitespace and a flow that has PlaceOpt steps (#594)."""
 
 import json
 
@@ -6,21 +6,15 @@ import pytest
 
 from chipcompiler.cli import main as cli_main
 
-REASON = "the path contains whitespace, which Sizer (placement, routing) cannot read: "
+
+def _reason(path):
+    return (
+        f"The workspace path {str(path)!r} contains whitespace. "
+        "Use a path without spaces for PlaceOpt (placement, cts, routing)."
+    )
 
 
 def _new_project(tmp_path, monkeypatch, directory="project", *, preset=None):
-    from chipcompiler.data import StepEnum, ToolName
-    from chipcompiler.data.flow import definition as flow_definition
-
-    # Exercise the legacy Sizer whitespace guard even though default rtl2gds uses ecc-placeopt.
-    sizer_chain = tuple(
-        (step, ToolName.SIZER.value)
-        if step in {StepEnum.PLACEMENT, StepEnum.ROUTING}
-        else (step, tool)
-        for step, tool in flow_definition._RTL2GDS_CHAIN
-    )
-    monkeypatch.setattr(flow_definition, "_RTL2GDS_CHAIN", sizer_chain)
     monkeypatch.delenv("ECC_PDK_ROOT", raising=False)
     project_dir = tmp_path / directory
     project_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -76,7 +70,7 @@ class TestCheckWarnsAboutWhitespace:
         assert records[0]["status"] == "checked"
         (warning,) = _path_warnings(records)
         assert warning["path"] == str(project_dir)
-        assert warning["reason"].startswith(REASON + str(project_dir))
+        assert warning["reason"] == _reason(project_dir)
 
     def test_a_directory_without_whitespace_gets_no_warning(
         self, tmp_path, monkeypatch, capsys, plain_records
@@ -88,7 +82,7 @@ class TestCheckWarnsAboutWhitespace:
         assert rc == 0
         assert _path_warnings(records) == []
 
-    def test_a_flow_without_a_sizer_step_gets_no_warning(
+    def test_a_flow_without_a_placeopt_step_gets_no_warning(
         self, tmp_path, monkeypatch, capsys, plain_records
     ):
         project_dir = _new_project(tmp_path, monkeypatch, "my designs/project", preset="syn_sta")
@@ -123,7 +117,7 @@ class TestFreshWorkspaceIsRefused:
         (record,) = records
         assert record["error"] == "workspace_path_whitespace"
         assert record["workspace_id"] == workspace
-        assert record["reason"].startswith(REASON + str(project_dir / workspace))
+        assert record["reason"] == _reason(project_dir / workspace)
         assert _left_behind(project_dir) == before
         assert json.loads((project_dir / "project.json").read_text())["workspaces"] == []
 
@@ -138,7 +132,7 @@ class TestFreshWorkspaceIsRefused:
         assert records[0]["error"] == "workspace_path_whitespace"
         assert records[0]["workspace"] == str(project_dir / "default")
 
-    def test_a_flow_without_a_sizer_step_is_not_refused_for_its_path(
+    def test_a_flow_without_a_placeopt_step_is_not_refused_for_its_path(
         self, tmp_path, monkeypatch, capsys, plain_records
     ):
         project_dir = _new_project(tmp_path, monkeypatch, "my designs/project", preset="syn_sta")

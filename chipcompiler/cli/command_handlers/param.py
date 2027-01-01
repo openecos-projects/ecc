@@ -26,6 +26,7 @@ from chipcompiler.cli.project.param_edit import set_parameter, unset_parameter
 from chipcompiler.cli.project.params import (
     project_parameter_pdk,
     project_placement_parameters,
+    unsupported_native_parameter,
     validate_pdk_target,
 )
 from chipcompiler.cli.project.timing_inputs import shadowed_clock_warnings
@@ -269,6 +270,9 @@ def _project_parameter_edit(ctx: CommandContext, key: str):
 
 @command_handler
 def param_set(args, ctx: CommandContext) -> CommandResult:
+    schema = lookup_schema(split_step_key(args.key)[1])
+    if unsupported_native_parameter(schema):
+        return CommandResult.err([error_record("unsupported_native_parameter", param=args.key)])
     if getattr(args, "workspace", None) is not None:
         from chipcompiler.cli.command_handlers import workspace_params
 
@@ -296,29 +300,11 @@ def _project_set(args, ctx: CommandContext) -> CommandResult:
     try:
         value = parse_value(raw_value, schema)
     except ValueError as exc:
-        return CommandResult.err(
-            [
-                error_record(
-                    "invalid_value",
-                    param=key,
-                    reason=str(exc),
-                )
-            ],
-            exit_code=1,
-        )
+        return CommandResult.err([error_record("invalid_value", param=key, reason=str(exc))])
 
     val_errors = validate_value(value, schema, _project_pdk(ctx))
     if val_errors:
-        return CommandResult.err(
-            [
-                error_record(
-                    "invalid_value",
-                    param=key,
-                    reason=val_errors[0],
-                )
-            ],
-            exit_code=1,
-        )
+        return CommandResult.err([error_record("invalid_value", param=key, reason=val_errors[0])])
 
     if step == StepEnum.PLACEMENT.value and ctx.config is not None:
         overrides = dict(ctx.config.params_overrides or {})
@@ -474,6 +460,7 @@ def param_diff(args, ctx: CommandContext) -> CommandResult:
     return CommandResult.ok(records)
 
 
+@command_handler
 def param_apply(args, ctx: CommandContext) -> CommandResult:
     """Apply a parameter batch at Project or managed Workspace scope."""
     try:
@@ -629,6 +616,8 @@ def _parse_parameter_values(
     for key, raw in sets:
         schema = lookup_schema(split_step_key(key)[1])
         assert schema is not None
+        if unsupported_native_parameter(schema):
+            raise CommandError([error_record("unsupported_native_parameter", param=key)])
         flow_error = _parameter_flow_error(schema, ctx)
         if flow_error is not None and ctx.config is not None:
             raise ValueError(f"Parameter is not in the configured flow: {key}")

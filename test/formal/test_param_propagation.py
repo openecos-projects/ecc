@@ -5,7 +5,6 @@ operands. Concrete tests cover serialization and builders without running EDA.
 """
 
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from z3 import Const, Int, Or, Real, Solver, String, sat, unsat
@@ -28,6 +27,7 @@ from chipcompiler.data.step_parameters import (
     step_parameter_view,
 )
 from chipcompiler.data.workspace.config_overrides import CONFIG_OVERRIDES_KEY
+from chipcompiler.data.workspace.parameters import apply_placeopt_overrides
 from chipcompiler.params import (
     ParamSchema,
     ResolvedParam,
@@ -41,23 +41,15 @@ from chipcompiler.params import (
     workspace_param_value,
 )
 from chipcompiler.tools.ecc import builder as ecc
-from chipcompiler.tools.ecc_dreamplace.config import write_step_config
-from chipcompiler.tools.ecc_dreamplace.module import DreamplaceModule
-from chipcompiler.tools.ecc_dreamplace.parameter_overrides import (
-    apply_direct_config_overrides,
-    apply_parameter_overrides,
-)
-from chipcompiler.tools.ecc_dreamplace.run_modes import (
-    DreamplaceRunMode,
-    force_mode_config,
-)
+from chipcompiler.tools.ecc_placeopt.config import write_step_config
+from chipcompiler.tools.ecc_placeopt.modes import PlaceOptRunMode, build_invocation_plan
+from chipcompiler.tools.ecc_placeopt.scenarios import ScenarioInputs
+from chipcompiler.tools.ecc_placeopt.utility import PlaceOptCapabilities
 from chipcompiler.tools.yosys import builder as yosys
 from chipcompiler.utility import json_read_strict, json_write
 from test.flow_fixture import current_flow_document
 
 PLACEMENT = StepEnum.PLACEMENT.value
-TIMING_FLAGS = ("with_sta", "timing_opt_flag", "timing_eval_flag", "differentiable_timing_obj")
-GEOMETRY = (DreamplaceRunMode.MACRO_PLACEMENT, DreamplaceRunMode.LEGALIZATION)
 
 
 def _schema(name: str) -> ParamSchema:
@@ -80,7 +72,7 @@ def workspace(tmp_path: Path, minimal_ics55_pdk_factory) -> Workspace:
     )
     assert ws is not None
     ws.flow.data = current_flow_document(
-        [{"name": PLACEMENT, "tool": ToolName.DREAMPLACE.value, "state": StateEnum.Unstart.value}]
+        [{"name": PLACEMENT, "tool": ToolName.PLACEOPT.value, "state": StateEnum.Unstart.value}]
     )
     return ws
 
@@ -90,20 +82,22 @@ def _refresh(ws: Workspace) -> None:
     refresh_workspace_config(ws)
 
 
-def _dreamplace_step(ws: Workspace, name: str = PLACEMENT) -> EccStep:
-    return ecc.build_step(ws, name, None, None, tool=ToolName.DREAMPLACE.value)
+def _placeopt_step(ws: Workspace, name: str = PLACEMENT) -> EccStep:
+    step = ecc.build_step(ws, name, None, None, tool=ToolName.PLACEOPT.value)
+    step.input.def_ = ws.directory / "in.def"
+    return step
 
 
-class _Params(SimpleNamespace):
-    """Only replace the native parameter container. Run the real profile resolver."""
-
-    def fromJson(self, config: dict) -> None:
-        vars(self).update(config)
-
-
-def _runtime(ws: Workspace, step: EccStep, mode: DreamplaceRunMode) -> dict:
-    module = DreamplaceModule(ws, step, None, None, None, None, None)
-    return vars(module._build_params(_Params, mode=mode))
+def _plan(ws: Workspace, step: EccStep, config_path: Path):
+    return build_invocation_plan(
+        ws,
+        step,
+        binary="/usr/bin/ecc-placeopt",
+        placement_config=config_path,
+        optimization_config=config_path.with_name("optimization.json"),
+        scenarios=ScenarioInputs(),
+        capabilities=PlaceOptCapabilities(version="1.0.0"),
+    )
 
 
 @pytest.mark.parametrize(
@@ -118,10 +112,10 @@ def _runtime(ws: Workspace, step: EccStep, mode: DreamplaceRunMode) -> dict:
 )
 def test_placement_override_shadows_then_restores_template(workspace, field, edits):
     """Observe the unedited template, explicit edit, runtime input and unset."""
-    step = _dreamplace_step(workspace)
+    step = _placeopt_step(workspace)
     schema = _schema(f"place.{field}")
     key = step_key(PLACEMENT, schema.param)
-    baseline = json_read_strict(workspace.config["dreamplace"])
+    baseline = json_read_strict(workspace.config["placeopt"])
     original = workspace_param_value(workspace, schema, step=PLACEMENT)
     assert (
         json_read_strict(write_step_config(workspace, step))[field] == original == baseline[field]
@@ -132,9 +126,13 @@ def test_placement_override_shadows_then_restores_template(workspace, field, edi
     assert not errors and parsed == {key: override}
     update_workspace_param_value(workspace, schema, parsed[key], step=PLACEMENT)
     _refresh(workspace)
-    assert json_read_strict(workspace.config["dreamplace"])[field] == original
-    assert json_read_strict(write_step_config(workspace, step))[field] == override
-    assert _runtime(workspace, step, DreamplaceRunMode.PLACEMENT)[field] == override
+    assert json_read_strict(workspace.config["placeopt"])[field] == original
+    step_cfg = write_step_config(workspace, step)
+    assert json_read_strict(step_cfg)[field] == override
+    plan = _plan(workspace, step, step_cfg)
+    assert plan.effective_params[field] == override
+    if field == "target_density":
+        assert f"target_density={override}" in plan.argv
 
     assert unset_workspace_param(workspace, schema, step=PLACEMENT) == (original, PLACEMENT)
     _refresh(workspace)
@@ -144,12 +142,12 @@ def test_placement_override_shadows_then_restores_template(workspace, field, edi
 @pytest.mark.parametrize("enabled", [0, 1])
 def test_routability_runtime_flags_are_config_driven(workspace, enabled):
     """Placement respects both switches together, independently of geometry defaults."""
-    step = _dreamplace_step(workspace)
+    step = _placeopt_step(workspace)
     path = write_step_config(workspace, step)
     settings = {"routability_opt_flag": enabled, "get_congestion_map": enabled}
     assert json_write(path, json_read_strict(path) | settings)
-    runtime = _runtime(workspace, step, DreamplaceRunMode.PLACEMENT)
-    assert {name: runtime[name] for name in settings} == settings
+    plan = _plan(workspace, step, path)
+    assert {name: plan.effective_params[name] for name in settings} == settings
 
 
 @pytest.mark.parametrize("bottom,top,fanout", [("MET3", "MET5", 91), ("MET2", "MET6", 47)])
@@ -161,7 +159,7 @@ def test_routing_and_fanout_reach_all_consumers(workspace, bottom, top, fanout):
     routing = json_read_strict(workspace.config["routing"])["RT"]
     db = json_read_strict(workspace.config["db"])["LayerSettings"]
     cts = json_read_strict(workspace.config["cts"])
-    step = _dreamplace_step(workspace)
+    step = _placeopt_step(workspace)
     placement = json_read_strict(write_step_config(workspace, step))
     assert (
         db["routing_layer_1st"],
@@ -222,19 +220,20 @@ def test_yosys_external_filelist_selection(workspace, tmp_path, source):
         assert inputs == [f"set rtl_file [list {verilog if source == 'native' else rtl}]"]
 
 
-@pytest.mark.parametrize("mode", GEOMETRY, ids=lambda mode: mode.value)
-def test_geometry_modes_force_timing_off_in_step_and_runtime(workspace, mode):
-    step = _dreamplace_step(workspace, mode.value)
+@pytest.mark.parametrize(
+    "step_name,expected_mode",
+    [
+        (StepEnum.PLACEMENT.value, PlaceOptRunMode.PLACE_OPT_UNIFIED),
+        (StepEnum.CTS.value, PlaceOptRunMode.CCOPT_UNIFIED),
+        (StepEnum.ROUTING.value, PlaceOptRunMode.ROUTE_OPT_UNIFIED),
+        (StepEnum.MACRO_PLACEMENT.value, PlaceOptRunMode.MACRO_PLACEMENT),
+    ],
+)
+def test_placeopt_steps_select_canonical_run_mode(workspace, step_name, expected_mode):
+    step = _placeopt_step(workspace, step_name)
     path = write_step_config(workspace, step)
-    config = json_read_strict(path)
-    disabled = dict.fromkeys(TIMING_FLAGS, 0)
-    assert {name: config[name] for name in TIMING_FLAGS} == disabled
-    # Deliberately oppose the forced settings to exercise the runtime guard
-    # independently of the writer's correct output.
-    config.update(dict.fromkeys(TIMING_FLAGS, 1))
-    assert json_write(path, config)
-    runtime = _runtime(workspace, step, mode)
-    assert {name: runtime[name] for name in TIMING_FLAGS} == disabled
+    plan = _plan(workspace, step, path)
+    assert plan.mode is expected_mode
 
 
 def test_symbolic_propagation_through_real_patches():
@@ -265,7 +264,7 @@ def test_symbolic_propagation_through_real_patches():
     payload = {CONFIG_OVERRIDES_KEY: patch, STEP_PARAMS_KEY: build_step_params(resolved)}
     view = step_parameter_view(payload, PLACEMENT)
     base = {field: Const(f"template_{field}", arg.sort()) for field, arg in placement.items()}
-    final = apply_direct_config_overrides(apply_parameter_overrides(base, view), view)
+    final = apply_placeopt_overrides(base, view)
     solver = Solver()
     # Witness that an unpatched template could disagree with the explicit edits.
     assert solver.check(Or(*(base[key] != arg for key, arg in placement.items()))) == sat
@@ -280,15 +279,3 @@ def test_symbolic_propagation_through_real_patches():
         *(final[key] != arg for key, arg in placement.items()),
     )
     assert solver.check(counterexample) == unsat
-
-
-@pytest.mark.parametrize("mode", [DreamplaceRunMode.PLACEMENT, *GEOMETRY], ids=lambda m: m.value)
-def test_symbolic_timing_flags_are_forced_only_in_geometry_modes(mode):
-    flags = {field: Int(field) for field in TIMING_FLAGS}
-    result = force_mode_config(dict(flags), mode)
-    expected = flags if mode == DreamplaceRunMode.PLACEMENT else dict.fromkeys(TIMING_FLAGS, 0)
-    solver = Solver()
-    for flag in flags.values():
-        solver.add(Or(flag == 0, flag == 1))
-    assert solver.check() == sat
-    assert solver.check(Or(*(result[key] != expected[key] for key in TIMING_FLAGS))) == unsat

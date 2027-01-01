@@ -201,7 +201,7 @@ def test_an_unwritable_log_does_not_stop_the_run(tmp_path, caplog):
 
 
 def test_a_finished_step_reports_its_metrics_parameters_and_tool_decisions(tmp_path):
-    directory = tmp_path / "06_placement_dreamplace"
+    directory = tmp_path / "05_placement_placeopt"
     (directory / "analysis").mkdir(parents=True)
     (directory / "analysis" / "qor_metrics.json").write_text(
         json.dumps(
@@ -223,7 +223,7 @@ def test_a_finished_step_reports_its_metrics_parameters_and_tool_decisions(tmp_p
     )
     placement = SimpleNamespace(
         name="placement",
-        tool="dreamplace",
+        tool="placeopt",
         directory=directory,
         analysis=SimpleNamespace(qor_metrics=directory / "analysis" / "qor_metrics.json"),
         log=SimpleNamespace(file=log),
@@ -231,13 +231,13 @@ def test_a_finished_step_reports_its_metrics_parameters_and_tool_decisions(tmp_p
     notice = {
         "code": "place.target_density_ignored",
         "message": "place.target_density 0.4 is below the design utilization 0.511, so "
-        "DreamPlace placed at 0.511 instead; set place.target_density to at least 0.511 "
+        "PlaceOpt placed at 0.511 instead; set place.target_density to at least 0.511 "
         "to choose the density.",
     }
     ledger = [
         {
             "name": "placement",
-            "tool": "dreamplace",
+            "tool": "placeopt",
             "state": "Success",
             "runtime": "0:1:1",
             "notices": [notice],
@@ -254,7 +254,7 @@ def test_a_finished_step_reports_its_metrics_parameters_and_tool_decisions(tmp_p
         (
             "step.metrics",
             "info",
-            "placement (dreamplace): place_hpwl 4120.5 um",
+            "placement (placeopt): place_hpwl 4120.5 um",
             {
                 "metrics": [
                     {"id": "instance_count", "value": 489, "unit": "count"},
@@ -265,14 +265,14 @@ def test_a_finished_step_reports_its_metrics_parameters_and_tool_decisions(tmp_p
         (
             "step.parameters",
             "info",
-            "placement (dreamplace) used place.target_density=0.4 (project)",
+            "placement (placeopt) used place.target_density=0.4 (project)",
             {"parameters": [density]},
         ),
         (
             "step.notice",
             "warning",
-            "placement (dreamplace): place.target_density 0.4 is below the design utilization "
-            "0.511, so DreamPlace placed at 0.511 instead; set place.target_density to at "
+            "placement (placeopt): place.target_density 0.4 is below the design utilization "
+            "0.511, so PlaceOpt placed at 0.511 instead; set place.target_density to at "
             "least 0.511 to choose the density.",
             {"code": "place.target_density_ignored"},
         ),
@@ -282,7 +282,7 @@ def test_a_finished_step_reports_its_metrics_parameters_and_tool_decisions(tmp_p
 def test_a_running_step_reports_its_progress(tmp_path, monkeypatch):
     monkeypatch.setattr("chipcompiler.engine.events.PROGRESS_INTERVAL", 0.01)
     log = tmp_path / "placement.log"
-    placement = SimpleNamespace(name="placement", tool="dreamplace", log=SimpleNamespace(file=log))
+    placement = SimpleNamespace(name="placement", tool="placeopt", log=SimpleNamespace(file=log))
     workspace = SimpleNamespace(directory=str(tmp_path), flow=SimpleNamespace(data={"steps": []}))
     events = RunEventLog(workspace, RUN_ID)
 
@@ -302,7 +302,7 @@ def test_a_running_step_reports_its_progress(tmp_path, monkeypatch):
     events.on_execution_finished(StateEnum.Success.value, None)
 
     progress = next(e for e in reversed(_events(tmp_path)) if e["event"] == "step.progress")
-    assert progress["message"].startswith("placement (dreamplace) running 0:00:")
+    assert progress["message"].startswith("placement (placeopt) running 0:00:")
     assert progress["message"].endswith(": iteration 600, overflow 0.12")
     assert {key: progress["data"][key] for key in ("iteration", "hpwl", "overflow")} == {
         "iteration": 600,

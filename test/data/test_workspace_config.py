@@ -76,7 +76,7 @@ def test_save_load_round_trip_preserves_reserved_payloads(tmp_path):
         "design": "gcd",
         "config_overrides": {
             "routing": {"RT": {"-thread_number": "16"}},
-            "dreamplace": {
+            "placeopt": {
                 "RePlAce_LOWER_PCOF": 1.2,
                 "global_place_stages": [{"Llambda_density_weight_iteration": 2}],
             },
@@ -109,7 +109,8 @@ def test_design_section_mirrors_identity_keys(tmp_path):
     assert "clock" not in document["params"]
 
 
-def test_save_moves_identity_to_sections_and_keeps_dreamplace_subtable(tmp_path):
+@pytest.mark.parametrize("key", ["placeopt", "dreamplace"])
+def test_save_moves_identity_to_sections_and_keeps_placement_subtable(tmp_path, key):
     payload = {
         "design": "gcd",
         "top_module": "gcd",
@@ -117,7 +118,7 @@ def test_save_moves_identity_to_sections_and_keeps_dreamplace_subtable(tmp_path)
         "frequency_max": 50.0,
         "pdk": "ics55",
         "pdk_root": "/abs/pdk",
-        "dreamplace": {"target_density": 0.2, "num_threads": 8},
+        key: {"target_density": 0.2, "num_threads": 8},
     }
 
     assert save_workspace_config(tmp_path, payload)
@@ -131,7 +132,7 @@ def test_save_moves_identity_to_sections_and_keeps_dreamplace_subtable(tmp_path)
         "frequency_mhz": 50.0,
     }
     assert document["pdk"] == {"name": "ics55", "root": "/abs/pdk"}
-    assert document["params"] == {"dreamplace": {"target_density": 0.2, "num_threads": 8}}
+    assert document["params"] == {key: {"target_density": 0.2, "num_threads": 8}}
 
     loaded = load_workspace_config(tmp_path)
     loaded.pop("_flow", None)

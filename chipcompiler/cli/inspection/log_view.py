@@ -17,8 +17,6 @@ from chipcompiler.cli.rendering.text import _plain_value, render_plain
 from chipcompiler.utility.tool_log import EXCEPTION_RE, TRACEBACK_HEADER, LineLevel, line_level
 
 
-# TODO: Move tool-specific log parsing/rendering workarounds into ecc-tools and
-# ecc-dreamplace once those tools expose structured log levels or diagnostics.
 class LineKind(enum.Enum):
     ERROR = "error"
     WARNING = "warning"

@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from chipcompiler.data.handshake.codec import HandshakeError, load_request
-from chipcompiler.data.types import DesignState, SkippableStepEnum, StepEnum
+from chipcompiler.data.types import DesignState, StepEnum
 from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.data.workspace.sdc import custom_step_sdc_path, is_generated_sdc
 from chipcompiler.data.workspace.timing_constraints import (
@@ -29,12 +29,7 @@ def step_tcl_path(
     source = workspace.pdk.sdc
     if source is None:
         return None
-    if step.name == StepEnum.DIFF_SIZING.value:
-        from chipcompiler.tools.ecc_dreamplace.config import diff_sizing_rc_mode
-
-        post_cts = diff_sizing_rc_mode(workspace, step) == "spef" or reads_clock_tree(step)
-    else:
-        post_cts = reads_clock_tree(step)
+    post_cts = reads_clock_tree(step)
     if not is_generated_sdc(source):
         return custom_step_sdc_path(source, workspace.directory, post_cts=post_cts)
     scenarios = timing_scenarios(workspace)
@@ -71,8 +66,6 @@ def reads_clock_tree(step: WorkspaceStep) -> bool:
             request = None
         if request is not None and request.design_source is not None:
             return DesignState.CLOCK_TREE in input_design_states(request)
-    if step.name in {StepEnum.LEGALIZATION.value, SkippableStepEnum.TIMING_OPT.value}:
-        return True
     names = rtl2gds_step_names()
     return step.name in names and names.index(step.name) > names.index(StepEnum.CTS.value)
 

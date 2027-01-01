@@ -23,10 +23,11 @@ def _context(workspace: Path) -> CommandContext:
 
 def _workspace(tmp_path: Path, *, step: str = "routing", version: int = 2) -> Path:
     workspace = tmp_path / "workspace"
-    step_dir = workspace / f"{step}_ecc" / "output"
+    tool = "placeopt" if step == "routing" else "ecc"
+    step_dir = workspace / f"{step}_{tool}" / "output"
     write_manifest(step_dir / "geometry", version)
     (workspace / "home").mkdir(parents=True)
-    flow = current_flow_document([{"name": step, "tool": "ecc", "state": "Success"}])
+    flow = current_flow_document([{"name": step, "tool": tool, "state": "Success"}])
     (workspace / "home" / "flow.json").write_text(json.dumps(flow), encoding="utf-8")
     return workspace
 
@@ -60,7 +61,7 @@ def test_materialize_only_cli_json_without_viewer(tmp_path, manifest_stubs, caps
     assert code == 0
     assert result["disk_bytes"] > 0 and result["timings_ms"]["total"] > 0
     assert result == {
-        "manifest": str(workspace / "routing_ecc/output/geometry/geometry.manifest"),
+        "manifest": str(workspace / "routing_placeopt/output/geometry/geometry.manifest"),
         "cache_hit": True,
         "schema_version": 2,
         "disk_bytes": result["disk_bytes"],
@@ -111,7 +112,7 @@ def test_materialize_only_cold_cli_uses_declared_workspace_def(
 
 def test_chipview_materializes_before_viewer(tmp_path, monkeypatch):
     workspace = _workspace(tmp_path)
-    manifest = workspace / "routing_ecc/output/geometry/geometry.manifest"
+    manifest = workspace / "routing_placeopt/output/geometry/geometry.manifest"
     manifest.unlink()
     (manifest.parent.parent / "gcd_routing.def.gz").write_bytes(b"design")
 
@@ -123,7 +124,7 @@ def test_chipview_materializes_before_viewer(tmp_path, monkeypatch):
     monkeypatch.setattr(chipview, "_resolve_viewer", lambda env: (Path("viewer"), "test"))
     monkeypatch.setattr(chipview, "_require_display", lambda: None)
     monkeypatch.setattr(chipview, "_launch_viewer", lambda *args: {"pid": 42})
-    result = chipview.chipview(_input("routing_ecc"), _context(workspace))
+    result = chipview.chipview(_input("routing_placeopt"), _context(workspace))
     assert result.records[0]["pid"] == 42
 
 
@@ -169,7 +170,7 @@ def test_chipview_reports_unknown_step(tmp_path, monkeypatch):
 
 def test_chipview_rejects_incomplete_geometry_manifest(tmp_path, monkeypatch):
     workspace = _workspace(tmp_path, version=1)
-    manifest = workspace / "routing_ecc/output/geometry/geometry.manifest"
+    manifest = workspace / "routing_placeopt/output/geometry/geometry.manifest"
     manifest.write_text(
         manifest.read_text(encoding="utf-8").replace("geometry.view.bin", "missing.view.bin"),
         encoding="utf-8",
@@ -197,7 +198,7 @@ def test_chipview_rejects_incomplete_geometry_manifest(tmp_path, monkeypatch):
 )
 def test_chipview_rejects_invalid_v2_manifest(tmp_path, key, value):
     workspace = _workspace(tmp_path)
-    manifest = workspace / "routing_ecc/output/geometry/geometry.manifest"
+    manifest = workspace / "routing_placeopt/output/geometry/geometry.manifest"
     (manifest.parent.parent / "outside.bin").touch()
     lines = [line for line in manifest.read_text().splitlines() if not line.startswith(f"{key}=")]
     if value is not None:
@@ -213,7 +214,7 @@ def test_chipview_rejects_invalid_v2_manifest(tmp_path, key, value):
 @pytest.mark.parametrize("invalid_path", ["absolute", "symlink", "duplicate"])
 def test_chipview_rejects_unsafe_or_ambiguous_v2_paths(tmp_path, invalid_path):
     workspace = _workspace(tmp_path)
-    geometry = workspace / "routing_ecc/output/geometry"
+    geometry = workspace / "routing_placeopt/output/geometry"
     manifest = geometry / "geometry.manifest"
     instances = geometry / V2_FILES["instances"]
     if invalid_path == "absolute":
@@ -231,7 +232,7 @@ def test_chipview_rejects_unsafe_or_ambiguous_v2_paths(tmp_path, invalid_path):
 
 # A directory or the step name selects the step.
 @pytest.mark.parametrize("version", [1, 2])
-@pytest.mark.parametrize("selector", ["routing_ecc", "routing"])
+@pytest.mark.parametrize("selector", ["routing_placeopt", "routing"])
 def test_chipview_launches_viewer_with_geometry_manifest(tmp_path, monkeypatch, selector, version):
     workspace = _workspace(tmp_path, version=version)
     viewer = tmp_path / "chip-viewer-native"
@@ -260,7 +261,7 @@ def test_chipview_launches_viewer_with_geometry_manifest(tmp_path, monkeypatch, 
     record = result.records[0]
     assert record["status"] == "started"
     assert record["viewer_source"] == "ECOS_CHIP_VIEWER_BIN"
-    manifest = workspace / "routing_ecc/output/geometry/geometry.manifest"
+    manifest = workspace / "routing_placeopt/output/geometry/geometry.manifest"
     assert calls[0][0][:3] == [str(viewer), "--manifest", str(manifest)]
     assert calls[0][0][-2:] == ["--mode", "view"]
 

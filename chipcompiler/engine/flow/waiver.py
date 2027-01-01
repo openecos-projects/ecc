@@ -13,11 +13,14 @@ from typing import Any
 
 from chipcompiler.data.flow.policy import ledger_category
 from chipcompiler.data.types import FlowStepCategory, SkippableStepEnum, StateEnum
+from chipcompiler.engine.flow.compatibility import migration_hint, require_active_flow
 from chipcompiler.storage.ledger.writer import validate_transition
 
 
 def _step_record(flow, name: str) -> dict:
-    for step in flow.steps():
+    records = flow.steps()
+    require_active_flow(records)
+    for step in records:
         if step.get("name") == name:
             return step
     raise KeyError(f"flow step not found: {name}")
@@ -51,6 +54,8 @@ def _persist_step_update(flow, step: dict, previous_step: dict, failure_message:
 
 def mark_step_skipped(workspace: Any, name: str, reason: str) -> dict:
     """Persist *name* as deliberately Skipped with an audit reason."""
+    if hint := migration_hint(name):
+        raise ValueError(hint)
     if name not in {step.value for step in SkippableStepEnum}:
         raise ValueError(f"step is not skippable: {name}")
     if not reason.strip():

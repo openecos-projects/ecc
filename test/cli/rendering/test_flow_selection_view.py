@@ -61,7 +61,7 @@ def test_a_step_alone_in_its_stage_has_a_bare_number_and_no_bracket():
 def test_the_table_lists_producers_and_the_check_tag():
     lines = _render(_view())
 
-    assert "cts" in _row(lines, "routing")
+    assert _row(lines, "routing").split()[4:] == ["cts", "routed"]
     assert _row(lines, "sta").split()[4:] == ["ecc", "rcx,", "cts", "check"]
     assert "(rtl)" in _row(lines, "synthesis")
 
@@ -167,7 +167,7 @@ def test_the_edit_summary_shows_max_parallel_steps(written, heading):
         "path": "ecc.toml",
         "preset": "rtl2gds",
         "lec_engine": "kepler_formal",
-        "skip_steps": ["diff_opt", "cts"],
+        "skip_steps": ["cts"],
         "insert_steps": [],
         "max_parallel_steps": 2,
         "enabled": [],
@@ -183,7 +183,7 @@ def test_the_edit_summary_shows_max_parallel_steps(written, heading):
     assert out.getvalue().splitlines() == [
         heading,
         "  preset = rtl2gds - lec_engine = kepler_formal",
-        "  skip_steps = diff_opt, cts",
+        "  skip_steps = cts",
         "  max_parallel_steps = 2",
         "  disabled: cts",
     ]
@@ -236,7 +236,7 @@ def _expected_rows(view: StatusView) -> list[list[str]]:
     ],
 )
 def test_a_narrow_terminal_wraps_every_cell_without_cutting_a_word(view):
-    lines = _render(view, width=96)
+    lines = _render(view, width=100)
 
     assert not any("…" in line for line in lines if line != _LEGEND)
     assert len([line for line in lines if line.startswith(("[", " "))]) > len(view.steps) + 1
@@ -259,7 +259,7 @@ def test_piped_output_is_as_wide_as_the_table_needs():
 
     lines = out.getvalue().splitlines()
     assert not any("…" in line for line in lines if line != _LEGEND)
-    assert "cts" in _row(lines, "routing")
+    assert _row(lines, "routing").split()[4:] == ["cts", "routed"]
     assert "check - optional" in _row(lines, "post_route_lec")
 
 

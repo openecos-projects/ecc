@@ -1,4 +1,4 @@
-"""Sizer calibration is editable, but unsuitable for automatic design optimization."""
+"""PlaceOpt calibration is editable, but unsuitable for automatic design optimization."""
 
 import math
 import tomllib
@@ -46,12 +46,15 @@ def test_calibration_target_is_excluded_from_suggestions(key):
     assert not is_model_input(replace(schema, config_target=other_target))
 
 
-@pytest.mark.parametrize("key", ["timing_opt.hold_margin", "timing_opt.hold_rc_mode"])
-def test_algorithm_controls_remain_available(key):
+@pytest.mark.parametrize(
+    ("key", "native"),
+    [("timing_opt.hold_margin", "supported"), ("timing_opt.hold_rc_mode", "unknown")],
+)
+def test_algorithm_controls_remain_available(key, native):
     schema = lookup_schema(key)
     assert schema and not is_model_input(schema)
     support = parameter_support(schema)
-    assert support["recommendable"] and support["native"] == "supported"
+    assert support["recommendable"] and support["native"] == native
     assert recommendation_allowed(key)
 
 
@@ -82,14 +85,16 @@ def test_unset_and_configured_rc_survive_projection_and_workspace_carry(key):
     schema = lookup_schema(key)
     assert schema and schema.default == 0.0
     resolved, errors = resolve_parameters()
-    assert not errors and "sizer" not in build_config_overrides(resolved)
+    assert not errors and "optimization" not in build_config_overrides(resolved)
     for value in (schema.default, 0.015):
         resolved, errors = resolve_parameters(cli_overrides={key: value})
         assert not errors
         patch = build_config_overrides(resolved)
         assert schema.config_target
         target = schema.config_target
-        assert patch["sizer"]["hold_stage"]["placement_wire_rc"][target.json_path[-1]] == value
+        assert (
+            patch["optimization"]["hold_stage"]["placement_wire_rc"][target.json_path[-1]] == value
+        )
         carried = {
             CONFIG_OVERRIDES_KEY: patch,
             WORKSPACE_PARAM_OVERRIDES_KEY: [{"key": key, "value": value}],

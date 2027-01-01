@@ -13,15 +13,8 @@ UNKNOWN = "unknown"
 VERSION_QUERY_TIMEOUT = 5
 
 
-def _query(
-    command: list[str], env: dict[str, str] | None = None, *, tolerate_exit: bool = False
-) -> str:
-    """Run a version query; return its trimmed output, or "" on any failure.
-
-    tolerate_exit keeps the output of a tool that prints its version and then
-    exits non-zero (ecc-sizer's OpenROAD binary prints a usage error after
-    "OpenROAD vX" with exit code 1).
-    """
+def _query(command: list[str], env: dict[str, str] | None = None) -> str:
+    """Run a version query and return its trimmed output or an empty string on failure."""
     try:
         result = subprocess.run(
             command,
@@ -33,7 +26,7 @@ def _query(
         )
     except (OSError, subprocess.SubprocessError):
         return ""
-    if result.returncode != 0 and not tolerate_exit:
+    if result.returncode != 0:
         return ""
     return result.stdout.decode("utf-8", errors="replace").strip()
 
@@ -54,25 +47,16 @@ def yosys_version() -> str:
     return extract_yosys_version_token(output) or UNKNOWN
 
 
-def sizer_version() -> str:
-    from chipcompiler.tools.ecc_sizer.utility import get_sizer_command
+def placeopt_version() -> str:
+    from chipcompiler.tools.ecc_placeopt.utility import find_placeopt_binary, query_version
 
-    command = get_sizer_command()
-    if not command:
+    binary = find_placeopt_binary()
+    if binary is None:
         return NOT_INSTALLED
-    # Best-effort: ecc-sizer has no committed version protocol. The OpenROAD
-    # binary prints "OpenROAD vX.Y.Z" followed by a usage error (exit 1), so
-    # the exit code is tolerated and the version line is parsed out.
-    output = _query(command + ["--version"], tolerate_exit=True)
-    if not output:
+    try:
+        return query_version(binary) or UNKNOWN
+    except (OSError, ValueError):
         return UNKNOWN
-    for line in output.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("OpenROAD v"):
-            version = stripped.removeprefix("OpenROAD v").strip()
-            if version:
-                return version
-    return output.splitlines()[0].strip()
 
 
 def klayout_version() -> str:
@@ -82,22 +66,6 @@ def klayout_version() -> str:
     if not is_eda_exist():
         return NOT_INSTALLED
     return distribution_version("klayout")
-
-
-def placeopt_version() -> str:
-    from chipcompiler.tools.ecc_placeopt.utility import (
-        get_placeopt_runtime,
-        parse_placeopt_version,
-    )
-
-    command, env = get_placeopt_runtime()
-    if not command:
-        return NOT_INSTALLED
-    output = _query(command + ["--version"], env)
-    if not output:
-        return UNKNOWN
-    parsed = parse_placeopt_version(output)
-    return parsed.version if parsed is not None else output.splitlines()[0].strip()
 
 
 def kepler_formal_version() -> str:
@@ -113,7 +81,6 @@ def kepler_formal_version() -> str:
 def tool_versions() -> dict[str, str]:
     return {
         "yosys": yosys_version(),
-        "sizer": sizer_version(),
         "placeopt": placeopt_version(),
         "klayout": klayout_version(),
         "kepler_formal": kepler_formal_version(),

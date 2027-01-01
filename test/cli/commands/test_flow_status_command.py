@@ -138,7 +138,7 @@ def test_overrides_are_checked_without_writing_the_project(capsys, create_cli_pr
     with open(toml_path) as f:
         before = f.read()
 
-    rc, records = _plan(capsys, project_dir, "--disable", "routing")
+    rc, records = _plan(capsys, project_dir, "--disable", "placement")
 
     assert rc == 1
     assert records[0]["status"] == "error"
@@ -146,10 +146,10 @@ def test_overrides_are_checked_without_writing_the_project(capsys, create_cli_pr
         {
             "record": "flow_violation",
             "severity": "error",
-            "step": "filler",
-            "missing": ["routed"],
-            "fixes": ["routing"],
-            "reason": "filler requires routed; enable routing",
+            "step": "cts",
+            "missing": ["placed"],
+            "fixes": ["placement"],
+            "reason": "cts requires placed; enable placement",
         }
     ]
     with open(toml_path) as f:
@@ -177,6 +177,11 @@ def test_unchecked_synthesis_needs_a_declared_netlist(capsys, create_cli_project
         (["--disable", "harden"], "'harden' ends the flow and cannot be skipped"),
         (["--enable", "cts", "--disable", "cts"], "steps both enabled and disabled: cts"),
         (["--enable", "lec"], "lec is not a flow step to enable or disable"),
+        (
+            ["--disable", "legalization"],
+            "skip_steps names retired flow steps: retired flow step 'legalization' was folded "
+            "into 'cts' in the 17-step PlaceOpt flow",
+        ),
         (["--disable", "Spin"], "skip_steps names unknown flow steps: Spin"),
     ],
 )
@@ -200,7 +205,7 @@ def test_text_mode_prints_the_checklist_and_its_warnings(capsys, create_cli_proj
 @pytest.mark.parametrize(
     ("incomplete", "expected"),
     [
-        ("ro", ["routing"]),
+        ("pl", ["placement"]),
         ("PO", ["post_floorplan", "post_route_lec", "power_analysis"]),
         ("zz", []),
     ],
@@ -233,3 +238,11 @@ def test_a_start_only_range_ends_at_the_canonical_target_name():
     cfg = SimpleNamespace(flow_preset="rtl2gds")
 
     assert _flow_label(cfg, {"start_step": "filler"}) == "filler..harden"  # pyright: ignore[reportArgumentType]
+
+
+def test_flow_status_reports_toml_error_location(tmp_path, capsys):
+    (tmp_path / "ecc.toml").write_text("[design]\nname = @\n")
+    rc, records = _plan(capsys, str(tmp_path))
+
+    assert (rc, records[0]["error"]) == (1, "config_error")
+    assert records[0]["reason"] == "invalid ecc.toml: Invalid value (at line 2, column 8)"

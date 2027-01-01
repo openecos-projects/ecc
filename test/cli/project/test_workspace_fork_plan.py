@@ -15,6 +15,7 @@ from chipcompiler.data.flow.ledger import reset_step_record, save_ledger
 from chipcompiler.data.handshake.readiness import missing_design_data
 from chipcompiler.data.handshake.request import build_step_request
 from chipcompiler.data.step import StepDirectories, unindexed_step_directory
+from chipcompiler.data.workspace.provenance import bounded_origin
 from chipcompiler.engine import EngineFlow
 from chipcompiler.engine.flow.waiver import mark_step_skipped
 from chipcompiler.engine.signoff.lineage import (
@@ -35,6 +36,7 @@ from chipcompiler.tools.ecc.artifact_resolvers import resolve_power_ploc
 from chipcompiler.tools.ecc.lec_gates import post_route_lec_netlists
 from chipcompiler.tools.ecc.signoff_checklist import rebuild_home_checklist
 from chipcompiler.tools.lec_result import write_step_result as write_lec_result
+from chipcompiler.utility.log import close_workspace_logger
 from test.cli.project import test_managed_workspace_fork_cli
 from test.test_signoff_package import _make_signoff_workspace
 
@@ -126,7 +128,7 @@ def _check_filler_handoff(workspace, steps):
         str(layout),
         str(golden),
     )
-    provenance = read_upstream_provenance(target)
+    provenance = bounded_origin(read_upstream_provenance(target) or {})
     assert provenance is not None
     assert provenance["entry_inputs"] == {
         role: {
@@ -333,6 +335,7 @@ def test_bounded_analysis_uses_retained_or_verified_producer(completed_source, i
     rcx.design.origin_def.write_bytes(b"different layout")
     for code in ("lineage_digest_mismatch", "lineage_ancestor_missing"):
         if code == "lineage_ancestor_missing":
+            close_workspace_logger(rcx.design.name, producer)
             shutil.rmtree(producer)
         lineage = resolve_signoff_lineage(emir)
         assert "sta" not in lineage.resolved_steps
@@ -467,27 +470,28 @@ def test_second_bounded_fork_keeps_synthesis_as_lec_golden(completed_source):
     assert early.design.golden_verilog is None
     assert early.design.origin_verilog is not None
     assert early.design.origin_verilog.read_bytes() == synthesis
-    post_fp = next(s for s in steps if s.name == "post_floorplan").output
+    post_floorplan = next(s for s in steps if s.name == "post_floorplan").output
     for row, step in iter_workspace_steps(early):
         row["state"] = "Success"
         if row["name"] == "post_floorplan":
             assert step is not None
-            step.output.verilog.write_bytes(post_fp.verilog.read_bytes())
-            step.output.def_.write_bytes(post_fp.def_.read_bytes())
+            step.output.verilog.write_bytes(post_floorplan.verilog.read_bytes())
+            step.output.def_.write_bytes(post_floorplan.def_.read_bytes())
             break
     assert save_ledger(early.flow)
     continued = _fork(project, "early", "early_cont", "--from", "placement")
     assert continued["mode"] == "continuation"
-    assert read_upstream_provenance(project / "early_cont") == read_upstream_provenance(
-        early.directory
-    )
+    proof = read_upstream_provenance(project / "early_cont")
+    assert proof and bounded_origin(proof) == read_upstream_provenance(early.directory)
     early_cont = load_workspace(project / "early_cont")
     _check_lec_package(early_cont, early_cont.directory / "origin/gcd_synthesis.v.gz", synthesis)
     assert resolve_signoff_lineage(early_cont).package_scope == "bounded_with_lineage"
     _fork(project, "early", "late", "--from", "placement", "--to", "harden", "--bounded")
     late = load_workspace(project / "late")
     assert late.design.origin_verilog is not None
-    assert late.design.origin_verilog.read_bytes() == post_fp.verilog.read_bytes() != synthesis
+    assert (
+        late.design.origin_verilog.read_bytes() == post_floorplan.verilog.read_bytes() != synthesis
+    )
     golden = Path(_step(late, "post_route_lec").input.db)
     assert golden.parent == late.directory / "origin"
     assert golden.read_bytes() == synthesis

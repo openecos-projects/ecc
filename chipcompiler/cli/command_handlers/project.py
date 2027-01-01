@@ -99,11 +99,22 @@ def check(command_input: CheckInput, ctx: CommandContext) -> CommandResult:
         )
 
     from chipcompiler.cli.project.timing_inputs import declared_clock_warnings
+    from chipcompiler.project.config.checks import project_emir_remediation
+    from chipcompiler.project.flow.selection import project_flow_plan
+    from chipcompiler.project.inputs import validate_entry_inputs
 
     clock_warnings = declared_clock_warnings(cfg)
     errors = effective_config.validate_effective(
         ctx, cfg, fresh=False, flow_config=entry_flow_config
     )
+    if not errors:
+        # A manifest can have no target yet. Declared RTL gets per-file records below.
+        plan = project_flow_plan(cfg, entry_flow_config)
+        enabled = plan.enabled_steps if plan else ()
+        if enabled and (enabled[0] != "synthesis" or not cfg.design_rtl):
+            errors.extend(validate_entry_inputs(cfg, enabled[0]))
+        if problem := project_emir_remediation(enabled, cfg):
+            entry_warnings.append(warning_record("emir_technology_missing", reason=problem))
     if not errors:
         # Hold the PDK to what `ecc run` requires of it for this flow target.
         pdk_problem = run_preflight.pdk_problem_for_project(
@@ -455,7 +466,8 @@ def _run_project(
     warning_records = layer_warnings + warning_records
 
     flow_json = os.path.join(run_dir, "home", "flow.json")
-    fresh_target = not os.path.exists(flow_json) or command_input.overwrite
+    has_ledger = os.path.exists(flow_json)
+    fresh_target = not has_ledger or command_input.overwrite
     # `workspace create` (execute_flow=False) never runs a step, so its --from
     # is only ever one half of a creation range, also on an existing target.
     if (
@@ -464,6 +476,9 @@ def _run_project(
         and command_input.to_step is None
     ):
         return run_existing.half_range_error(command_input.from_step, fresh_target=fresh_target)
+    # A range can replace an existing workspace. A new range has nothing to overwrite.
+    if command_input.overwrite and command_input.from_step is not None and not has_ledger:
+        return error("selector_conflict")
     if fresh_target and (command_input.resume or command_input.only is not None):
         return error("selector_requires_workspace")
     if not fresh_target and ctx.project_state == "manifest" and cfg.manifest_driven:

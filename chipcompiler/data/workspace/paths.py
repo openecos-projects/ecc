@@ -17,9 +17,14 @@ _WORKSPACE_CONFIG_FILENAMES: Final[dict[str, str]] = {
     StepEnum.FILLER.value: "filler_ecc.json",
     StepEnum.RCX.value: "rcx_ecc.json",
     StepEnum.STA.value: "sta_ecc.json",
-    "sizer": "sizer_ecc.json",
+    "optimization": "optimization.json",
     StepEnum.EMIR.value: "emir_ecc.json",
+    "placeopt": "placement.json",
+}
+
+_LEGACY_CONFIG_FILENAMES: Final[dict[str, str]] = {
     "dreamplace": "dreamplace_ecc.json",
+    "sizer": "sizer_ecc.json",
 }
 
 
@@ -35,7 +40,13 @@ def workspace_config_paths(workspace_dir: str | Path) -> dict[str, Path]:
 
 
 def workspace_config_key_path(workspace_dir: str | Path, config_key: str) -> Path | None:
-    return workspace_config_paths(workspace_dir).get(config_key)
+    paths = workspace_config_paths(workspace_dir)
+    if config_key in paths:
+        return paths[config_key]
+    legacy = _LEGACY_CONFIG_FILENAMES.get(config_key)
+    if legacy is not None:
+        return paths["dir"] / legacy
+    return None
 
 
 def step_config_paths(

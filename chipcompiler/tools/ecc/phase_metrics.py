@@ -29,7 +29,7 @@ _LAYOUT = {
     "macro_placement": _MACROS,
     "post_floorplan": (*_ROWS, "unplaced_io_pins", *_MACROS),
     "placement": ("unplaced_std_cells", "outside_die_area", "overlap_excess_area"),
-    "legalization": (
+    "cts": (
         "unplaced_std_cells",
         "overlap_excess_area",
         "std_cell_blocked_area",
@@ -38,7 +38,7 @@ _LAYOUT = {
         "outside_die_area",
         "unplaced_macros",
     ),
-    "timing_optimization": ("unplaced_std_cells", "overlap_excess_area", "outside_die_area"),
+    "routing": ("unplaced_std_cells", "overlap_excess_area", "outside_die_area"),
     "filler": (
         "filler_count",
         "filler_area",
@@ -74,8 +74,6 @@ _TITLE = {
     "computed_total_uw": "Dynamic + leakage power",
     "operating_voltage_v": "Operating voltage",
     "target_unmet_count": "Clocks above skew target",
-    "requested_count": "Sizing requests",
-    "accepted_count": "Sizing changes accepted",
 }
 
 
@@ -187,25 +185,11 @@ def phase_records(step: WorkspaceStep) -> list[dict]:
                     continue
                 add(step_path, f"{prefix}/{key}", parent.get(key), label + key)
 
-    if name in {"preplace", "timing_optimization"}:
-        fields(
-            data.get("sizer"),
-            "/sizer",
-            ("before_slew_violating_pins", "after_slew_violating_pins", "hold_buffers_inserted"),
-            "sizer_",
-        )
-    if name == "diff_opt" and isinstance(data.get("actions"), dict):
-        for key in ("terminal_legal", "buffer_commit_skipped"):
-            add(step_path, "/actions/" + key, data["actions"].get(key), key, flag=True)
     if name in ACTION_STEPS:
         fields(
             data.get("actions"),
             "/actions",
             (
-                "buffer_actions_accepted",
-                "buffer_actions_requested",
-                "accepted_count",
-                "requested_count",
                 "changed_masters",
                 "added_instances",
                 "removed_instances",

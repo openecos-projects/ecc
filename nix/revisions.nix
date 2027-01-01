@@ -12,20 +12,14 @@ let
       "version"
       "sha256"
     ];
-    sizer = [
+    placeopt = [
       "repo"
       "workflow"
       "run_id"
       "git_commit"
+      "ecc_tools_commit"
+      "profile"
       "artifact"
-      "archive"
-      "root_marker"
-      "sha256"
-    ];
-    placeopt = [
-      "repo"
-      "release"
-      "git_commit"
       "archive"
       "root_marker"
       "sha256"
@@ -80,7 +74,6 @@ let
 
   shaSections = [
     "oss_cad_suite"
-    "sizer"
     "placeopt"
     "kepler-formal"
     "e2e-designs"
@@ -90,15 +83,13 @@ let
   ) shaSections;
 
   commitSections = [
-    "sizer"
     "placeopt"
     "kepler-formal"
     "pdk"
     "e2e-designs"
   ];
-  badCommits = lib.filter (
-    section: builtins.match "[0-9a-f]{40}" manifest.${section}.git_commit == null
-  ) commitSections;
+  validCommit = value: builtins.isString value && builtins.match "[0-9a-f]{40}" value != null;
+  badCommits = lib.filter (section: !(validCommit manifest.${section}.git_commit)) commitSections;
 
   checked =
     if missing != [ ] then
@@ -111,8 +102,10 @@ let
       throw "revision.toml has invalid SHA-256 values in: ${lib.concatStringsSep ", " badSha}"
     else if badCommits != [ ] then
       throw "revision.toml has invalid Git commits in: ${lib.concatStringsSep ", " badCommits}"
-    else if !(builtins.isInt manifest.sizer.run_id) || manifest.sizer.run_id <= 0 then
-      throw "revision.toml has invalid run ID for sizer"
+    else if !(validCommit manifest.placeopt.ecc_tools_commit) then
+      throw "revision.toml has invalid placeopt.ecc_tools_commit"
+    else if !(builtins.isInt manifest.placeopt.run_id) || manifest.placeopt.run_id <= 0 then
+      throw "revision.toml has invalid run ID for placeopt"
     else
       manifest;
 

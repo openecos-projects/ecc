@@ -1,217 +1,205 @@
-"""Standalone C++20 ecc-placeopt binary discovery, runtime environment, and version helpers."""
+"""Discovery and isolation of the external PlaceOpt runtime."""
 
-from __future__ import annotations
-
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
-__all__ = [
-    "ECC_PLACEOPT_BINARY_ENV",
-    "ECC_PLACEOPT_ROOT_ENV",
-    "PlaceOptVersion",
-    "find_placeopt_root",
-    "get_placeopt_command",
-    "get_placeopt_not_found_error",
-    "get_placeopt_runtime",
-    "is_eda_exist",
-    "parse_placeopt_version",
-    "query_placeopt_version",
-]
+from packaging.version import InvalidVersion, Version
 
-ECC_PLACEOPT_BINARY_ENV = "ECC_PLACEOPT_BINARY"
-ECC_PLACEOPT_ROOT_ENV = "CHIPCOMPILER_ECC_PLACEOPT_ROOT"
-_EXECUTABLE_NAME = "ecc-placeopt"
-_VERSION_QUERY_TIMEOUT_S = 5.0
-_VERSION_RE = re.compile(
-    r"^ecc-placeopt\s+(?P<version>[0-9A-Za-z._+-]+)"
-    r"(?:\s*\((?P<commit>[0-9a-fA-F]+)?(?:,\s*(?P<rest>[^)]*))?\))?"
+from chipcompiler.diagnostics.core.model import ToolInvocationError
+from chipcompiler.runtime.protocol.invocation import InvocationSpec
+from chipcompiler.runtime.protocol.termination import (
+    get_active_attempt_id,
+    get_active_upstream_generations,
 )
+from chipcompiler.runtime.supervisor.managed import ProcessManagedToolRunner
+from chipcompiler.runtime.supervisor.observation import new_attempt_id
+
+_BINARY = "ecc-placeopt"
 
 
-@dataclass(frozen=True)
-class PlaceOptVersion:
-    """Parsed metadata from ``ecc-placeopt --version``."""
-
-    raw: str
-    version: str
-    commit: str = ""
-    cuda: str = ""
-
-    @property
-    def major_minor_patch(self) -> tuple[int, int, int] | None:
-        match = re.match(r"^(\d+)\.(\d+)\.(\d+)", self.version)
-        if not match:
-            return None
-        return int(match.group(1)), int(match.group(2)), int(match.group(3))
+def _bundle(env: Mapping[str, str]) -> Path | None:
+    value = getattr(sys, "_MEIPASS", None) or env.get("_MEIPASS")
+    return Path(value).resolve() if value else None
 
 
-def _is_executable_file(path: Path) -> bool:
-    return path.is_file() and os.access(path, os.X_OK)
-
-
-def _candidate_binaries() -> list[Path]:
-    candidates: list[Path] = []
-
-    explicit = os.environ.get(ECC_PLACEOPT_BINARY_ENV, "").strip()
-    if explicit:
-        candidates.append(Path(explicit).expanduser())
-
-    root = os.environ.get(ECC_PLACEOPT_ROOT_ENV, "").strip()
-    if root:
-        root_path = Path(root).expanduser()
-        candidates.append(root_path / "bin" / _EXECUTABLE_NAME)
-        candidates.append(root_path / _EXECUTABLE_NAME)
-
-    meipass = getattr(sys, "_MEIPASS", None)
-    if meipass:
-        candidates.append(Path(meipass) / "ecc-placeopt" / "bin" / _EXECUTABLE_NAME)
-
-    if sys.prefix:
-        candidates.append(Path(sys.prefix) / "bin" / _EXECUTABLE_NAME)
-
-    return candidates
-
-
-def get_placeopt_command() -> list[str]:
-    """Resolve the ``ecc-placeopt`` executable without mutating ``os.environ``.
-
-    Discovery order:
-    1. ``ECC_PLACEOPT_BINARY``
-    2. ``CHIPCOMPILER_ECC_PLACEOPT_ROOT/bin/ecc-placeopt`` (or root wrapper)
-    3. Frozen PyInstaller bundle ``<_MEIPASS>/ecc-placeopt/bin/ecc-placeopt``
-    4. Active Python environment ``<sys.prefix>/bin/ecc-placeopt``
-    5. ``ecc-placeopt`` on ``PATH``
-    """
-    for candidate in _candidate_binaries():
-        if _is_executable_file(candidate):
-            return [str(candidate.resolve())]
-
-    resolved = shutil.which(_EXECUTABLE_NAME)
-    return [str(Path(resolved).resolve())] if resolved else []
-
-
-def find_placeopt_root() -> Path | None:
-    """Locate the install prefix owning the resolved ``ecc-placeopt`` binary."""
-    override = os.environ.get(ECC_PLACEOPT_ROOT_ENV, "").strip()
-    if override:
-        root = Path(override).expanduser().resolve()
-        if _is_executable_file(root / "bin" / _EXECUTABLE_NAME) or _is_executable_file(
-            root / _EXECUTABLE_NAME
-        ):
-            return root
-
-    command = get_placeopt_command()
-    if not command:
-        return None
-    binary = Path(command[0]).resolve()
-    if binary.parent.name == "bin":
-        return binary.parent.parent
-    return binary.parent
-
-
-def _has_bundled_runtime(binary: Path) -> bool:
-    prefix = binary.parent.parent if binary.parent.name == "bin" else binary.parent
-    return (
-        (prefix / "lib" / "ecc-placeopt").is_dir()
-        or (prefix / "lib64" / "ecc-placeopt").is_dir()
-        or (prefix / "libexec").is_dir()
-    )
-
-
-def get_placeopt_runtime() -> tuple[list[str], dict[str, str]]:
-    """Return ``(command, env)`` for spawning ``ecc-placeopt`` safely.
-
-    Strips loader overrides when invoking a self-contained bundled release tree
-    so host/sidecar ``LD_LIBRARY_PATH`` entries cannot shadow bundled libraries.
-    Also strips inherited ``ECOS_ATTEMPT_ID`` when ``ECOS_TOOL_RESULT_DIR_FD``
-    is absent so ``ecc-placeopt`` >= 0.2.0 does not require an unconfigured
-    SPI v1 managed result-directory FD.
-    """
-    command = get_placeopt_command()
-    env = os.environ.copy()
-    if command and _has_bundled_runtime(Path(command[0])):
-        env.pop("LD_LIBRARY_PATH", None)
-        env.pop("LD_PRELOAD", None)
-    if not env.get("ECOS_TOOL_RESULT_DIR_FD"):
-        env.pop("ECOS_ATTEMPT_ID", None)
-        env.pop("ECOS_TOOL_RESULT_PATH", None)
-        env.pop("ECOS_CRASH_PIPE_FD", None)
-    return command, env
-
-
-def parse_placeopt_version(output: str) -> PlaceOptVersion | None:
-    """Parse the first line of ``ecc-placeopt --version`` output."""
-    for raw_line in output.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        match = _VERSION_RE.match(line)
-        if not match:
-            return None
-        commit = (match.group("commit") or "").strip()
-        rest = match.group("rest") or ""
-        cuda_match = re.search(r"CUDA=([A-Za-z0-9_+-]+)", rest)
-        cuda = cuda_match.group(1) if cuda_match else ""
-        return PlaceOptVersion(
-            raw=line,
-            version=match.group("version"),
-            commit=commit,
-            cuda=cuda,
+def _candidates(bundle: Path | None) -> Iterator[Path]:
+    if direct := os.getenv("ECC_PLACEOPT_BINARY"):
+        yield Path(direct)
+    if root := os.getenv("CHIPCOMPILER_ECC_PLACEOPT_ROOT"):
+        yield Path(root) / "bin" / _BINARY
+    for name in ("CHIPCOMPILER_RUNTIME_ROOT", "ECOS_RUNTIME_ROOT"):
+        if root := os.getenv(name):
+            yield Path(root) / _BINARY / "bin" / _BINARY
+    executable = Path(sys.executable).resolve()
+    if not bundle or not executable.is_relative_to(bundle):
+        yield executable.parent.parent / _BINARY / "bin" / _BINARY
+    search = os.environ.get("PATH", os.defpath)
+    if bundle:
+        search = os.pathsep.join(
+            p
+            for p in search.split(os.pathsep)
+            if p and not Path(p).resolve().is_relative_to(bundle)
         )
+    if found := shutil.which(_BINARY, path=search):
+        yield Path(found)
+
+
+def find_placeopt_binary() -> Path | None:
+    bundle = _bundle(os.environ)
+    for candidate in _candidates(bundle):
+        path = candidate.expanduser().resolve()
+        if bundle and path.is_relative_to(bundle):
+            continue
+        if path.is_file() and os.access(path, os.X_OK):
+            return path
     return None
 
 
-def query_placeopt_version(
-    command: list[str] | None = None,
-    env: dict[str, str] | None = None,
-) -> PlaceOptVersion | None:
-    """Execute ``ecc-placeopt --version`` and return parsed metadata, or ``None``."""
-    if command is None:
-        command, resolved_env = get_placeopt_runtime()
-        if env is None:
-            env = resolved_env
-    if not command:
-        return None
-    try:
-        result = subprocess.run(
-            [*command, "--version"],
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            timeout=_VERSION_QUERY_TIMEOUT_S,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode != 0:
-        return None
-    return parse_placeopt_version(result.stdout.decode("utf-8", errors="replace"))
+def find_placeopt_root() -> Path | None:
+    binary = find_placeopt_binary()
+    return binary.parent.parent if binary else None
 
 
-def get_placeopt_not_found_error() -> str:
-    """Actionable error message when ``ecc-placeopt`` cannot be resolved."""
-    explicit = os.environ.get(ECC_PLACEOPT_BINARY_ENV, "").strip()
-    root = os.environ.get(ECC_PLACEOPT_ROOT_ENV, "").strip()
-    checked: list[str] = []
-    if explicit:
-        checked.append(f"{ECC_PLACEOPT_BINARY_ENV}='{explicit}'")
-    if root:
-        checked.append(f"{ECC_PLACEOPT_ROOT_ENV}='{root}'")
-    checked.append("PATH")
-    return (
-        "ecc-placeopt executable not found (checked "
-        + ", ".join(checked)
-        + "). Install ecc-placeopt >= 0.1.0 on PATH or set "
-        f"{ECC_PLACEOPT_BINARY_ENV} / {ECC_PLACEOPT_ROOT_ENV}."
-    )
+def get_placeopt_command() -> list[str]:
+    binary = find_placeopt_binary()
+    return [str(binary)] if binary else []
 
 
 def is_eda_exist() -> bool:
-    """Return ``True`` when the ``ecc-placeopt`` executable is available."""
-    return bool(get_placeopt_command())
+    return find_placeopt_binary() is not None
+
+
+def sanitized_subprocess_env(
+    base_env: Mapping[str, str] | None = None, extra_env: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    env = dict(os.environ if base_env is None else base_env)
+    env.update(extra_env or {})
+    for key in (
+        "LD_LIBRARY_PATH",
+        "LD_LIBRARY_PATH_ORIG",
+        "LD_PRELOAD",
+        "DYLD_LIBRARY_PATH",
+        "DYLD_INSERT_LIBRARIES",
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "ECOS_ATTEMPT_ID",
+        "ECOS_CRASH_PIPE_FD",
+        "ECOS_TOOL_RESULT_PATH",
+        "ECOS_TOOL_RESULT_DIR_FD",
+        "ECOS_TOOL_RESULT_FILENAME",
+    ):
+        env.pop(key, None)
+    return env
+
+
+@dataclass(frozen=True)
+class PlaceOptCapabilities:
+    version: str = "unknown"
+    sta_backends: tuple[str, ...] = ("ista_inc",)
+    opensta_linked: bool = False
+    cuda_enabled: bool = False
+    supports_clock_policy: bool = False
+    supports_progress_jsonl: bool = False
+    profile: str = ""
+    ecc_tools_commit: str = ""
+    ecc_tools_placeopt_api_version: int = 0
+    supports_post_gr_setup_temp_c: bool = False
+
+
+def resolve_sta_backend(
+    native: Mapping[str, Any], capabilities: PlaceOptCapabilities | None
+) -> str:
+    requested = native.get("sta_backend")
+    if requested in (None, "", "auto"):
+        # Standalone scenario construction has no runtime to constrain auto.
+        if capabilities is None or (
+            capabilities.opensta_linked and "opensta" in capabilities.sta_backends
+        ):
+            return "opensta"
+        return capabilities.sta_backends[0]
+    sta = str(requested)
+    if capabilities and capabilities.sta_backends and sta not in capabilities.sta_backends:
+        raise ValueError(
+            f"PlaceOpt STA backend '{sta}' is not supported by the active "
+            f"ecc-placeopt runtime (available: {', '.join(capabilities.sta_backends)})"
+        )
+    return sta
+
+
+def _version_line(binary: Path) -> str:
+    try:
+        with tempfile.TemporaryDirectory(prefix="ecc-placeopt-probe-") as scratch:
+            spec = InvocationSpec(
+                argv=(str(binary), "--version"),
+                cwd=Path(scratch),
+                env=sanitized_subprocess_env(),
+                inherit_env=False,
+                step_id="placement",
+                step_kind="placement",
+                capability="placement.global@1",
+                tool_id="placeopt",
+                tool_version="unknown",
+                attempt_id=get_active_attempt_id() or new_attempt_id(),
+                upstream_generation_ids=get_active_upstream_generations(),
+                invocation_id="placeopt_version_probe",
+                timeout_sec=5,
+                log_dir=Path(scratch),
+                tool_result_path=Path(scratch) / "tool-result.v1.json",
+            )
+            report = ProcessManagedToolRunner(merge_stderr=False, stdin_devnull=True).invoke(spec)
+            if report.timed_out or report.raw_returncode != 0:
+                return ""
+            return report.stdout_log_path.read_text(encoding="utf-8", errors="replace").strip()
+    except (OSError, ToolInvocationError, subprocess.SubprocessError):
+        return ""
+
+
+def _version_at_least(version: str, minimum: tuple[int, int, int]) -> bool:
+    try:
+        return Version(version) >= Version(".".join(map(str, minimum)))
+    except InvalidVersion:
+        return False
+
+
+def probe_capabilities(binary: Path | str | None = None) -> PlaceOptCapabilities:
+    path = Path(binary).resolve() if binary else find_placeopt_binary()
+    if path is None:
+        return PlaceOptCapabilities()
+    manifest = path.parent.parent / "share" / _BINARY / "build-manifest.json"
+    data = json.loads(manifest.read_text(encoding="utf-8")) if manifest.is_file() else {}
+    line = "" if data.get("version") else _version_line(path)
+    match = re.search(r"(?:ecc-placeopt\s+)?(\d+\.\d+[^\s]*)", line)
+    version = data.get("version") or (match[1] if match else "unknown")
+    raw_post_gr_temp = data.get("supports_post_gr_setup_temp_c")
+    backends = tuple(data.get("timing_backend_capabilities") or data.get("sta_backends") or ())
+    linked = data.get("opensta_linked", "opensta" in backends)
+    api_version = int(data.get("ecc_tools_placeopt_api_version") or 0)
+    return PlaceOptCapabilities(
+        version=version,
+        sta_backends=backends or (("opensta", "ista_inc") if linked else ("ista_inc",)),
+        opensta_linked=linked,
+        cuda_enabled=data.get("cuda_enabled", "CUDA=on" in line),
+        supports_clock_policy=data.get("supports_clock_policy", api_version >= 2),
+        supports_progress_jsonl=data.get("supports_progress_jsonl", api_version >= 2),
+        profile=data.get("profile", ""),
+        ecc_tools_commit=data.get("ecc_tools_commit", ""),
+        ecc_tools_placeopt_api_version=api_version,
+        supports_post_gr_setup_temp_c=(
+            raw_post_gr_temp
+            if isinstance(raw_post_gr_temp, bool)
+            else _version_at_least(version, (0, 2, 0))
+        ),
+    )
+
+
+def query_version(binary: Path | str | None = None) -> str:
+    return probe_capabilities(binary).version

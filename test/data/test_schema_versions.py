@@ -24,12 +24,44 @@ def test_current_params_and_flow_documents_load(tmp_path):
     workspace = Workspace(directory=workspace_dir, design=OriginDesign(name="gcd"))
     workspace.flow.path = workspace_dir / "home" / "flow.json"
     flow = EngineFlow(workspace)
-    flow.add_step("placement", "dreamplace", "Unstart")
+    flow.add_step("placement", "placeopt", "Unstart")
 
     assert load_workspace_config(workspace_dir)["design"] == "gcd"
     document = load_flow_document(workspace.flow.path)
     assert document.get("schema_version") == 3
-    assert document.get("steps", [])[0]["directory"] == "01_placement_dreamplace"
+    assert document.get("steps", [])[0]["directory"] == "01_placement_placeopt"
+
+
+def test_historical_place_and_route_ledger_loads_without_rewriting_steps(tmp_path):
+    steps = [
+        {
+            "name": name,
+            "tool": tool,
+            "category": "PNR",
+            "state": "Success",
+            "directory": f"{index:02d}_{name}_{tool}",
+        }
+        for index, (name, tool) in enumerate(
+            [
+                ("preplace", "sizer"),
+                ("placement", "dreamplace"),
+                ("diff_opt", "dreamplace"),
+                ("diff_sizing", "dreamplace"),
+                ("cts", "ecc"),
+                ("legalization", "dreamplace"),
+                ("timing_optimization", "sizer"),
+                ("lec@timing_optimization", "kepler_formal"),
+                ("routing", "ecc"),
+            ],
+            start=5,
+        )
+    ]
+    path = tmp_path / "flow.json"
+    original = json.dumps({"schema_version": 3, "steps": steps})
+    path.write_text(original)
+
+    assert load_flow_document(path).get("steps") == steps
+    assert path.read_text() == original
 
 
 @pytest.mark.parametrize("version", [0, 1])

@@ -3,10 +3,7 @@ import pytest
 from chipcompiler.data import OriginDesign, StepEnum, Workspace
 from chipcompiler.engine.flow.runner import EngineFlow
 from chipcompiler.rtl2gds import build_flow_range
-from chipcompiler.tools.ecc.builder import build_step as build_ecc_step
-from chipcompiler.tools.ecc_placeopt.builder import build_step as build_placeopt_step
-from chipcompiler.tools.kepler_formal.builder import build_step as build_kepler_step
-from chipcompiler.tools.yosys.builder import build_step as build_yosys_step
+from chipcompiler.tools.registry import load_builder
 from chipcompiler.utility import json_write
 from test.flow_fixture import step_fields
 
@@ -61,13 +58,7 @@ def test_post_route_flow_preserves_physical_inputs_and_sta_parasitics(
     json_write(workspace.flow.path, workspace.flow.data)
 
     def create_step(workspace, step, eda, input_def, input_verilog, input_db=None, **kwargs):
-        builders = {
-            "ecc": build_ecc_step,
-            "placeopt": build_placeopt_step,
-            "kepler_formal": build_kepler_step,
-            "yosys": build_yosys_step,
-        }
-        result = builders[eda](
+        result = load_builder(eda).build_step(
             workspace=workspace,
             step_name=step,
             input_def=input_def,
@@ -83,7 +74,14 @@ def test_post_route_flow_preserves_physical_inputs_and_sta_parasitics(
     flow.create_step_workspaces()
     steps = {step.name: step for step in flow.workspace_steps}
 
+    routing = steps["routing"]
+    assert routing.tool == "placeopt"
     filler = steps["filler"]
+    assert (filler.input.def_, filler.input.verilog, filler.input.db) == (
+        routing.output.def_,
+        routing.output.verilog,
+        routing.output.db,
+    )
     for current_name in ("lvs", "drc", "rcx", "sta", "power_analysis", "harden"):
         current = steps[current_name]
         assert (current.input.def_, current.input.verilog, current.input.db) == (
@@ -197,11 +195,7 @@ def test_an_inserted_lec_checks_its_steps_netlist_and_stays_out_of_the_chain(
     json_write(flow_path, workspace.flow.data)
 
     def create_step(workspace, step, eda, input_def, input_verilog, input_db=None, **kwargs):
-        # Non-LEC steps only need their output paths: the ECC builder makes them.
-        builder = {"kepler_formal": build_kepler_step, "yosys": build_yosys_step}.get(
-            eda, build_ecc_step
-        )
-        return builder(
+        return load_builder(eda).build_step(
             workspace=workspace,
             step_name=step,
             input_def=input_def,

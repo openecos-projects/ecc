@@ -1,0 +1,37 @@
+{
+  "vt_suffixes": [],
+  "setup_stage": {
+    "global_routing_rc": {}
+  },
+  "hold_stage": {
+    "hold_margin": 0.1,
+    "rc_mode": "global_routing",
+    "global_routing_rc": {},
+    "placement_wire_rc": {
+      "corner": "",
+      "resistance_ohm_per_um": 0.0,
+      "capacitance_pf_per_um": 0.0
+    }
+  },
+  "placeopt": {
+    "sta_backend": "auto",
+    "auto_captbl": false,
+    "early_mode": "early_res_captbl",
+    "allow_rc_fallback": false,
+    "phase2_engine": "physyn",
+    "phase2_max_cones": 10,
+    "enable_two_tier_hfn": true,
+    "cone_opt_windows": 2,
+    "cone_opt_area_budget": 0.03,
+    "dr_mode": "resident",
+    "enable_wcl_setup_guard": true
+  },
+  "cts_legalization": {
+    "cell_padding_sites": 1,
+    "single_side_cell_padding_flag": 1,
+    "bndry_padding_x": 0,
+    "bndry_padding_y": 0,
+    "num_threads": 8,
+    "deterministic_flag": 1
+  }
+}

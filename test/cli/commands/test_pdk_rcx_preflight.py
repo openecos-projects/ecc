@@ -17,7 +17,7 @@ from chipcompiler.cli.project.run_preflight import (
 )
 from chipcompiler.data.pdk import PDK_ICS55
 from chipcompiler.data.workspace import Workspace, workspace_config_paths
-from chipcompiler.data.workspace.layout import EccStep
+from chipcompiler.data.workspace.layout import EccStep, YosysStep
 from chipcompiler.data.workspace.tool_configs import tool_config
 from chipcompiler.diagnostics.findings import Checks
 from chipcompiler.diagnostics.preflight import readiness
@@ -227,7 +227,7 @@ def test_workspace_uses_only_effective_inputs_without_writing(workspace_flow, pd
     result = run_preflight.build_run_preflight(workspace_flow, ["rcx"], only=None, force=False)
     [issue] = result["issues"]
     assert (issue["component"], issue["kind"], issue["path"]) == ("pdk-rcx", "missing", str(captab))
-    steps = [EccStep(name="placement", tool="ecc"), *workspace_flow.workspace_steps]
+    steps = [YosysStep(name="synthesis", tool="yosys"), *workspace_flow.workspace_steps]
     readiness(checks, steps, ws.directory, ws=ws)
     [diagnostic] = checks.diagnostics
     assert (diagnostic["code"], diagnostic.get("cause_step")) == ("pdk-rcx", "rcx")

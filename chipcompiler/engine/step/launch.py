@@ -96,6 +96,7 @@ def execute_step_subprocess(
                 workspace_step,
                 attempt_id=attempt_id,
                 layout_image=layout_image,
+                declared_spef=workspace.pdk.spef,
             )
         write_request(request)
         clear_response(request.directory)

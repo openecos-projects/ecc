@@ -1,8 +1,6 @@
 """Comprehensive Stage B tests covering SPI-01..17, FI-15, ADR-D2, ADR-D7, §1.4 crash closure,
-DreamPlace 9-predicate CAS, and Kepler-Formal.
+PlaceOpt 9-predicate CAS, and Kepler-Formal.
 """
-
-from __future__ import annotations
 
 import json
 import sys
@@ -42,9 +40,9 @@ from chipcompiler.engine.storage.generations import (
 from chipcompiler.engine.storage.schema_probe import (
     assert_workspace_schema_compatible_readonly,
 )
-from chipcompiler.tools.ecc_dreamplace.fallback import (
-    DreamPlaceFallbackPolicy,
+from chipcompiler.tools.ecc_placeopt.fallback import (
     PersistentFallbackSlotStore,
+    PlaceOptFallbackPolicy,
 )
 from chipcompiler.tools.kepler_formal.extractor import classify_kepler_formal_output
 from chipcompiler.tools.protocol import (
@@ -104,11 +102,9 @@ def test_fi15_prewrite_readonly_schema_probe_zero_mutations(tmp_path: Path) -> N
 def test_spi_registry_discovery_untrusted_rejection_and_version_extractors() -> None:
     """SPI-01, SPI-02, SPI-03, SPI-04, SPI-16, SPI-17."""
     manifests = list_tool_manifests()
-    assert len(manifests) == 7
+    assert len(manifests) == 5
     assert {m.tool_id for m in manifests} == {
         "ecc",
-        "sizer",
-        "dreamplace",
         "placeopt",
         "yosys",
         "kepler_formal",
@@ -122,7 +118,7 @@ def test_spi_registry_discovery_untrusted_rejection_and_version_extractors() -> 
         distribution="in_tree",
         ownership="first_party",
         adapter_api=1,
-        entry="chipcompiler.tools.ecc_dreamplace.adapter:DreamPlaceToolAdapter",
+        entry="chipcompiler.tools.ecc_placeopt.adapter:PlaceOptToolAdapter",
         db_lifetime="per_step",
         provides=(
             ToolCapabilityProvision(
@@ -135,7 +131,7 @@ def test_spi_registry_discovery_untrusted_rejection_and_version_extractors() -> 
         ),
     )
     providers = resolve_capability_providers("placement.global@1", extra_manifests=(extra,))
-    assert {p.tool_id for p in providers} == {"dreamplace", "placeopt", "placer_v3"}
+    assert {p.tool_id for p in providers} == {"placeopt", "placer_v3"}
 
     # SPI-04: unknown tool raises typed ToolLoadError (never returns None)
     with pytest.raises(ToolLoadError) as unknown_err:
@@ -181,7 +177,7 @@ def test_spi_registry_discovery_untrusted_rejection_and_version_extractors() -> 
     ):
         assert excluded not in plan_skip_routing.required_steps
         assert excluded not in plan_skip_routing.step_order
-    assert "timing_optimization" in plan_skip_routing.required_steps
+    assert "cts" in plan_skip_routing.required_steps
 
     with pytest.raises(ValueError, match="cycle"):
         resolve_flow_plan(
@@ -226,11 +222,11 @@ def test_spi05_06_07_14_protocol_rules_and_safe_extractor() -> None:
         bool(step_report)
 
     ctx = ExtractionContext(
-        step_id="timing_optimization",
+        step_id="routing",
         attempt_id="att_2",
-        tool_id="sizer",
+        tool_id="placeopt",
         tool_version="0.1.0-alpha",
-        adapter="ecc_sizer",
+        adapter="ecc_placeopt",
         local_rules={
             "hold.no_legal_buffer": {
                 "canonical_code": "sta.hold_repair_infeasible",
@@ -257,7 +253,7 @@ def test_spi05_06_07_14_protocol_rules_and_safe_extractor() -> None:
 
     # SPI-07: unregistered local rule_id -> tool.protocol_violation
     unreg_diag = normalize_finding_to_diagnostic(
-        Finding(rule_id="sizer.invented_secret_rule", rule_version=1, summary="oops"),
+        Finding(rule_id="placeopt.invented_secret_rule", rule_version=1, summary="oops"),
         ctx,
     )
     assert unreg_diag["code"] == "tool.protocol_violation"
@@ -278,27 +274,27 @@ def test_spi05_06_07_14_protocol_rules_and_safe_extractor() -> None:
     assert recs[0]["termination_refs"] == ["term_att_2_inv_1"]
 
 
-def test_managed_runner_crash_repro_and_spi13_multipass(tmp_path: Path) -> None:
+def test_managed_runner_crash_repro_and_placeopt_fallback(tmp_path: Path) -> None:
     """§1.4 ManagedToolRunner crash closure + repro-manifest.v1.json + ecc repro + SPI-13."""
     runner = ProcessManagedToolRunner()
-    staging = tmp_path / "10_timing_optimization" / ".staging" / "att_crash"
-    quarantine = tmp_path / "10_timing_optimization" / ".quarantine" / "att_crash"
+    staging = tmp_path / "07_routing_placeopt" / ".staging" / "att_crash"
+    quarantine = tmp_path / "07_routing_placeopt" / ".quarantine" / "att_crash"
     staging.mkdir(parents=True)
 
     # Spawn a real child that self-aborts via SIGABRT (no core dump written, RLIMIT_CORE=0)
     spec = InvocationSpec(
         argv=(sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGABRT)"),
         cwd=staging,
-        step_id="timing_optimization",
-        step_kind="timing_optimization",
-        capability="timing.repair@1",
-        tool_id="sizer",
+        step_id="routing",
+        step_kind="routing",
+        capability="routing.detailed@1",
+        tool_id="placeopt",
         tool_version="0.1.0-alpha",
         attempt_id="att_crash",
         invocation_id="inv_02",
-        pass_id="hold_fix",
+        pass_id="main",
         expects_tool_result_json=True,
-        tool_result_path=staging / "tools" / "hold_fix" / "inv_02" / "tool-result.v1.json",
+        tool_result_path=staging / "tools" / "main" / "inv_02" / "tool-result.v1.json",
         quarantine_dir=quarantine,
     )
     report = runner.invoke(spec)
@@ -382,53 +378,48 @@ def test_managed_runner_crash_repro_and_spi13_multipass(tmp_path: Path) -> None:
         "tool.segfault",
     )
 
-    # SPI-13: Sizer multi-pass: pass 1 ok (full schema-compliant tool-result.v1.json) + pass 2 crash
-    # -> crashed!
-    adapter = load_tool_adapter("sizer", check_dependency=False)
-    p1_tr = staging / "tools" / "setup_fix" / "inv_01" / "tool-result.v1.json"
-    p1_payload = {
+    # A typed pre-solver GPU failure permits one CPU retry. A crash there is terminal.
+    adapter = load_tool_adapter("placeopt", check_dependency=False)
+    gpu_result = {
         "schema_version": 1,
-        "attempt_id": "att_mp",
+        "attempt_id": "att_gpu",
         "invocation_id": "inv_01",
-        "pass_id": "setup_fix",
-        "tool_id": "sizer",
-        "status": "ok",
-        "observations": [],
+        "pass_id": "main",
+        "tool_id": "placeopt",
+        "status": "failed",
+        "phase": "gpu_initialization",
+        "solver_started": False,
+        "observations": [
+            {
+                "rule_id": "placeopt.gpu_init_failure",
+                "rule_version": 1,
+                "severity": "error",
+                "summary": "GPU initialization failed",
+            }
+        ],
         "artifacts": [],
     }
-    p1_code = (
-        f"import json, pathlib; p = pathlib.Path({str(p1_tr)!r}); "
-        "p.parent.mkdir(parents=True, exist_ok=True); "
-        f"p.write_text(json.dumps({p1_payload!r}))"
+    gpu_code = (
+        "from pathlib import Path; "
+        f"Path('tool-result.v1.json').write_text({json.dumps(gpu_result)!r}); "
+        "raise SystemExit(1)"
     )
     prepared = adapter.prepare(
         {
-            "staging_dir": str(staging),
-            "attempt_id": "att_mp",
-            "step_id": "timing_optimization",
-            "quarantine_dir": str(quarantine),
-            "passes": [
-                {
-                    "pass_id": "setup_fix",
-                    "invocation_id": "inv_01",
-                    "argv": [sys.executable, "-c", p1_code],
-                },
-                {
-                    "pass_id": "hold_fix",
-                    "invocation_id": "inv_02",
-                    "argv": [
-                        sys.executable,
-                        "-c",
-                        "import os, signal; os.kill(os.getpid(), signal.SIGABRT)",
-                    ],
-                },
-            ],
+            "staging_dir": str(staging.parent / "att_gpu"),
+            "attempt_id": "att_gpu",
+            "step_id": "placement",
+            "expects_tool_result_json": True,
+            "argv": [sys.executable, "-c", gpu_code],
+            "cpu_fallback_argv": spec.argv,
         },
         {},
     )
     step_rep = adapter.execute(prepared, runner)
     assert step_rep.status == "crashed"
     assert len(step_rep.invocations) == 2
+    assert step_rep.invocations[1].signal_number == 6
+    assert step_rep.diagnostics[0]["code"] == "tool.gpu_runtime_failed"
 
 
 def test_adr_d2_generations_nfs_probe_reader_pin_and_gc(
@@ -556,14 +547,14 @@ def test_adr_d2_generations_nfs_probe_reader_pin_and_gc(
     _ = commit_a
 
 
-def test_dreamplace_9_predicate_persistent_cas_fallback(tmp_path: Path) -> None:
-    """§1.4 DreamPlace strict 9-predicate GPU->CPU 1-time fallback with persistent CAS slot."""
-    policy = DreamPlaceFallbackPolicy()
+def test_placeopt_9_predicate_persistent_cas_fallback(tmp_path: Path) -> None:
+    """§1.4 PlaceOpt strict 9-predicate GPU->CPU 1-time fallback with persistent CAS slot."""
+    policy = PlaceOptFallbackPolicy()
     base_failure = ResolvedFailure(
         root_execution_id="exec_1",
         step_id="placement",
         attempt_id="att_gpu_1",
-        tool_id="dreamplace",
+        tool_id="placeopt",
         phase="gpu_initialization",
         solver_started=False,
         trusted_typed_gpu_failure=True,
@@ -581,7 +572,7 @@ def test_dreamplace_9_predicate_persistent_cas_fallback(tmp_path: Path) -> None:
 
     # Violating ANY of the 9 predicates must return None!
     invalid_cases = [
-        (ResolvedFailure(**{**base_failure.__dict__, "tool_id": "sizer"}), base_caps),
+        (ResolvedFailure(**{**base_failure.__dict__, "tool_id": "ecc"}), base_caps),
         (ResolvedFailure(**{**base_failure.__dict__, "phase": "global_placement"}), base_caps),
         (
             ResolvedFailure(**{**base_failure.__dict__, "trusted_typed_gpu_failure": False}),
@@ -652,7 +643,7 @@ def test_cli_capabilities_json_and_exit_code_projection(capsys) -> None:
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["schema_version"] == 1
-    assert len(payload["tools"]) == 7
+    assert len(payload["tools"]) == 5
     assert "default_plan" in payload
 
     assert (

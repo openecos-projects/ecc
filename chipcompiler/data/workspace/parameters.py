@@ -106,6 +106,8 @@ def _active_io_mode(workspace) -> object:
         return override
     mode_schema = lookup_schema("floorplan.io_placer.mode")
     assert mode_schema is not None
+    if mode_schema.param in workspace.pending_config_resets:
+        return workspace.pending_config_resets[mode_schema.param]
     if workspace.config and workspace.config.get("floorplan"):
         return _config_target_value(workspace, mode_schema, mode_schema.default, strict=False)
     return mode_schema.default
@@ -225,6 +227,10 @@ def update_workspace_param_value(
             record["stored"] = (
                 step_value(workspace.parameters.data, scope, schema.param, _MISSING) is not _MISSING
             )
+        elif schema.has_direct_target and schema.config_target is not None:
+            target = schema.config_target
+            path = (CONFIG_OVERRIDES_KEY, target.config_key, *target.json_path)
+            record["stored"] = _nested_value(workspace.parameters.data, path) is not _MISSING
         records.append(record)
     record["value"] = deepcopy(value)
     _set_override_records(workspace.parameters.data, records)
@@ -269,10 +275,20 @@ def unset_workspace_param(
     validate_frequency_edit(workspace.parameters.data, schema.param, record["baseline"])
     records.remove(record)
     _set_override_records(workspace.parameters.data, records)
-    if scope is not None and not record.get("stored", True):
+    restored = record["baseline"]
+    inherited = not record.get("stored", True)
+    mode_reset = (
+        scope is None
+        and not record.get("stored")
+        and _is_mode_default_reset(workspace, schema, restored)
+    )
+    if scope is not None and inherited:
         unset_step_value(workspace.parameters.data, scope, schema.param)
-        restored = record["baseline"]
-    elif scope is None and _is_mode_default_reset(workspace, schema, record["baseline"]):
+    elif mode_reset or (scope is None and schema.has_direct_target and inherited):
+        if mode_reset:
+            restored = workspace_param_default(workspace, schema)
+        else:
+            workspace.pending_config_resets[schema.param] = restored
         if schema.param == "floorplan.core_margin":
             pdk = str(workspace.parameters.data.get("pdk") or "").lower() or None
             core = workspace.parameters.data.setdefault("core", {})
@@ -284,10 +300,8 @@ def unset_workspace_param(
                     workspace.parameters.data,
                     (CONFIG_OVERRIDES_KEY, target.config_key, *target.json_path),
                 )
-        restored = workspace_param_default(workspace, schema)
     else:
-        _apply_workspace_value(workspace, schema, record["baseline"], scope)
-        restored = record["baseline"]
+        _apply_workspace_value(workspace, schema, restored, scope)
     return restored, workspace_param_step(schema, workspace, scope)
 
 
@@ -385,14 +399,14 @@ def _nested_value(data: object, path: tuple[str, ...]) -> object:
     return deepcopy(current)
 
 
-def _default_dreamplace_threads(pdk) -> int | None:
-    """Return the immutable PDK/template DreamPlace ``num_threads`` cap, if valid."""
+def _default_placeopt_threads(pdk) -> int | None:
+    """Return the immutable PDK/template PlaceOpt ``num_threads`` cap, if valid."""
     from .tool_configs import tool_config
 
     root_dir = Path(__file__).resolve().parent.parent.parent
     template = tool_config(
-        root_dir / "tools" / "ecc_dreamplace" / "configs",
-        "dreamplace_ecc.json",
+        root_dir / "tools" / "ecc_placeopt" / "configs",
+        "placement.json",
         pdk,
     )
     value = template.get("num_threads")
@@ -401,44 +415,46 @@ def _default_dreamplace_threads(pdk) -> int | None:
     return None
 
 
-def apply_dreamplace_overrides(
+def apply_placeopt_overrides(
     base_params: dict,
     parameter_data: dict,
 ) -> dict:
-    """Apply workspace parameter overrides to a copied DreamPlace config."""
+    """Apply workspace parameter overrides to a copied PlaceOpt placement config."""
     params = deepcopy(base_params)
 
-    dreamplace_overrides = parameter_data.get("dreamplace", {})
-    if isinstance(dreamplace_overrides, dict):
-        for key, value in dreamplace_overrides.items():
+    placeopt_overrides = parameter_data.get("placeopt", {})
+    if isinstance(placeopt_overrides, dict):
+        for key, value in placeopt_overrides.items():
             params[key] = deepcopy(value)
 
     # Step builders reapply workspace parameters, so direct CLI patches must stay last.
     config_overrides = parameter_data.get("config_overrides", {})
     if isinstance(config_overrides, dict):
         for config_key, direct_overrides in config_overrides.items():
-            if config_key.casefold() == "dreamplace" and isinstance(direct_overrides, dict):
+            if config_key.casefold() in {"placeopt", "placement"} and isinstance(
+                direct_overrides, dict
+            ):
                 update_parameters(deepcopy(direct_overrides), params)
 
     return params
 
 
-def refresh_dreamplace_config(workspace) -> None:
-    """Write the baseline DreamPlace config with the shared CPU thread budget."""
+def refresh_placeopt_config(workspace) -> None:
+    """Write the baseline PlaceOpt placement config with the shared CPU thread budget."""
     from chipcompiler.utility import json_write
     from chipcompiler.utility.threads import thread_budget
 
-    dreamplace = json_read(workspace.config["dreamplace"])
-    if not dreamplace:
+    placement = json_read(workspace.config["placeopt"])
+    if not placement:
         raise FileNotFoundError(
-            f"DreamPlace config missing or corrupt: {workspace.config['dreamplace']}"
+            f"PlaceOpt config missing or corrupt: {workspace.config['placeopt']}"
         )
-    dreamplace["lef_input"] = [
+    placement["lef_input"] = [
         str(path) for path in [workspace.pdk.tech, *workspace.pdk.lefs] if path
     ]
-    dreamplace["base_design_name"] = workspace.design.name
+    placement["base_design_name"] = workspace.design.name
     # Keep the template cap unless ECC_THREADS explicitly raises it or the host has fewer CPUs;
-    # explicit DreamPlace parameter overrides still win below.
-    dreamplace["num_threads"] = thread_budget(default=_default_dreamplace_threads(workspace.pdk))
-    dreamplace = apply_dreamplace_overrides(dreamplace, workspace.parameters.data)
-    json_write(workspace.config["dreamplace"], dreamplace)
+    # explicit PlaceOpt parameter overrides still win below.
+    placement["num_threads"] = thread_budget(default=_default_placeopt_threads(workspace.pdk))
+    placement = apply_placeopt_overrides(placement, workspace.parameters.data)
+    json_write(workspace.config["placeopt"], placement)

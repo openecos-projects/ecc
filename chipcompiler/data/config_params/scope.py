@@ -5,8 +5,6 @@ from typing import Final
 from .common import ParamSchema
 
 STEP_PARAMS_KEY: Final = "step_params"
-#: The config whose parameters are step-scoped.
-STEP_SCOPED_CONFIG: Final = "dreamplace"
 #: Separator between the step and the parameter in a project override key.
 STEP_KEY_SEPARATOR: Final = ":"
 #: ``ecc.toml`` table holding step values: ``[params.step.<step>.<group>]``.
@@ -24,9 +22,8 @@ class ParameterStepError(ValueError):
 
 
 def is_step_scoped(schema: ParamSchema) -> bool:
-    """Whether *schema* holds one value per step: its primary target is the DreamPlace config."""
-    target = schema.config_target
-    return target is not None and target.config_key == STEP_SCOPED_CONFIG
+    """Whether *schema* holds one value per step (declared via schema metadata)."""
+    return bool(schema.step_scoped)
 
 
 def check_parameter_step(schema: ParamSchema, step: str | None) -> str | None:

@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from chipcompiler.data.flow.definition import (
-    SkippableStepEnum,
+    RETIRED_FLOW_STEPS,
     StateEnum,
     StepEnum,
     rtl2gds_step_names,
@@ -27,6 +27,7 @@ from chipcompiler.data.workspace.provenance import (
 from chipcompiler.data.workspace.provenance import (
     upstream_provenance_path as upstream_provenance_path,
 )
+from chipcompiler.data.workspace.range import range_requires_def
 from chipcompiler.utility import file_digest
 from chipcompiler.utility.path import path_is_within
 
@@ -36,15 +37,11 @@ _DESIGN_PRODUCING_STEPS = (
     StepEnum.MACRO_PLACEMENT.value,
     StepEnum.POST_FLOORPLAN.value,
     StepEnum.FLOORPLAN.value,
-    StepEnum.PREPLACE.value,
     StepEnum.PLACEMENT.value,
-    SkippableStepEnum.DIFF_OPT.value,
-    StepEnum.DIFF_SIZING.value,
     StepEnum.CTS.value,
-    StepEnum.LEGALIZATION.value,
-    SkippableStepEnum.TIMING_OPT.value,
     StepEnum.ROUTING.value,
     StepEnum.FILLER.value,
+    *sorted(RETIRED_FLOW_STEPS),
 )
 
 _DESIGN_PRODUCING_SET = frozenset(_DESIGN_PRODUCING_STEPS)
@@ -247,7 +244,10 @@ def verify_hop_handoff(
     if isinstance(recorded_v_sha, str) and recorded_v_sha and child_v_digest[0] != recorded_v_sha:
         return False, "Entry netlist was modified after fork creation."
 
-    needs_def = entry_step not in _NETLIST_ONLY_ENTRY_STEPS
+    child_steps = flow_steps(child_dir, child_workspace)
+    needs_def = entry_step not in _NETLIST_ONLY_ENTRY_STEPS and (
+        not child_steps or range_requires_def(child_steps)
+    )
     if needs_def or child_def is not None:
         parent_def = _step_output_def(parent_dir, parent_steps, pred_step, design)
         if child_def is None or parent_def is None:

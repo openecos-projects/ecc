@@ -20,6 +20,7 @@ from chipcompiler.data.step.cleanup import discard_step_analysis_and_checklist
 from chipcompiler.data.types import StateEnum, StepEnum, is_finished_step_state
 from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.diagnostics.core.model import WorkspaceError
+from chipcompiler.engine.flow.compatibility import migration_hint, require_active_flow
 from chipcompiler.engine.workspace.provenance import drop_inherited_steps
 from chipcompiler.storage.artifacts.handshake import clear_response, load_verified_response
 from chipcompiler.storage.generation.store import (
@@ -132,7 +133,7 @@ def evaluate_steps_resume_eligibility(
         step_name = step.get("name")
         if isinstance(step_name, str) and step_name:
             # R11-06: Record skipped steps as None so downstream manifests built on a prior run
-            # of a now-skipped step (e.g. diff_opt:oldopt) fail dependency validation!
+            # of a now-skipped step fail dependency validation.
             prior_generations[step_name] = (
                 None if is_skipped_record(step) else (gen_id if eligible else None)
             )
@@ -165,6 +166,7 @@ def selected_step_names(
         if last < first:
             raise ValueError(f"step '{through}' is before '{from_step}'")
         return [step["name"] for step in steps[first : last + 1]]
+    require_active_flow(steps)
     last = _through_index(flow, through) + 1 if through is not None else len(steps)
     eligibility = evaluate_steps_resume_eligibility(workspace_dir, steps, end_index=last)
     for index, (eligible, _gen_id) in enumerate(eligibility):
@@ -283,6 +285,8 @@ def run_only(
 
 
 def _step_name_index(step_names: Sequence[str], name: str) -> int:
+    if hint := migration_hint(name):
+        raise ValueError(hint)
     for index, step_name in enumerate(step_names):
         if step_name == name:
             return index
@@ -321,8 +325,10 @@ def validate_step_selection(
 
 
 def _require_step_index(flow: "EngineFlow", name: str) -> int:
-    step_names = [str(step.get("name", "")) for step in flow.workspace.flow.data.get("steps", [])]
-    return _step_name_index(step_names, name)
+    steps = flow.workspace.flow.data.get("steps", [])
+    index = _step_name_index([str(step.get("name", "")) for step in steps], name)
+    require_active_flow(steps)
+    return index
 
 
 def _through_index(flow: "EngineFlow", name: str) -> int:

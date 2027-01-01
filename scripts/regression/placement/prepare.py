@@ -194,15 +194,10 @@ def prepare(
 
 
 def prepare_workspaces(batch: Path):
-    from dreamplace.flows.config.resolver import resolve_flow_config
-
     from chipcompiler.data.workspace import create_workspace
     from chipcompiler.project.api import create_project_manifest, mutate_project_manifest
     from chipcompiler.project.manifest_write import update_manifest
-    from chipcompiler.tools.ecc_dreamplace.parameter_overrides import (
-        apply_direct_config_overrides,
-        apply_parameter_overrides,
-    )
+    from chipcompiler.tools.ecc_placeopt.config import resolve_placement_parameters
 
     profile = read(batch / "profile.json")
     for case in cases(batch):
@@ -215,7 +210,7 @@ def prepare_workspaces(batch: Path):
             top_module=case["top"],
             clock=case["clock"],
             frequency_max=case["frequency_mhz"],
-            config_overrides={"dreamplace": profile},
+            config_overrides={"placeopt": profile},
         )
         project = batch / "projects" / name
         target = project / "placement"
@@ -257,11 +252,8 @@ def prepare_workspaces(batch: Path):
                 "workspace_path": str(target),
             },
         )
-        cfg = read(target / "config/dreamplace_ecc.json")
-        cfg = resolve_flow_config(
-            apply_direct_config_overrides(apply_parameter_overrides(cfg, parameters), parameters),
-            explicit_keys=set(profile),
-        )
+        cfg = read(target / "config/placement.json")
+        cfg = resolve_placement_parameters(cfg, parameters, pdk["name"])
         require(
             json.loads(json.dumps({key: cfg[key] for key in profile})) == profile,
             f"Profile changed by resolver: {name}",

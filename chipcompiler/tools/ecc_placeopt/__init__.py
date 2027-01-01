@@ -1,82 +1,19 @@
-"""Standalone C++20 ecc-placeopt tool module for ECC physical optimization."""
-
-from __future__ import annotations
+"""ECC PlaceOpt physical flow provider."""
 
 from chipcompiler.data.tool.config_reads import PLACEOPT_READS as STEP_CONFIG_READS
 
-from .builder import (
-    PlaceOptModeSpec,
-    PlaceOptSubFlow,
-    build_placeopt_argv,
-    build_step,
-    build_step_config,
-    build_step_space,
-    deferred_step,
-    placeopt_cmd_manifest_path,
-    placeopt_dp_config_path,
-    placeopt_macro_ppa_path,
-    placeopt_staging_def,
-    placeopt_staging_verilog,
-    placeopt_telemetry_path,
-    prepare_native_dreamplace_config,
-    resolve_placeopt_mode,
-    resolve_step_mode,
-    step_shape,
-)
-from .checklist import PlaceOptChecklist
-from .metrics import (
-    PlaceOptStageTelemetry,
-    PlaceOptTelemetry,
-    build_step_metrics,
-    parse_telemetry_json,
-)
-from .runner import run_step
-from .utility import (
-    ECC_PLACEOPT_BINARY_ENV,
-    ECC_PLACEOPT_ROOT_ENV,
-    PlaceOptVersion,
-    find_placeopt_root,
-    get_placeopt_command,
-    get_placeopt_not_found_error,
-    get_placeopt_runtime,
-    is_eda_exist,
-    parse_placeopt_version,
-    query_placeopt_version,
-)
+from .builder import build_step, build_step_config, build_step_space
+from .metrics import build_step_metrics
+from .runner import run_macro_placement, run_step
+from .utility import is_eda_exist
 
 __all__ = [
-    "ECC_PLACEOPT_BINARY_ENV",
-    "ECC_PLACEOPT_ROOT_ENV",
-    "PlaceOptChecklist",
-    "PlaceOptModeSpec",
-    "PlaceOptStageTelemetry",
-    "PlaceOptSubFlow",
-    "PlaceOptTelemetry",
-    "PlaceOptVersion",
     "STEP_CONFIG_READS",
-    "build_placeopt_argv",
     "build_step",
     "build_step_config",
     "build_step_metrics",
     "build_step_space",
-    "deferred_step",
-    "find_placeopt_root",
-    "get_placeopt_command",
-    "get_placeopt_not_found_error",
-    "get_placeopt_runtime",
     "is_eda_exist",
-    "parse_placeopt_version",
-    "parse_telemetry_json",
-    "placeopt_cmd_manifest_path",
-    "placeopt_dp_config_path",
-    "placeopt_macro_ppa_path",
-    "placeopt_staging_def",
-    "placeopt_staging_verilog",
-    "placeopt_telemetry_path",
-    "prepare_native_dreamplace_config",
-    "query_placeopt_version",
-    "resolve_placeopt_mode",
-    "resolve_step_mode",
+    "run_macro_placement",
     "run_step",
-    "step_shape",
 ]

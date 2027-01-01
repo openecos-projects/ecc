@@ -2,7 +2,7 @@
 """Typed path-group layout for workspace steps.
 
 Three real step shapes exist: synthesis (:class:`YosysStep`), place-and-route
-(:class:`EccStep`, reused by ecc/dreamplace/sizer), and LEC
+(:class:`EccStep`, reused by ecc and placeopt), and LEC
 (:class:`KeplerFormalStep`). Each path group has a common base plus a per-shape
 variant that adds the tool-specific leaves. The step classes are frozen so a
 variant may override a group field with its narrower type (covariance) without a
@@ -280,7 +280,7 @@ class KeplerFormalStep(WorkspaceStepBase):
 
 @dataclass(frozen=True)
 class EccStep(WorkspaceStepBase):
-    """Place-and-route step, shared by ecc, dreamplace and sizer."""
+    """Place-and-route step, shared by ecc and placeopt."""
 
     output: EccOutput = field(default_factory=EccOutput)
     data: EccData = field(default_factory=EccData)

@@ -18,8 +18,7 @@ from chipcompiler.data.flow.document import FlowDocument
 from chipcompiler.data.step import recorded_step_directory
 from chipcompiler.engine.flow.runner import EngineFlow
 from chipcompiler.engine.step.chain import iter_workspace_steps
-from chipcompiler.tools.ecc.builder import build_step as build_ecc_step
-from chipcompiler.tools.kepler_formal.builder import build_step as build_kepler_step
+from chipcompiler.tools.registry import load_builder
 from test.flow_fixture import publish_response, step_directory
 
 _ROUTE_TO_HARDEN = (
@@ -63,8 +62,7 @@ def _build(
     *,
     step_directory=None,
 ):
-    builder = build_kepler_step if tool == "kepler_formal" else build_ecc_step
-    return builder(
+    return load_builder(tool).build_step(
         workspace=workspace,
         step_name=step_name,
         input_def=input_def,
@@ -345,8 +343,8 @@ def test_worker_builds_only_its_requested_step(tmp_path, monkeypatch):
         "schema_version": 3,
         "steps": [
             flow.init_flow_step("pre_floorplan", "ecc", "Unstart"),
-            flow.init_flow_step("placement", "dreamplace", "Unstart"),
-            flow.init_flow_step("cts", "ecc", "Unstart"),
+            flow.init_flow_step("placement", "placeopt", "Unstart"),
+            flow.init_flow_step("cts", "placeopt", "Unstart"),
         ],
     }
     payload = _worker_payload(workspace, ledger, "pre_floorplan")
@@ -366,7 +364,7 @@ def test_worker_builds_only_its_requested_step(tmp_path, monkeypatch):
 
     assert _run_worker(monkeypatch, workspace, payload, run_step)
 
-    # Unselected DreamPlace is never built, so its package is never imported.
+    # Unselected PlaceOpt is never built, so its package is never imported.
     assert (built, executed) == (["ecc"], ["pre_floorplan"])
 
 
@@ -531,9 +529,9 @@ def test_an_unregistered_step_fails_loudly(tmp_path):
             },
             {
                 "name": "custom",
-                "tool": "one",
+                "tool": "ecc",
                 "category": "PNR",
-                **step_directory("custom", "one"),
+                **step_directory("custom", "ecc"),
             },
         ],
     }

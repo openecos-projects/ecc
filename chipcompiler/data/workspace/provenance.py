@@ -14,6 +14,10 @@ def bounded_origin(provenance: dict[str, Any]) -> dict[str, Any] | None:
     """Recover the frozen handoff, excluding later continuations and their restart inputs."""
     if provenance.get("mode") == "bounded":
         return provenance
+    origin = provenance.get("bounded_origin")
+    if isinstance(origin, dict) and origin.get("mode") == "bounded":
+        return origin
+    # Legacy continuations only recorded the bounded hop.
     chain = provenance.get("lineage_chain") or []
     for index in reversed(range(len(chain))):
         hop = chain[index]

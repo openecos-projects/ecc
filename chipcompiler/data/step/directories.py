@@ -31,12 +31,8 @@ STEP_TOOLS: Final[dict[str, ToolName]] = {
     StepEnum.PRE_FLOORPLAN: ToolName.ECC,
     StepEnum.MACRO_PLACEMENT: ToolName.ECC,
     StepEnum.POST_FLOORPLAN: ToolName.ECC,
-    StepEnum.PREPLACE: ToolName.PLACEOPT,
     StepEnum.PLACEMENT: ToolName.PLACEOPT,
-    SkippableStepEnum.DIFF_OPT: ToolName.PLACEOPT,
-    StepEnum.DIFF_SIZING: ToolName.PLACEOPT,
     StepEnum.CTS: ToolName.PLACEOPT,
-    StepEnum.LEGALIZATION: ToolName.PLACEOPT,
     StepEnum.ROUTING: ToolName.PLACEOPT,
     StepEnum.FILLER: ToolName.ECC,
     StepEnum.RCX: ToolName.ECC,
@@ -60,10 +56,21 @@ STEP_DIRECTORIES: Final[dict[str, str]] = {
     step: f"{step}_{tool}" for step, tool in STEP_TOOLS.items()
 }
 
+#: Historical unindexed directory names for read-only inspection of legacy workspaces.
+LEGACY_STEP_DIRECTORIES: Final[dict[str, str]] = {
+    "preplace": "preplace_sizer",
+    "diff_opt": "diff_opt_dreamplace",
+    "diff_sizing": "diff_sizing_dreamplace",
+    "legalization": "legalization_dreamplace",
+    "timing_optimization": "timing_optimization_sizer",
+}
+
 
 def step_directory_for_tool(step_name: str, tool: str | None) -> str:
     """The base directory of *step_name* run by *tool*."""
-    directory = STEP_DIRECTORIES.get(step_name)
+    if tool:
+        return f"{step_name}_{tool}"
+    directory = STEP_DIRECTORIES.get(step_name) or LEGACY_STEP_DIRECTORIES.get(step_name)
     if directory is not None:
         return directory
     return f"{step_name}_{tool}"
@@ -209,7 +216,7 @@ class StepDirectories:
         recorded = self.by_step.get(step)
         if recorded is not None:
             return recorded
-        base = STEP_DIRECTORIES.get(step, step)
+        base = STEP_DIRECTORIES.get(step) or LEGACY_STEP_DIRECTORIES.get(step) or step
         return self.inherited.get(base, base)
 
     def path(self, step: str) -> Path:

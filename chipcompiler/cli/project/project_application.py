@@ -14,6 +14,7 @@ from chipcompiler.cli.project.config import (
     validate_project_config,
 )
 from chipcompiler.cli.project.param_edit import parameter_location, set_parameter, unset_parameter
+from chipcompiler.cli.project.params import unsupported_native_parameter
 from chipcompiler.cli.project.toml_edit import remove_scoped_key, set_scoped_key
 from chipcompiler.engine.workspace.reconcile import (
     reconcile_orphan_workspace,
@@ -362,6 +363,12 @@ def _apply_text(
             except ValueError as exc:
                 raise ProjectApplicationError("invalid_project_config", str(exc), key=key) from exc
         elif schema is not None:
+            if unsupported_native_parameter(schema):
+                raise ProjectApplicationError(
+                    "unsupported_native_parameter",
+                    f"Unsupported PlaceOpt parameter: {key}",
+                    key=key,
+                )
             try:
                 value = parse_value(raw, schema)
             except ValueError as exc:

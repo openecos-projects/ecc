@@ -172,7 +172,7 @@ def test_repair_checks_native_support_calibration_and_flat_candidates(project):
                 "--target-workspace",
                 "blocked",
                 "--apply",
-                params={"from_step": "cts", **patch},
+                params={"from_step": "routing", **patch},
             )
             assert (rc, report["status"]) == (1, "rejected")
             assert key in report["reason"]
@@ -183,7 +183,7 @@ def test_repair_checks_native_support_calibration_and_flat_candidates(project):
         "blocked",
         "--apply",
         params={
-            "from_step": "cts",
+            "from_step": "routing",
             "params": {"timing_opt.hold_margin": 0.05},
             "route.RT.-enable_timing": "1",
         },
@@ -216,7 +216,7 @@ def test_repair_respects_fixed_outline_and_keeps_manual_recovery(project):
         "fork_candidate",
         "--target-workspace",
         "trial",
-        params={"from_step": "cts", "params": {"timing_opt.hold_margin": 0.05}},
+        params={"from_step": "placement", "params": {"timing_opt.hold_margin": 0.05}},
     )
     assert rc == 0, report
-    assert report["invalidates_steps"][0] == "cts"
+    assert report["invalidates_steps"][:3] == ["placement", "cts", "routing"]

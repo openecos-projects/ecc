@@ -454,8 +454,8 @@ PDK verification reports CCS as an optional extension. The commit comes from
 the CI stamp, then the ECC checkout's Git HEAD, with `unknown` as the fallback.
 Run `ecc version` for the tool inventory.
 
-`ecc check-update` reads `/v1/channels/nightly.json` on GitHub Pages with OSS
-fallback. To select Alpha, point `ECC_UPDATE_CHANNEL_URL` at
+`ecc check-update` reads `/v1/channels/nightly.json` from GitHub Pages and
+falls back to `release.openecos.com`. To select Alpha, point `ECC_UPDATE_CHANNEL_URL` at
 `https://openecos-projects.github.io/ecos-installer/v1/channels/alpha.json`.
 A comma-separated list tries mirrors in order. This override takes precedence
 over `ECC_UPDATE_RELEASES_URL`, which also accepts a static

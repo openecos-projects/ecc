@@ -4,7 +4,10 @@ import tomllib
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 
+import pytest
+
 from chipcompiler.pyinstaller_utils import (
+    EXCLUDED_HIDDENIMPORT_PREFIXES,
     collect_package_extension_binaries,
     filter_collected_payloads,
     filter_hiddenimports,
@@ -16,6 +19,8 @@ def test_ecc_tools_editable_import_does_not_rebuild_native_payload():
     config_path = (
         Path(__file__).parents[2] / "chipcompiler" / "thirdparty" / "ecc-tools" / "pyproject.toml"
     )
+    if not config_path.is_file():
+        pytest.skip("ecc-tools submodule not initialized in this checkout")
     config = tomllib.loads(config_path.read_text(encoding="utf-8"))
 
     assert config["tool"]["scikit-build"]["editable"]["rebuild"] is False
@@ -38,25 +43,28 @@ def test_ecc_tools_native_import_coexists_with_matplotlib():
     assert result.returncode == 0, result.stderr
 
 
-def test_dreamplace_cpu_routing_runtime_is_installed():
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-X",
-            "faulthandler",
-            "-c",
-            "from dreamplace.Params import Params; "
-            "from dreamplace.ops.gpugr.xplace_backend import XplaceGPUGR; "
-            "routing = XplaceGPUGR(Params(), None); "
-            "routing._import_xplace_modules(resolved_backend='cpu_pr_maze'); "
-            "routing._resolve_flute_lut_paths()",
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+def test_pyproject_retires_dreamplace_and_torch():
+    pyproject = tomllib.loads((Path(__file__).parents[2] / "pyproject.toml").read_text("utf-8"))
+    deps = pyproject.get("project", {}).get("dependencies", [])
+    assert not any(dep.startswith(("ecc-dreamplace", "torch")) for dep in deps)
+    assert any(dep.startswith("ecc-tools-bin") for dep in deps)
 
-    assert result.returncode == 0, result.stderr
+
+def test_pyinstaller_payload_filter_excludes_placeopt_thirdparty():
+    payloads = [
+        (
+            "/repo/chipcompiler/thirdparty/ecc-placeopt/app/main.cpp",
+            "chipcompiler/thirdparty/ecc-placeopt/app/main.cpp",
+            "DATA",
+        ),
+        (
+            "/repo/chipcompiler/tools/ecc_placeopt/configs/defaults/placement.json",
+            "chipcompiler/tools/ecc_placeopt/configs/defaults/placement.json",
+            "DATA",
+        ),
+    ]
+
+    assert filter_collected_payloads(payloads) == [payloads[-1]]
 
 
 def test_collect_package_extension_binaries_checks_sibling_bin(tmp_path):
@@ -94,11 +102,6 @@ def test_pyinstaller_payload_filter_excludes_oversized_paths():
             "DATA",
         ),
         (
-            "torch/testing/_internal/common_utils.py",
-            "/venv/site-packages/torch/testing/_internal/common_utils.py",
-            "PYMODULE",
-        ),
-        (
             "/repo/chipcompiler/tools/ecc/configs/defaults/cts_ecc.json",
             "chipcompiler/tools/ecc/configs/defaults/cts_ecc.json",
             "DATA",
@@ -126,23 +129,6 @@ def test_pyinstaller_payload_filter_excludes_agent_instruction_files():
     assert filter_collected_payloads(payloads) == [payloads[-1]]
 
 
-def test_pyinstaller_payload_filter_keeps_torch_runtime_binaries():
-    payloads = [
-        (
-            "/venv/site-packages/torch/bin/torch_shm_manager",
-            "torch/bin/torch_shm_manager",
-            "BINARY",
-        ),
-        (
-            "/venv/site-packages/torch/bin/torch_shm_manager",
-            "/home/runner/work/ecc/.venv/lib/python3.11/site-packages/torch/bin/torch_shm_manager",
-            "BINARY",
-        ),
-    ]
-
-    assert filter_collected_payloads(payloads) == payloads
-
-
 def test_pyinstaller_payload_filter_keeps_ecc_tools_python_extension():
     payload = (
         "ecc_tools_bin/ecc_py.cpython-311-x86_64-linux-gnu.so",
@@ -154,33 +140,10 @@ def test_pyinstaller_payload_filter_keeps_ecc_tools_python_extension():
     assert filter_collected_payloads([payload]) == [payload]
 
 
-def test_pyinstaller_hiddenimport_filter_keeps_public_torch_imports():
+def test_pyinstaller_hiddenimport_filter_has_no_legacy_torch_prefixes():
+    assert EXCLUDED_HIDDENIMPORT_PREFIXES == ()
     hiddenimports = [
-        "torch",
-        "torch.distributed",
-        "torch.distributed._shard.sharded_optim",
-        "torch.testing",
-        "torch.testing._internal.common_utils",
         "chipcompiler.tools.ecc.builder",
+        "chipcompiler.tools.ecc_placeopt.adapter",
     ]
-
-    assert filter_hiddenimports(hiddenimports) == [
-        "torch",
-        "torch.distributed",
-        "torch.distributed._shard.sharded_optim",
-        "torch.testing",
-        "chipcompiler.tools.ecc.builder",
-    ]
-
-
-def test_pyinstaller_hiddenimport_filter_excludes_missing_torch_sharding_internals():
-    hiddenimports = [
-        "torch.distributed._shard.checkpoint._async_executor",
-        "torch.distributed._shard.checkpoint._experimental.builder",
-        "torch.distributed._sharded_tensor._ops",
-        "torch.distributed._sharded_tensor.metadata",
-        "torch.distributed._sharding_spec._internals",
-        "torch.distributed._sharding_spec.chunk_sharding_spec_ops.embedding",
-    ]
-
-    assert filter_hiddenimports(hiddenimports) == []
+    assert filter_hiddenimports(hiddenimports) == hiddenimports

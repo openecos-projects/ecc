@@ -158,12 +158,12 @@ FLOW_STEPS = [
         **step_fields("floorplan", "ecc"),
     },
     {
-        "name": "timing_optimization",
-        "tool": "sizer",
+        "name": "routing",
+        "tool": "placeopt",
         "state": "Success",
         "runtime": "0:0:9",
         "peak memory (mb)": 2.305,
-        **step_fields("timing_optimization", "sizer"),
+        **step_fields("routing", "placeopt"),
     },
 ]
 
@@ -186,9 +186,9 @@ def create_step_workspace(tmp_path, *, with_drc=True, with_home_checklist=False)
     _write(os.path.join(floorplan_dir, "analysis", "qor_summary.json"), FLOORPLAN_QOR_SUMMARY)
     _write(os.path.join(floorplan_dir, "checklist.json"), FLOORPLAN_CHECKLIST)
 
-    sizer_dir = os.path.join(ws, "timing_optimization_sizer")
+    placeopt_dir = os.path.join(ws, "routing_placeopt")
     _write(
-        os.path.join(sizer_dir, "feature", "timing_optimization.step.json"),
+        os.path.join(placeopt_dir, "feature", "routing.step.json"),
         {"run": {"state": "Success", "runtime_seconds": 9.151, "peak_memory_mb": 2.305}},
     )
 
@@ -330,15 +330,13 @@ class TestStepOverview:
                 "inspect": f"ecc report step floorplan --project {tmp_path} --workspace ws",
             },
             {
-                "step": "timing_optimization",
-                "tool": "sizer",
+                "step": "routing",
+                "tool": "placeopt",
                 "status": "success",
                 "runtime": "0:0:9",
                 "peak_memory_mb": "2.305",
                 "blocked": "0",
-                "inspect": (
-                    f"ecc report step timing_optimization --project {tmp_path} --workspace ws"
-                ),
+                "inspect": f"ecc report step routing --project {tmp_path} --workspace ws",
             },
             {
                 "step": "drc",
@@ -383,7 +381,7 @@ class TestStepOverview:
         assert "peak MB" in out
         assert "143.227" in out
         assert "floorplan" in out
-        assert "timing_optimization" in out
+        assert "routing" in out
         assert "blocked (1 blocked)" in out
 
 
@@ -589,13 +587,11 @@ class TestStepDetail:
     def test_detail_unavailable_sections(self, tmp_path, capsys, plain_records):
         create_step_workspace(tmp_path, with_drc=False)
 
-        rc, records = run_step(
-            step_args(tmp_path, "timing_optimization", "--plain"), capsys, plain_records
-        )
+        rc, records = run_step(step_args(tmp_path, "routing", "--plain"), capsys, plain_records)
 
         assert rc == 0
         statuses = {r["section"]: r["section_status"] for r in records if "section_status" in r}
-        # The sizer step has run facts but no analysis or checklist outputs.
+        # The PlaceOpt step has run facts but no analysis or checklist outputs.
         assert statuses == {"analysis": "unavailable", "checklist": "unavailable"}
         feature_keys = [r["key"] for r in records if r.get("section") == "feature"]
         assert feature_keys == [
@@ -639,7 +635,7 @@ class TestStepErrors:
                 "kind": "error",
                 "error": "unknown_step",
                 "step": "nope",
-                "available": '["floorplan", "timing_optimization"]',
+                "available": '["floorplan", "routing"]',
                 "inspect": f"ecc report step --project {tmp_path} --workspace ws",
             }
         ]

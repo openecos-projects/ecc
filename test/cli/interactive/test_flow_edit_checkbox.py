@@ -75,12 +75,12 @@ def test_the_flow_target_stays_enabled():
 
 
 def test_a_selection_missing_required_data_cannot_be_saved():
-    keys = [*_moves_to("routing"), _SPACE, _ENTER, "q"]
+    keys = [*_moves_to("placement"), _SPACE, _ENTER, "q"]
 
     result, output = _edit(keys)
 
     assert result is None
-    assert "filler requires routed; enable routing" in output
+    assert "cts requires placed; enable placement" in output
     assert "resolve the errors before saving" in output
 
 
@@ -112,7 +112,7 @@ def test_left_and_right_change_the_value_wherever_the_cursor_is(keys, value):
 
 
 def test_the_value_stays_within_one_and_the_largest_stage():
-    # The largest stage of the default flow is 13a..13e: five steps.
+    # The largest stage of the default flow is 9a..9e: five steps.
     lowered, _ = _edit([_LEFT] * 6 + [_ENTER])
     raised, _ = _edit([_RIGHT] * 6 + [_ENTER])
 
@@ -143,11 +143,9 @@ def test_the_default_bounds_the_value_when_no_stage_is_parallel():
 
 
 def test_toggles_alone_keep_the_value_the_editor_started_with():
-    result, _output = _edit(
-        [*_moves_to("post_route_lec"), _SPACE, _ENTER], view_of=_view_of_project(2)
-    )
+    result, _output = _edit([*_moves_to("cts"), _SPACE, _ENTER], view_of=_view_of_project(2))
 
-    assert result == EditedSelection(("post_route_lec",), (), 2)
+    assert result == EditedSelection(("cts",), (), 2)
 
 
 def test_the_legend_and_key_hint_follow_the_value():
@@ -217,10 +215,10 @@ def test_interrupt_declines_the_write():
 
 
 def test_windows_arrow_keys_move_the_cursor():
-    # \xe0 + P is the Windows down arrow: toggle post_route_lec (index 11), then save.
-    result, _output = _edit([*(["\xe0", "P"] * 11), _SPACE, _ENTER])
+    # \xe0 + P is the Windows down arrow: disable cts (row 6), then save.
+    result, _output = _edit([*(["\xe0", "P"] * 5), _SPACE, _ENTER])
 
-    assert result == EditedSelection(("post_route_lec",), (), 4)
+    assert result == EditedSelection(("cts",), (), 4)
 
 
 @pytest.mark.parametrize(

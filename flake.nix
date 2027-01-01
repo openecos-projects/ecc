@@ -2,9 +2,10 @@
   inputs = {
     self.submodules = true;
     nixpkgs.url = "github:NixOS/nixpkgs/f4b140d5b253f5e2a1ff4e5506edbf8267724bde";
-    ecc-dreamplace = {
-      url = "./chipcompiler/thirdparty/ecc-dreamplace";
-      inputs.nixpkgs.follows = "nixpkgs";
+    # ecc-placeopt requires LibTorch >= 2.11 (C++11 ABI), which lives in its
+    # own pinned nixpkgs (torch 2.12) rather than ECC's root pin (torch 2.8).
+    ecc-placeopt = {
+      url = "./chipcompiler/thirdparty/ecc-placeopt";
     };
     ecc-tools = {
       url = "./chipcompiler/thirdparty/ecc-tools";
@@ -16,7 +17,7 @@
     nix-eda.url = "github:fossi-foundation/nix-eda/93b4808044ee1d92eb088f02e90bc9ae0b2bcf46";
   };
   outputs = inputs@{
-    self, nixpkgs, flake-parts, ecc-dreamplace, ecc-tools, infra, nix-eda,
+    self, nixpkgs, flake-parts, ecc-placeopt, ecc-tools, infra, nix-eda,
   }: let
     rosettakit = {
       fetchFromGitHub,
@@ -74,8 +75,7 @@
     });
 
     chipcompiler = {
-      ecc-dreamplace,
-      ecc-placeopt ? null,
+      ecc-placeopt,
       ecc-tools,
       keplerFormal,
       rosettakit,
@@ -103,7 +103,6 @@
       build-system = with python3Packages; [ uv-build ];
 
       dependencies = with python3Packages; [
-        ecc-dreamplace
         ecc-tools
         fastapi
         klayout
@@ -116,7 +115,6 @@
         pyarrow
         rosettakit
         scipy
-        torch
         tomli-w
         tqdm
         typer
@@ -129,11 +127,9 @@
       postFixup = ''
         wrapProgram "$out/bin/ecc" \
           --set CHIPCOMPILER_OSS_CAD_DIR "${yosysWithSlang}" \
+          --set CHIPCOMPILER_ECC_PLACEOPT_ROOT "${ecc-placeopt}" \
           --set CHIPCOMPILER_KEPLER_FORMAL_ROOT "${keplerFormal}" \
-          ${lib.optionalString (ecc-placeopt != null) ''
-            --set CHIPCOMPILER_ECC_PLACEOPT_ROOT "${ecc-placeopt}" \
-            --prefix PATH : "${ecc-placeopt}/bin" \
-          ''}--prefix PATH : "${yosysWithSlang}/bin"
+          --prefix PATH : "${yosysWithSlang}/bin"
       '';
 
       pythonImportsCheck = [
@@ -148,7 +144,19 @@
     };
   in flake-parts.lib.mkFlake { inherit inputs; } {
     systems = [ "x86_64-linux" ];
-    perSystem = { self', pkgs, system, config, ... }: {
+    perSystem = { self', pkgs, system, config, ... }: let
+      revisionManifest = builtins.fromTOML (builtins.readFile ./.github/revision.toml);
+      # Build ecc-placeopt with OpenSTA enabled (cpu-opensta) against the
+      # pinned ecc-tools source tree, while keeping ecc-tools' Python wheel
+      # (ecc_py) strictly OpenSTA-free (IECO_ENABLE_OPENSTA=OFF).
+      eccPlaceopt = ecc-placeopt.packages.${system}.default.override {
+        eccToolsSourceDir = ecc-tools.outPath;
+        enableOpenSta = true;
+        placeoptCommit = revisionManifest.placeopt.git_commit;
+        # The prebuilt PlaceOpt archive can embed a different ecc-tools revision.
+        eccToolsCommit = ecc-tools.rev or null;
+      };
+    in {
       imports = [ ./nix/signoff.nix ];
 
       # buildbot-nix builds only the flake `checks` output; re-export all
@@ -162,11 +170,12 @@
       };
 
       packages.list-versions = pkgs.callPackage ./nix/revisions.nix {};
+      packages.ecc-placeopt = eccPlaceopt;
       packages.keplerFormal = pkgs.callPackage keplerFormal {
         inherit nix-eda system;
       };
       packages.default = pkgs.callPackage chipcompiler {
-        ecc-dreamplace = ecc-dreamplace.packages.${system}.default;
+        ecc-placeopt = eccPlaceopt;
         ecc-tools = ecc-tools.packages.${system}.default;
         keplerFormal = self'.packages.keplerFormal;
         rosettakit = pkgs.callPackage rosettakit {};
@@ -198,16 +207,14 @@
           glib
         ])}";
         CHIPCOMPILER_OSS_CAD_DIR = "${infra.packages.${system}.yosysWithSlang}";
+        CHIPCOMPILER_ECC_PLACEOPT_ROOT = "${eccPlaceopt}";
         CHIPCOMPILER_KEPLER_FORMAL_ROOT = "${self'.packages.keplerFormal}";
         # inputsFrom will add python3.13 to the environment. Using rawBuildInputs and rawNativeBuildInputs to avoid that.
-        buildInputs = ecc-dreamplace.packages.${system}.default.rawBuildInputs ++
-          ecc-tools.packages.${system}.default.rawBuildInputs;
-        nativeBuildInputs = ecc-dreamplace.packages.${system}.default.rawNativeBuildInputs ++
-          ecc-tools.packages.${system}.default.rawNativeBuildInputs ++ (with pkgs; [
-            uv
-          ]) ++ [
-            config.packages.signoff-tools
-          ];
+        buildInputs = ecc-tools.packages.${system}.default.rawBuildInputs;
+        nativeBuildInputs = ecc-tools.packages.${system}.default.rawNativeBuildInputs ++ [
+          pkgs.uv
+          config.packages.signoff-tools
+        ];
         shellHook = ''
           export CCACHE_DIR="$PWD/.ccache"
           export ECC_REPO_ROOT="$PWD"

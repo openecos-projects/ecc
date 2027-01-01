@@ -110,4 +110,40 @@ runs:
         PY
         "$SMOKE_DIR/ecc" doc config --plain > /dev/null
         "$SMOKE_DIR/ecc" doc ug --lang cn --plain > /dev/null
-        test -x "$SMOKE_DIR/_internal/torch/bin/torch_shm_manager"
+        test ! -d "$SMOKE_DIR/_internal/torch"
+        test ! -d "$SMOKE_DIR/_internal/dreamplace"
+        if find "$SMOKE_DIR/_internal" -maxdepth 4 \( -name 'libtorch*.so*' -o -name 'ecc-placeopt' \) | grep -q .; then
+          echo "::error::PyInstaller bundle must not contain libtorch or an embedded ecc-placeopt binary"
+          exit 1
+        fi
+        test -n "$(find "$SMOKE_DIR/_internal/ecc_tools_bin" -maxdepth 1 -name 'ecc_py*.so' -print -quit)"
+        test -s "$SMOKE_DIR/_internal/chipcompiler/tools/ecc_placeopt/configs/defaults/placement.json"
+        test -s "$SMOKE_DIR/_internal/chipcompiler/tools/ecc_placeopt/configs/defaults/optimization.json"
+
+        # Verify external ecc-placeopt discovery from the frozen bundle (real root if provided, else external stub).
+        smoke_placeopt_root="${CHIPCOMPILER_ECC_PLACEOPT_ROOT:-}"
+        stub_placeopt_root=""
+        if [ -z "$smoke_placeopt_root" ]; then
+          stub_placeopt_root="$(mktemp -d)"
+          trap 'rm -rf "$stub_placeopt_root"' EXIT
+          mkdir -p "$stub_placeopt_root/bin" "$stub_placeopt_root/share/ecc-placeopt"
+          printf '#!/bin/sh\necho "ecc-placeopt 0.1.0"\n' > "$stub_placeopt_root/bin/ecc-placeopt"
+          chmod +x "$stub_placeopt_root/bin/ecc-placeopt"
+          printf '{"schema_version":1,"version":"0.1.0","profile":"cpu-opensta","opensta_linked":true,"timing_backend_capabilities":["opensta","ista_inc"],"cuda_enabled":false,"ecc_tools_placeopt_api_version":2}\n' \
+            > "$stub_placeopt_root/share/ecc-placeopt/build-manifest.json"
+          smoke_placeopt_root="$stub_placeopt_root"
+        fi
+        doctor_plain="$(CHIPCOMPILER_ECC_PLACEOPT_ROOT="$smoke_placeopt_root" "$SMOKE_DIR/ecc" doctor --plain || true)"
+        printf '%s\n' "$doctor_plain"
+        .venv/bin/python - "$doctor_plain" "$smoke_placeopt_root" <<'PY'
+        import pathlib
+        import sys
+
+        output, root = sys.argv[1], str(pathlib.Path(sys.argv[2]).resolve() / "bin" / "ecc-placeopt")
+        placeopt_lines = [line for line in output.splitlines() if "component=placeopt" in line]
+        if not placeopt_lines:
+            sys.exit("::error::ecc doctor --plain did not report component=placeopt")
+        line = placeopt_lines[0]
+        if "status=pass" not in line or root not in line or "opensta" not in line:
+            sys.exit(f"::error::External ecc-placeopt discovery check failed: {line}")
+        PY

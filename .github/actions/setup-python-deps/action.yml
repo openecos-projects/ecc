@@ -56,11 +56,6 @@ runs:
         mkdir -p dist/native-wheels
 
         uv run --no-project --python 3.11 --managed-python .github/scripts/download-native-wheel.py \
-          "openecos-projects/ecc-dreamplace" \
-          "chipcompiler/thirdparty/ecc-dreamplace" \
-          "ecc-dreamplace-wheel" dist/native-wheels
-
-        uv run --no-project --python 3.11 --managed-python .github/scripts/download-native-wheel.py \
           "openecos-projects/ecc-tools" \
           "chipcompiler/thirdparty/ecc-tools" \
           "ecc-tools-wheel" dist/native-wheels
@@ -108,15 +103,10 @@ runs:
         if [ "$BUILD_FROM_SOURCE" = "true" ]; then
           export SCCACHE_GHA_ENABLED="true"
           export CMAKE_ARGS="-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DCMAKE_PREFIX_PATH=${ECC_BOOST_ROOT}"
-          # Xplace's native libraries and lookup tables are CMake install
-          # artifacts. Inplace editable builds skip installing those files.
           uv sync --frozen --all-groups --python 3.11 --managed-python \
-            --config-settings-package ecc-dreamplace:editable.mode=redirect \
-            --no-build-isolation-package ecc-dreamplace \
             --no-build-isolation-package ecc-tools-bin \
             --verbose
         else
           uv sync --frozen --all-groups --python 3.11 --managed-python --inexact \
-            --no-install-package ecc-dreamplace \
             --no-install-package ecc-tools-bin
         fi

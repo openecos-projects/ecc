@@ -171,6 +171,10 @@ def detect_mpc66(workspace_root: Path, design: str) -> bool:
 
 def _config(root: Path, key: str) -> JsonObject:
     path = workspace_config_key_path(root, key)
+    if path and path_is_within(path, root) and not path.exists():
+        legacy = {"placeopt": "dreamplace", "optimization": "sizer"}.get(key)
+        if legacy:
+            path = workspace_config_key_path(root, legacy)
     if path and path_is_within(path, root) and path.is_file():
         return json_read_object(path)
     return JsonObject()

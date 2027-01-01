@@ -17,6 +17,9 @@ from chipcompiler.engine.workspace.derive import derive_workspace
 from chipcompiler.engine.workspace.lifecycle import WorkspaceLifecycleError
 from chipcompiler.engine.workspace.reset import build_flow_for_workspace
 from chipcompiler.project.runtime_processes import default_log_path, require_unused_run_id
+from chipcompiler.storage.artifacts.handshake import write_response
+from chipcompiler.storage.artifacts.request import build_step_request
+from chipcompiler.storage.artifacts.response import build_step_response
 from chipcompiler.storage.generation.store import GenerationStore
 from test.flow_fixture import publish_response
 
@@ -33,7 +36,7 @@ def test_derive_rewrites_workspace_paths_without_corrupting_frozen_replay(tmp_pa
     home.mkdir(parents=True)
     config = home / "flow.json"
     config.write_text(json.dumps({"input": source + "/origin/top.v"}))
-    recording = staging / "place_dreamplace/output/geometry/replay/attempts/a"
+    recording = staging / "placement_placeopt/output/geometry/replay/attempts/a"
     recording.mkdir(parents=True)
     evidence = recording / "logical.json"
     original = json.dumps({"source": source + "/origin/top.v", "modules": {}}).encode()
@@ -69,6 +72,17 @@ def test_derive_rejects_source_without_engineering_snapshot(tmp_path):
     with pytest.raises(WorkspaceLifecycleError) as excinfo:
         derive_workspace(source, tmp_path / "target")
 
+    assert excinfo.value.code == "workspace_invalid"
+
+
+def test_derive_rejects_empty_flow(tmp_path):
+    source = tmp_path / "source"
+    (source / "home").mkdir(parents=True)
+    (source / "home/engineering-snapshot.json").write_text("{}")
+    (source / "home/flow.json").write_text('{"schema_version": 3, "steps": []}')
+
+    with pytest.raises(WorkspaceLifecycleError, match="no flow steps") as excinfo:
+        derive_workspace(source, tmp_path / "target")
     assert excinfo.value.code == "workspace_invalid"
 
 
@@ -374,6 +388,14 @@ def test_derive_preserves_sealed_generations_only_for_retained_steps(
         directory = source / step["directory"]
         store = GenerationStore(directory, step["name"])
         attempt = store.prepare_staging(attempt_id)
+        built = flow.get_workspace_step(step["name"])
+        assert built is not None
+        request = build_step_request(
+            source, steps, built, attempt_id=attempt_id, layout_image=False
+        )
+        write_response(
+            attempt, build_step_response(request, built, succeeded=True, declared_spef=None)
+        )
         (attempt / "subflow.json").write_text(json.dumps({"path": str(directory / "subflow.json")}))
         (attempt / "commit-pointer.json").write_text(json.dumps({"attempt_id": attempt_id}))
         (attempt / "netlist.v").write_bytes(b"module top; endmodule\n")

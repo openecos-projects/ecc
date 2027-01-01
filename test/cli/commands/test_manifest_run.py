@@ -567,6 +567,7 @@ class TestExplicitRunLogOrdering:
                     "schema_version": 3,
                     "steps": [
                         {
+                            # Deliberately bind placement to ECC to trigger a tool mismatch.
                             "name": "placement",
                             "tool": "ecc",
                             "state": "Success",

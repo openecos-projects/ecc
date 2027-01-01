@@ -9,14 +9,18 @@ from chipcompiler.data.flow.definition import (
     DEFAULT_MAX_PARALLEL_STEPS,
     DEFAULT_SKIP_STEPS,
     LEC_STEP_TOOLS,
+    LEGACY_TOOL_NAMES,
     POST_HARDEN_GDS_STEPS,
     POST_HARDEN_STEPS,
+    RETIRED_FLOW_STEPS,
+    RETIRED_STEP_MIGRATIONS,
     LECEngineEnum,
     SkippableStepEnum,
     StateEnum,
     StepBaseEnum,
     StepEnum,
     ToolName,
+    retired_step_migration_hint,
 )
 from chipcompiler.data.flow.insertion import (
     INSERTABLE_FLOW_STEPS,
@@ -42,9 +46,13 @@ __all__ = [
     "INSERTED_STEP_MARK",
     "LECEngineEnum",
     "LEC_STEP_TOOLS",
+    "LEGACY_STEP_POLICIES",
+    "LEGACY_TOOL_NAMES",
     "POST_HARDEN_GDS_STEPS",
     "POST_HARDEN_STEPS",
     "PlacementLegality",
+    "RETIRED_FLOW_STEPS",
+    "RETIRED_STEP_MIGRATIONS",
     "SkippableStepEnum",
     "StateEnum",
     "StepBaseEnum",
@@ -56,6 +64,7 @@ __all__ = [
     "inserted_step_kind",
     "is_finished_step_state",
     "is_sta_step",
+    "retired_step_migration_hint",
     "step_from_value",
 ]
 
@@ -191,38 +200,20 @@ FLOW_STEP_POLICIES: Final[dict[str, FlowStepPolicy]] = {
         uses=_data(DesignState.MACROS_PLACED),
         provides=_data(DesignState.PDN),
     ),
-    StepEnum.PREPLACE.value: FlowStepPolicy(
-        FlowStepCategory.PNR, requires=_data(DesignState.FLOORPLAN)
-    ),
     StepEnum.PLACEMENT.value: FlowStepPolicy(
         FlowStepCategory.PNR,
         requires=_data(DesignState.FLOORPLAN),
         provides=_data(DesignState.PLACED),
         legality=PlacementLegality.LEGALIZED,
     ),
-    SkippableStepEnum.DIFF_OPT.value: FlowStepPolicy(
-        FlowStepCategory.PNR,
-        requires=_data(DesignState.PLACED),
-        legality=PlacementLegality.LEGALIZED,
-    ),
-    StepEnum.DIFF_SIZING.value: FlowStepPolicy(
-        FlowStepCategory.PNR,
-        requires=_data(DesignState.PLACED),
-        legality=PlacementLegality.LEGALIZED,
-    ),
-    # Unified ecc-placeopt CTS includes post-CTS incremental legalization and optimization.
+    # PlaceOpt ccopt_unified performs built-in post-CTS Abacus legalization.
     StepEnum.CTS.value: FlowStepPolicy(
         FlowStepCategory.PNR,
         requires=_data(DesignState.PLACED),
         provides=_data(DesignState.CLOCK_TREE),
         legality=PlacementLegality.LEGALIZED,
     ),
-    StepEnum.LEGALIZATION.value: FlowStepPolicy(
-        FlowStepCategory.PNR,
-        requires=_data(DesignState.PLACED),
-        legality=PlacementLegality.LEGALIZED,
-    ),
-    # Routing without a clock tree runs on ideal clocks.
+    # Routing without a clock tree runs on ideal/virtual clocks.
     StepEnum.ROUTING.value: FlowStepPolicy(
         FlowStepCategory.PNR,
         requires=_data(DesignState.LEGAL),
@@ -327,13 +318,33 @@ FLOW_STEP_POLICIES: Final[dict[str, FlowStepPolicy]] = {
         FlowStepCategory.PNR,
         requires=_data(DesignState.NETLIST, AnalysisData.GOLDEN_NETLIST),
     ),
-    # Sizing legalizes its own changes before it finishes.
-    SkippableStepEnum.TIMING_OPT.value: FlowStepPolicy(
+    StepEnum.DEFVIEW.value: FlowStepPolicy(FlowStepCategory.PNR),
+}
+
+# Read-only policies for the 5 retired legacy steps so historical workspaces
+# produced by DreamPlace/Sizer can still be inspected without mutation.
+LEGACY_STEP_POLICIES: Final[dict[str, FlowStepPolicy]] = {
+    "preplace": FlowStepPolicy(FlowStepCategory.PNR, requires=_data(DesignState.FLOORPLAN)),
+    "diff_opt": FlowStepPolicy(
         FlowStepCategory.PNR,
         requires=_data(DesignState.PLACED),
         legality=PlacementLegality.LEGALIZED,
     ),
-    StepEnum.DEFVIEW.value: FlowStepPolicy(FlowStepCategory.PNR),
+    "diff_sizing": FlowStepPolicy(
+        FlowStepCategory.PNR,
+        requires=_data(DesignState.PLACED),
+        legality=PlacementLegality.LEGALIZED,
+    ),
+    "legalization": FlowStepPolicy(
+        FlowStepCategory.PNR,
+        requires=_data(DesignState.PLACED),
+        legality=PlacementLegality.LEGALIZED,
+    ),
+    "timing_optimization": FlowStepPolicy(
+        FlowStepCategory.PNR,
+        requires=_data(DesignState.PLACED),
+        legality=PlacementLegality.LEGALIZED,
+    ),
 }
 
 ADVISORY_FLOW_STEPS: Final = frozenset(
@@ -354,28 +365,44 @@ def flow_step_kind(name: str) -> StepBaseEnum:
     return step_from_value(inserted_step_kind(name) or name)
 
 
-def flow_step_policy(step: StepBaseEnum | str, *, tool: str | None = None) -> FlowStepPolicy:
+def flow_step_policy(
+    step: StepBaseEnum | str, *, tool: str | None = None, allow_legacy: bool = False
+) -> FlowStepPolicy:
     """The registered policy for a flow step; unknown names raise.
 
     An inserted step (``lec@cts``) has the policy of the step it copies.
+    Historical workspaces containing retired legacy steps are readable when
+    *allow_legacy* is True or when *tool* is a retired legacy tool identifier.
     A dynamic SPI plugin step whose *tool* resolves to a registered plugin manifest
     (``distribution == "plugin"``) receives a neutral PNR plugin policy so real step
     worker handshakes work without core enum modifications (SPI-04 / Stage C).
     """
     value = str(step)
-    try:
-        return FLOW_STEP_POLICIES[inserted_step_kind(value) or value]
-    except KeyError:
-        if tool:
-            from chipcompiler.data.tool.manifests import get_tool_manifest
+    kind = inserted_step_kind(value, allow_legacy=allow_legacy or (tool in LEGACY_TOOL_NAMES))
+    lookup = kind or value
+    if lookup in FLOW_STEP_POLICIES:
+        if lookup == StepEnum.CTS.value and tool == ToolName.ECC.value and allow_legacy:
+            return FlowStepPolicy(
+                FlowStepCategory.PNR,
+                requires=_data(DesignState.PLACED),
+                provides=_data(DesignState.CLOCK_TREE),
+                legality=PlacementLegality.NEEDS_LEGALIZATION,
+            )
+        return FLOW_STEP_POLICIES[lookup]
+    if lookup in LEGACY_STEP_POLICIES and (allow_legacy or tool in LEGACY_TOOL_NAMES):
+        return LEGACY_STEP_POLICIES[lookup]
+    if tool:
+        from chipcompiler.data.tool.manifests import get_tool_manifest
 
-            manifest = get_tool_manifest(tool)
-            if manifest is not None and manifest.distribution == "plugin":
-                return FlowStepPolicy(
-                    category=FlowStepCategory.PNR,
-                    legality=PlacementLegality.UNCHANGED,
-                )
-        raise ValueError(f"no flow policy registered for step: {value!r}") from None
+        manifest = get_tool_manifest(tool)
+        if manifest is not None and manifest.distribution == "plugin":
+            return FlowStepPolicy(
+                category=FlowStepCategory.PNR,
+                legality=PlacementLegality.UNCHANGED,
+            )
+    if hint := retired_step_migration_hint(lookup):
+        raise ValueError(hint)
+    raise ValueError(f"no flow policy registered for step: {value!r}")
 
 
 def default_flow_step_category(step: StepBaseEnum | str) -> FlowStepCategory:
@@ -385,7 +412,8 @@ def default_flow_step_category(step: StepBaseEnum | str) -> FlowStepCategory:
     without a policy fails loudly rather than silently inheriting PNR.
     """
     value = str(step)
-    policy = FLOW_STEP_POLICIES.get(inserted_step_kind(value) or value)
+    kind = inserted_step_kind(value, allow_legacy=True) or value
+    policy = FLOW_STEP_POLICIES.get(kind) or LEGACY_STEP_POLICIES.get(kind)
     return policy.category if policy is not None else FlowStepCategory.PNR
 
 
@@ -403,13 +431,15 @@ def is_sta_step(step: object) -> bool:
 def step_from_value(name: str) -> StepBaseEnum:
     """The step enum member for a persisted step value, across both enums.
 
-    Raises ValueError for an unknown value, mirroring ``StepEnum(name)``.
+    Raises ValueError for an unknown or retired value, mirroring ``StepEnum(name)``.
     """
     for enum in _STEP_ENUMS:
         try:
             return enum(name)
         except ValueError:
             continue
+    if hint := retired_step_migration_hint(name):
+        raise ValueError(hint)
     legal = ", ".join(sorted(member.value for enum in _STEP_ENUMS for member in enum))
     raise ValueError(f"unknown flow step: {name!r}; available steps: {legal}")
 

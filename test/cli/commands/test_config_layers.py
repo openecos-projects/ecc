@@ -170,12 +170,9 @@ class TestExplicitEmptyStaysExplicit:
         assert created["flow_config"]["no_clock"] is True
         assert created["parameters"]["clock"] == ""
 
-    def test_check_explicit_empty_rtl_allowed_until_run(
+    def test_check_and_run_require_rtl_at_synthesis_entry(
         self, manifest_stubs, tmp_path, capsys, monkeypatch, flow_mocks
     ):
-        # An explicitly empty rtl list is a legal spelling (netlist-driven
-        # flows declare no RTL); check accepts it and the gate moves to the
-        # run preflight, where the Synthesis entry step demands design.rtl.
         project_dir = self._hybrid(
             manifest_stubs,
             tmp_path,
@@ -183,16 +180,10 @@ class TestExplicitEmptyStaysExplicit:
             _HYBRID_TOML.replace('rtl = ["rtl/gcd.v"]', "rtl = []"),
         )
 
-        rc = cli_main.run(["check", "--project", str(project_dir), "--plain"])
-
-        assert rc == 0
-        capsys.readouterr()
-
-        rc = cli_main.run(["run", "--project", str(project_dir), "--plain"])
-
-        assert rc != 0
-        reasons = "\n".join(r.get("reason", "") for r in manifest_stubs.records())
-        assert "step_input_missing: synthesis requires design.rtl" in reasons
+        for command in ("check", "run"):
+            assert cli_main.run([command, "--project", str(project_dir), "--plain"]) == 1
+            reasons = [r.get("reason") for r in manifest_stubs.records()]
+            assert "step_input_missing: synthesis requires design.rtl" in reasons
         assert flow_mocks.capture["create_kwargs"] is None
 
     @pytest.mark.parametrize("toml_text,expected", _CASES)

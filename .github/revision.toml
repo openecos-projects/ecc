@@ -6,20 +6,14 @@
 version = "2026-10-14"
 sha256 = "a6ccc6b96b2d985336a1061c78b2fd2bdd73e0f68690da17db88e00457881a11"
 
-[sizer]
-repo = "openecos-projects/ecc-sizer"
-workflow = "ci.yml"
-run_id = 52285212495
-git_commit = "ddf3f829dab121eded8e18426c763e2c06d7b3d4"
-artifact = "ecc-sizer-linux-x64"
-archive = "ecc-sizer-linux-x64.tar.gz"
-root_marker = "src/sizer_os.tcl"
-sha256 = "bf0ab7980302199a36778cb89b8c39bc2f6c7cf9c4632ce3574b0163bf3de24a"
-
 [placeopt]
 repo = "openecos-projects/ecc-placeopt"
-release = "v0.2.0-alpha.2.2"
+workflow = "release.yml"
+run_id = 52951875402
 git_commit = "8e63b6f532bec48267e47144caee12688b7feb1e"
+ecc_tools_commit = "9fb8b8d219cb77fd572c2448ad159494534f8d58"
+profile = "cpu-opensta"
+artifact = "ecc-placeopt-linux-x86_64-cpu"
 archive = "ecc-placeopt-v0.2.0-alpha.2.2-linux-x86_64-cpu.tar.gz"
 root_marker = "bin/ecc-placeopt"
 sha256 = "b1efac59ce0f6546e473471244db26e10333955986ac1f1518a73b0923055b46"
@@ -40,5 +34,5 @@ git_commit = "c8af27462417697b366abfd0d438295e0a8517e6"
 
 [e2e-designs]
 repo = "openecos-projects/ecc-ci-designs"
-git_commit = "025e517955cbfa40f339fd30f65d180085cbfaf5"
-sha256 = "6adc367df862c629bb0fbd72a09945f7e9a95f17522e14d74160ecd07865042f"
+git_commit = "e4d3e0cdea5c0ff0df1e988820ebc8177f2e3774"
+sha256 = "161c0d4b842053c7fa909654b69dc81c1d54ee1cc226c2435e2629a1f4977dde"

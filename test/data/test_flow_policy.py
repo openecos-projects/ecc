@@ -8,6 +8,7 @@ from chipcompiler.data.types import (
     ADVISORY_FLOW_STEPS,
     FLOW_STEP_CATEGORIES,
     FLOW_STEP_POLICIES,
+    PlacementLegality,
     SkippableStepEnum,
     StepEnum,
     flow_step_policy,
@@ -28,10 +29,23 @@ def test_only_a_canonical_inserted_step_has_the_lec_policy():
         lec,
         lec,
     ]
+    assert flow_step_policy("lec@timing_optimization", allow_legacy=True) == lec
     # lec@ must be followed by a step an LEC can be inserted after.
     for name in ("lec@bogus", "lec@filler", "lec@", "lec@timing optimization", "lec@CTS"):
         with pytest.raises(ValueError, match="no flow policy registered"):
             flow_step_policy(name)
+
+
+def test_cts_legality_depends_on_the_recorded_engine():
+    assert flow_step_policy("cts", tool="placeopt").legality == PlacementLegality.LEGALIZED
+    assert flow_step_policy("cts", tool="ecc", allow_legacy=True).legality == (
+        PlacementLegality.NEEDS_LEGALIZATION
+    )
+    assert (
+        flow_step_policy("legalization", allow_legacy=True).legality == PlacementLegality.LEGALIZED
+    )
+    with pytest.raises(ValueError, match="retired flow step 'legalization'.*'cts'"):
+        flow_step_policy("legalization")
 
 
 def test_category_and_advisory_views_derive_from_the_policy_table():

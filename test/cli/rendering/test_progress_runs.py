@@ -224,7 +224,7 @@ class TestFreshRunProgress:
 
         flow = _make_flow(
             _make_ws(str(tmp_path)),
-            [_make_step("placement", "dreamplace", str(log_file))],
+            [_make_step("placement", "placeopt", str(log_file))],
             fake_run_step,
         )
 
@@ -237,17 +237,17 @@ class TestFreshRunProgress:
         step_log = log_file.read_text()
 
         assert result is True
-        assert "> placement (dreamplace)\n" in terminal
+        assert "> placement (placeopt)\n" in terminal
         assert "Plotting array maps: 57%" in terminal
-        assert "+ placement (dreamplace)" in terminal
+        assert "+ placement (placeopt)" in terminal
         assert "after progress stdout" in captured.out
         assert "after progress stderr" in captured.err
 
         assert "raw tool stdout" in step_log
         assert "Plotting array maps: 57%" in step_log
-        assert "> placement (dreamplace)" not in step_log
+        assert "> placement (placeopt)" not in step_log
         assert "log: waiting for log..." not in step_log
-        assert "+ placement (dreamplace)" not in step_log
+        assert "+ placement (placeopt)" not in step_log
         assert "after progress stdout" not in step_log
         assert "after progress stderr" not in step_log
 

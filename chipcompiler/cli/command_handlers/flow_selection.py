@@ -209,10 +209,8 @@ def project_selection(
     from chipcompiler.cli.project import effective_config
 
     inspect = disclosure_cmd(command, ctx.project)
-    if ctx.config_error:
-        return CommandResult.err(
-            [error_record("config_error", reason=ctx.config_error, inspect=inspect)]
-        )
+    if reason := ctx.config_read_error:
+        return CommandResult.err([error_record("config_error", reason=reason, inspect=inspect)])
     cfg = ctx.config
     if ctx.project_state == "manifest" and not ctx.manifest_error:
         resolved = effective_config.resolve_effective_config(ctx, ctx.run_id, cfg)

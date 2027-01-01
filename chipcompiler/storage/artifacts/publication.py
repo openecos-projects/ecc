@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from chipcompiler.data.types import StepEnum
 from chipcompiler.utility import json_write
 from chipcompiler.utility.compressed_io import compress_file_atomic, move_file_atomic
 from chipcompiler.utility.route_guide import layer_directions
@@ -58,7 +59,7 @@ def publish_step_artifacts(step) -> None:
     feature = root / "feature"
     if feature.is_symlink() or (root / "log").is_symlink():
         raise ValueError("Cannot publish step artifacts through symlinked directories")
-    if step.name in {"placement", "diff_sizing", "diff_buffering", "diff_opt"}:
+    if step.name in {StepEnum.MACRO_PLACEMENT, StepEnum.PLACEMENT, StepEnum.CTS, StepEnum.ROUTING}:
         for path in data.rglob("*.json"):
             if any(path.match(pattern) for pattern in _DEBUG):
                 target = feature / "debug" / path.relative_to(data)

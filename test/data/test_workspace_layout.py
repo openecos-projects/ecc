@@ -76,11 +76,11 @@ def test_data_supports_dynamic_step_keyed_directories():
     # ecc data holds per-step working dirs keyed by StepEnum values (some with
     # spaces) in an explicit `steps` mapping; workdir_for falls back to `dir`.
     step = EccStep(
-        name="timing_optimization",
-        data=EccData(dir=Path("/data"), steps={"timing_optimization": Path("/data/to")}),
+        name="routing",
+        data=EccData(dir=Path("/data"), steps={"routing": Path("/data/rt")}),
     )
-    assert step.data.steps["timing_optimization"] == Path("/data/to")
-    assert step.data.workdir_for("timing_optimization") == Path("/data/to")
+    assert step.data.steps["routing"] == Path("/data/rt")
+    assert step.data.workdir_for("routing") == Path("/data/rt")
     assert step.data.workdir_for("unknown step") == Path("/data")
     assert step.data.dir == Path("/data")
 
@@ -127,10 +127,10 @@ def test_group_to_dict_renames_def_and_drops_unset_inherited_fields():
 
 
 def test_group_to_dict_flattens_data_steps_and_projects_nested_sta():
-    data = EccData(dir=Path("/d"), steps={"timing_optimization": Path("/d/to")})
+    data = EccData(dir=Path("/d"), steps={"routing": Path("/d/rt")})
     projected = step_group_to_dict(data)
     # per-step dirs are flattened to top-level keys; "steps" itself is dropped.
-    assert projected == {"dir": Path("/d"), "timing_optimization": Path("/d/to")}
+    assert projected == {"dir": Path("/d"), "routing": Path("/d/rt")}
 
     report = EccReport(dir=Path("/r"), sta={"dir": Path("/r/sta")})
     projected = step_group_to_dict(report)
@@ -210,20 +210,27 @@ def test_log_projection_ecc_shape_has_no_sizer_keys(tmp_path):
     )
 
 
-def test_log_projection_sizer_shape_includes_sizer_script_keys(tmp_path):
-    from chipcompiler.tools.ecc_sizer import builder as sizer_builder
+@pytest.mark.parametrize("name", ["placement", "cts", "routing"])
+def test_placeopt_log_projection_uses_the_ecc_layout(tmp_path, name):
+    from chipcompiler.tools.ecc_placeopt import builder
 
     workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd", top_module="gcd"))
-    step = sizer_builder.build_step(
-        workspace, "timing_optimization", tmp_path / "i.def", tmp_path / "i.v"
-    )
-    keys = _shape_keys(step)
-    # sizer is the only shape that populates sizer_env/sizer_cmd and the
-    # hold-pass sizer_hold_env/sizer_hold_cmd.
-    assert keys["script"] == sorted(
-        ["dir", "main", "sizer_env", "sizer_cmd", "sizer_hold_env", "sizer_hold_cmd"]
-    )
+    inputs = (workspace, name, tmp_path / "i.def", tmp_path / "i.v")
+    step = builder.build_step(*inputs)
+    assert _shape_keys(step) == _shape_keys(ecc_builder.build_step(*inputs))
+    assert step.tool == "placeopt"
     assert isinstance(step.output.db, Path)
+
+
+def test_legacy_sizer_script_paths_remain_visible_in_logs(tmp_path):
+    from chipcompiler.data.workspace.layout import EccScript
+
+    paths = {
+        name: tmp_path / name
+        for name in ("sizer_env", "sizer_cmd", "sizer_hold_env", "sizer_hold_cmd")
+    }
+    script = EccScript(dir=tmp_path, main=tmp_path / "main", **paths)
+    assert step_group_to_dict(script) == {"dir": tmp_path, "main": tmp_path / "main", **paths}
 
 
 class _CapturingLogger(Logger):

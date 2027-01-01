@@ -373,7 +373,7 @@ def _remove_resolved_path(paths: list[str], resolved_target: str) -> list[str]:
 
 
 def sync_bondpad_libraries(workspace: "Workspace", *, write_sdc: bool = False) -> None:
-    """Derive DB and DreamPlace LEF lists cleanly for native bondpad placement.
+    """Derive DB and PlaceOpt LEF lists cleanly for native bondpad placement.
 
     Preserves explicit ``config_overrides`` LEF lists and explicit user-supplied
     bondpad LEFs, appends ``pdk.bondpad_lef`` idempotently when native placement
@@ -384,7 +384,7 @@ def sync_bondpad_libraries(workspace: "Workspace", *, write_sdc: bool = False) -
     native_enabled, _ = read_native_bondpad_settings(fp_path, strict=False)
     overrides = workspace.parameters.data.get("config_overrides", {})
     db_override_lefs = _override_str_list(overrides, "db", "INPUT", "lef_paths")
-    dp_override_lefs = _override_str_list(overrides, "dreamplace", "lef_input")
+    dp_override_lefs = _override_str_list(overrides, "placeopt", "lef_input")
 
     prev_auto = recorded_auto_bondpad_lef(workspace.directory)
     base_lefs = [str(path) for path in workspace.pdk.lefs]
@@ -417,7 +417,7 @@ def sync_bondpad_libraries(workspace: "Workspace", *, write_sdc: bool = False) -
         if not json_write(db_path, db_cfg):
             raise OSError(f"Failed to write DB config: {db_path}")
 
-    dp_path = workspace.config.get("dreamplace")
+    dp_path = workspace.config.get("placeopt")
     if dp_path and Path(dp_path).is_file():
         dp_cfg = json_read(dp_path)
         if isinstance(dp_cfg, dict):
@@ -430,6 +430,6 @@ def sync_bondpad_libraries(workspace: "Workspace", *, write_sdc: bool = False) -
                 _append_unique_path(dp_lefs, bondpad_lef)
             dp_cfg["lef_input"] = dp_lefs
             if not json_write(dp_path, dp_cfg):
-                raise OSError(f"Failed to write DreamPlace config: {dp_path}")
+                raise OSError(f"Failed to write PlaceOpt config: {dp_path}")
 
     set_recorded_auto_bondpad_lef(workspace.directory, auto_injected)

@@ -48,6 +48,13 @@ def test_a_parameter_invalidates_from_the_first_step_reading_its_field():
         "timing_opt.placement_wire_rc_corner",
         "timing_opt.placement_wire_resistance_ohm_per_um",
         "timing_opt.placement_wire_capacitance_pf_per_um",
+        "placeopt.phase2_engine",
+        "placeopt.phase2_max_cones",
+        "placeopt.enable_two_tier_hfn",
+        "placeopt.cone_opt_windows",
+        "placeopt.cone_opt_area_budget",
+        "placeopt.dr_mode",
+        "placeopt.enable_wcl_setup_guard",
     )
 
     assert {param: workspace_param_step(lookup_schema(param), workspace) for param in params} == {
@@ -55,18 +62,24 @@ def test_a_parameter_invalidates_from_the_first_step_reading_its_field():
         "route.RT.-thread_number": "routing",
         # iFP uses routing bounds for macro protection.
         "route.top_layer": "macro_placement",
-        # Timing-driven placement reads the STA liberty tables.
+        # PlaceOpt reads the whole STA and optimization configs from placement.
         "sta.liberty": "placement",
-        # Only final STA reads max_parallel_corners and output_sdf.
-        "sta.max_parallel_corners": "sta",
-        "sta.output_sdf": "sta",
-        # Unified placement reads setup-stage Sizer settings while hold settings start at CTS.
+        "sta.max_parallel_corners": "placement",
+        "sta.output_sdf": "placement",
         "timing_opt.vt_suffixes": "placement",
         "timing_opt.setup_global_routing_rc": "placement",
-        "timing_opt.hold_margin": "cts",
-        "timing_opt.hold_rc_mode": "cts",
-        "timing_opt.global_routing_rc": "cts",
-        "timing_opt.placement_wire_rc_corner": "cts",
-        "timing_opt.placement_wire_resistance_ohm_per_um": "cts",
-        "timing_opt.placement_wire_capacitance_pf_per_um": "cts",
+        "timing_opt.hold_margin": "placement",
+        "timing_opt.hold_rc_mode": "placement",
+        "timing_opt.global_routing_rc": "placement",
+        "timing_opt.placement_wire_rc_corner": "placement",
+        "timing_opt.placement_wire_resistance_ohm_per_um": "placement",
+        "timing_opt.placement_wire_capacitance_pf_per_um": "placement",
+        "placeopt.phase2_engine": "placement",
+        "placeopt.phase2_max_cones": "placement",
+        "placeopt.enable_two_tier_hfn": "placement",
+        "placeopt.cone_opt_windows": "placement",
+        "placeopt.cone_opt_area_budget": "placement",
+        # DR mode and the cold-corner guard affect routing only.
+        "placeopt.dr_mode": "routing",
+        "placeopt.enable_wcl_setup_guard": "routing",
     }

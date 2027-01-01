@@ -3,30 +3,13 @@ from pathlib import Path
 
 EXCLUDED_PAYLOAD_PREFIXES = (
     "chipcompiler/thirdparty/ecc-tools",
-    "chipcompiler/thirdparty/ecc-sizer",
-    "chipcompiler/thirdparty/ecc-dreamplace/test",
-    "chipcompiler/thirdparty/ecc-dreamplace/docs",
-    "chipcompiler/thirdparty/ecc-dreamplace/build",
-    "thirdparty/ecc-dreamplace/test",
-    "thirdparty/ecc-dreamplace/docs",
-    "thirdparty/ecc-dreamplace/build",
-    "chipcompiler/tools/ecc_dreamplace/dreamplace/test",
-    "chipcompiler/tools/ecc_dreamplace/dreamplace/unittest",
-    "chipcompiler/tools/ecc_dreamplace/dreamplace/benchmarks",
-    "torch/test",
-    "torch/testing/_internal",
+    "chipcompiler/thirdparty/ecc-placeopt",
 )
 
 #: Agent instruction files sit beside the code they describe and never ship.
 EXCLUDED_PAYLOAD_NAMES = ("AGENTS.md",)
 
-EXCLUDED_HIDDENIMPORT_PREFIXES = (
-    "torch.distributed._shard.checkpoint",
-    "torch.distributed._sharded_tensor",
-    "torch.distributed._sharding_spec",
-    "torch.testing._internal",
-    "torch.test",
-)
+EXCLUDED_HIDDENIMPORT_PREFIXES: tuple[str, ...] = ()
 
 REQUIRED_RUNTIME_BINARY_PREFIXES = ("ecc_tools_bin/ecc_py",)
 
@@ -90,6 +73,11 @@ def payload_is_excluded(item):
         normalized_destination.startswith(prefix) for prefix in REQUIRED_RUNTIME_BINARY_PREFIXES
     ):
         return False
+
+    if isinstance(item, (tuple, list)) and len(item) == 3 and item[2] == "PYMODULE":
+        module_name = normalized_destination.removesuffix(".py").replace("/", ".")
+        if hiddenimport_is_excluded(module_name):
+            return True
 
     paths = item[:2] if isinstance(item, (tuple, list)) else (item,)
     if any(Path(str(path).replace("\\", "/")).name in EXCLUDED_PAYLOAD_NAMES for path in paths):
