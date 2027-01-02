@@ -20,7 +20,7 @@ classifiers = [
   "Programming Language :: Python :: 3.14",
 ]
 dependencies = [
-  "ecc-tools-bin==0.2.0a2.post1",
+  "ecc-tools-bin==0.2.0a2.post2",
   "fastapi>=0.109",
   "klayout>=0.30.2",
   "matplotlib>=3.4",
