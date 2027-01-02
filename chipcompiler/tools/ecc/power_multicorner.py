@@ -320,11 +320,11 @@ def run_multicorner_power_analysis(
     data_root = Path(step.data.dir) if step.data.dir else Path(power_data_dir).parent
     pw_corners_root = data_root / "pw_corners"
     # Replay owns its spatial power evidence even when layout snapshots are disabled.
+    from chipcompiler.replay.settings import active_capture_dir
+
     geometry_dir = step.output.dir / "geometry" if step.output.dir else step.output.geometry
     replay_geometry_dir = (
-        str(geometry_dir / "power")
-        if geometry_dir and os.environ.get("ECC_REPLAY_CAPTURE_DIR")
-        else ""
+        str(geometry_dir / "power") if geometry_dir and active_capture_dir() else ""
     )
     nominal_index = signoff_items.index(nominal_item)
     jobs = _prepare_power_jobs(

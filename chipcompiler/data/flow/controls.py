@@ -1,6 +1,9 @@
 """Projection of workspace-level output controls into ``home/flow.json``."""
 
+import os
 from copy import deepcopy
+
+from chipcompiler.utility.env import env_flag
 
 from .document import FlowDocument
 
@@ -8,6 +11,30 @@ OPTIONS_KEY = "options"
 GEOMETRY_KEY = "geometry"
 SNAPSHOT_KEY = "snapshot"
 CLOCK_TREE_KEY = "clock_tree"
+ENV_DISABLE_REPLAY = "ECC_DISABLE_REPLAY"
+
+
+def replay_disabled_by_env() -> bool:
+    """Return True when Replay capture is explicitly disabled by environment."""
+    return env_flag(ENV_DISABLE_REPLAY) is True
+
+
+def replay_requested(workspace) -> bool:
+    """Read the canonical ``replay.enabled`` parameter with env/headless gating.
+
+    Missing means enabled unless ``ECC_DISABLE_REPLAY`` is set or headless
+    geometry mode is active without an explicit ``replay.enabled`` override.
+    """
+    data = workspace.parameters.data.get("replay", {})
+    explicit = isinstance(data, dict) and "enabled" in data
+    enabled = data.get("enabled", True) if isinstance(data, dict) else None
+    if type(enabled) is not bool:
+        raise ValueError("replay.enabled must be a boolean")
+    if replay_disabled_by_env():
+        return False
+    if not explicit and os.environ.get("ECC_GEOMETRY_MODE") == "headless":
+        return False
+    return enabled
 
 
 def geometry_snapshot_requested(workspace) -> bool:
@@ -72,9 +99,45 @@ def project_flow_options(workspace) -> bool:
     return changed
 
 
-def keep_step_data(workspace) -> bool:
-    import os
+def filler_clock_tree_capture_requested(workspace) -> bool:
+    """Return whether filler should run TYPICAL-25C RCX+iSTA for clock-tree visualization."""
+    if not clock_tree_requested(workspace):
+        return False
+    override = env_flag("ECC_SKIP_FILLER_CLOCK_TREE")
+    if override is not None:
+        return not override
+    if os.environ.get("ECC_GEOMETRY_MODE") == "headless":
+        return False
+    if skip_display_plots_requested(workspace):
+        return False
+    try:
+        if not replay_requested(workspace):
+            return False
+    except ValueError:
+        pass
+    return True
 
+
+def synthesis_power_requested(workspace) -> bool:
+    """Return whether post-synthesis STA should run optional iPW power estimation."""
+    override = env_flag("ECC_SKIP_SYNTH_POWER")
+    if override is not None:
+        return not override
+    data = getattr(getattr(workspace, "parameters", None), "data", {})
+    synth = data.get("synthesis")
+    if isinstance(synth, dict) and isinstance(synth.get("estimate_power"), bool):
+        return synth["estimate_power"]
+    if os.environ.get("ECC_GEOMETRY_MODE") == "headless":
+        return False
+    return not skip_display_plots_requested(workspace)
+
+
+def synthesis_output_sdf_requested() -> bool:
+    """Post-synthesis SDF has no parasitics or downstream consumer; disabled by default."""
+    return env_flag("ECC_SYNTH_OUTPUT_SDF") is True
+
+
+def keep_step_data(workspace) -> bool:
     if os.environ.get("ECC_KEEP_STEP_DATA") == "1":
         return True
     data = getattr(getattr(workspace, "parameters", None), "data", {})

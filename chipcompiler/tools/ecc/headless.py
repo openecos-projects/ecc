@@ -15,8 +15,14 @@ def headless_requested() -> bool:
     mode = os.environ.get("ECC_GEOMETRY_MODE", "eager")
     if mode not in ("eager", "headless"):
         raise ValueError(f"Invalid ECC_GEOMETRY_MODE={mode!r}; expected eager or headless")
+    if mode != "headless":
+        return False
+    from chipcompiler.replay.settings import replay_disabled_by_env
+
+    if replay_disabled_by_env():
+        return True
     # Replay freezes the shared manifest before a viewer can materialize it.
-    return mode == "headless" and not (
+    return not (
         os.environ.get("ECC_REPLAY_SHARED_GEOMETRY") == "1"
         or os.environ.get("ECC_REPLAY_CAPTURE_DIR")
     )

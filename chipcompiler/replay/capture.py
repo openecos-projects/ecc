@@ -12,6 +12,7 @@ from chipcompiler.data.types import inserted_step_kind
 from chipcompiler.replay import operations
 from chipcompiler.replay.publish import UNCHANGED_LAYOUT, publish
 from chipcompiler.replay.settings import SUPPORTED as SUPPORTED
+from chipcompiler.replay.settings import active_capture_dir, replay_disabled_by_env
 from chipcompiler.replay.settings import read_settings as read_settings
 from chipcompiler.replay.storage import atomic_json, read_pointer, replay_root, update_pointer
 
@@ -30,7 +31,7 @@ def capture_placement_result(
     workspace, step, ecc_module, native: operations.NativeCapture | None = None
 ) -> None:
     """Finalize terminal Place Replay without invoking routing/map evaluation."""
-    directory = os.environ.get("ECC_REPLAY_CAPTURE_DIR")
+    directory = active_capture_dir()
     if not directory:
         return
     capture = Path(directory)
@@ -76,7 +77,7 @@ def capture_placement_result(
 
 def capture_subflow(name: str, state: str) -> None:
     """Timestamp the real runner boundary, including stages without geometry changes."""
-    directory = os.environ.get("ECC_REPLAY_CAPTURE_DIR")
+    directory = active_capture_dir()
     if not directory:
         return
     try:
@@ -99,7 +100,7 @@ def capture_native(
     force_full: bool = False,
 ) -> None:
     """Capture the actual loaded/committed database, including no-op macro steps."""
-    directory = os.environ.get("ECC_REPLAY_CAPTURE_DIR")
+    directory = active_capture_dir()
     if not directory:
         return
     path = Path(directory)
@@ -131,7 +132,7 @@ def capture_step_database(
     workspace, step, *, final: bool = False, create_db_engine: operations.OpenDatabase | None = None
 ) -> None:
     """Load a real input or committed DEF through ECC for tools outside ECC's runner."""
-    directory = os.environ.get("ECC_REPLAY_CAPTURE_DIR")
+    directory = active_capture_dir()
     if not directory:
         return
     from chipcompiler.data.workspace.layout import StepInput
@@ -164,7 +165,7 @@ def capture_step_database(
 
 
 def anchor_native_capture() -> str | None:
-    if not os.environ.get("ECC_REPLAY_CAPTURE_DIR"):
+    if not active_capture_dir():
         return None
     try:
         offset = str(time.monotonic_ns() - int(os.environ["ECC_REPLAY_START_NS"]))
@@ -212,6 +213,8 @@ def capture_step(
 
             if not managed_by_parent:
                 attempt = prepare(workspace, step)
+            elif replay_disabled_by_env():
+                attempt = None
             enabled = attempt is not None and root is not None
             if attempt is not None and root is not None:
                 if read_pointer(root).get("attempt_id") != attempt:

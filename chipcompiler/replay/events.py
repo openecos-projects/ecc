@@ -7,6 +7,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from chipcompiler.replay.settings import active_capture_dir
 from chipcompiler.replay.storage import atomic_json
 
 _sequence = itertools.count()
@@ -25,7 +26,7 @@ def suspend_capture():
 
 
 def analysis_event(phase: str, subflow: str, metrics: dict | None = None) -> None:
-    directory = os.environ.get("ECC_REPLAY_CAPTURE_DIR")
+    directory = active_capture_dir()
     if not directory:
         return
     try:
@@ -53,7 +54,7 @@ def analysis_event(phase: str, subflow: str, metrics: dict | None = None) -> Non
 @contextmanager
 def export_phase(kind: str, path: str):
     """Observe an existing export without changing its execution or validation."""
-    enabled = bool(os.environ.get("ECC_REPLAY_CAPTURE_DIR"))
+    enabled = bool(active_capture_dir())
     if enabled:
         analysis_event(f"{kind}_export_started", "run harden")
     try:

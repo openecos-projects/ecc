@@ -24,6 +24,10 @@ proc replay_write_json {path payload} {
 
 proc replay_logical {phase} {
   global replay_sequence replay_start_us
+  if {[info exists ::env(ECC_DISABLE_REPLAY)]
+      && [string tolower [string trim $::env(ECC_DISABLE_REPLAY)]] in {1 true yes on}} {
+    return
+  }
   if {![info exists ::env(ECC_REPLAY_CAPTURE_DIR)] || $::env(ECC_REPLAY_CAPTURE_DIR) eq ""} { return }
   if {[catch {
     set directory [file join $::env(ECC_REPLAY_CAPTURE_DIR) logical]

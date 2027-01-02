@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 import logging
 import os
+import re
 import subprocess
 import zlib
 from pathlib import Path
@@ -42,6 +43,43 @@ def _finalize_gzip_netlist(netlist: str | Path | None) -> None:
         compress_file_atomic(staged, target, remove_source=True)
 
 
+_SCAN_CHUNK_BYTES = 1 << 20
+_FAST_STRIP_RE = re.compile(
+    r'\\\S+|//[^\n]*|/\*[^*]*(?:\*(?!/)[^*]*)*\*/|"(?:\\(?:\r\n|[\s\S])|[^"\\\n])*"'
+)
+_FAST_CODE_RE = re.compile(r'//[^\n]*|/\*|"|\\\S*|(?<![\w$])(?:module|endmodule)(?![\w$])')
+_PENDING_MOD_RE = re.compile(r'//[^\n]*|/\*|"|\\(\S*)|([\w$]+)')
+_STRING_RE = re.compile(r'\\(?:\r\n|[\s\S])|["\n]')
+
+
+def _iter_scan_chunks(stream):
+    """Yield line-aligned chunks so tokens and escape sequences never split across chunks."""
+    read = getattr(stream, "read", None)
+    readline = getattr(stream, "readline", None)
+    if callable(read) and callable(readline):
+        while True:
+            chunk = read(_SCAN_CHUNK_BYTES)
+            if not chunk:
+                break
+            if not chunk.endswith("\n"):
+                tail = readline()
+                if tail:
+                    chunk += tail
+            yield chunk
+        return
+    batch: list[str] = []
+    size = 0
+    for line in stream:
+        batch.append(line)
+        size += len(line)
+        if size >= _SCAN_CHUNK_BYTES and line.endswith("\n"):
+            yield "".join(batch)
+            batch.clear()
+            size = 0
+    if batch:
+        yield "".join(batch)
+
+
 def _scan_verilog_netlist(
     stream,
     *,
@@ -50,11 +88,11 @@ def _scan_verilog_netlist(
     """Full-stream Verilog lexical scanner for netlist completeness verification (P1-14 / R6-14).
 
     Handles escaped identifiers (`\\foo.endmodule `, `\\foo.module `, `\\a//b `) BEFORE
-    comment/string
-    scanning, treats `[A-Za-z0-9_$]` as identifier characters (`foo$endmodule`), carries pending
-    `module` declarations across newlines (`module\\ntop;`), tracks all open modules so truncated
-    trailing modules (`module top; endmodule module another;`) fail, and validates terminal lexer
-    state at EOF (rejecting unterminated `/*` block comments or `"` string literals).
+    comment/string scanning, treats `[A-Za-z0-9_$]` as identifier characters (`foo$endmodule`),
+    carries pending `module` declarations across newlines (`module\\ntop;`), tracks all open
+    modules so truncated trailing modules (`module top; endmodule module another;`) fail, and
+    validates terminal lexer state at EOF (rejecting unterminated `/*` block comments or `"`
+    string literals).
     """
     saw_content = False
     matched_top = False
@@ -64,142 +102,105 @@ def _scan_verilog_netlist(
     pending_module_name = False
     in_block_comment = False
     in_string = False
-    str_escape = False
-    str_escape_cr = False
-    in_escaped_ident = False
-    escaped_buf: list[str] = []
-    ident_buf: list[str] = []
     structural_error: str | None = None
 
-    def _on_token(kind: str, text: str) -> None:
-        nonlocal saw_content, matched_top, in_any_module, in_top_module, top_closed
-        nonlocal pending_module_name, structural_error
-        saw_content = True
-        if structural_error is not None:
-            return
-        if pending_module_name:
-            if kind in ("ident", "escaped_ident"):
-                pending_module_name = False
-                if not top or text == top:
-                    matched_top = True
-                    in_top_module = True
-                return
-            structural_error = "malformed module declaration"
-            pending_module_name = False
-            return
-        if kind == "ident" and text == "module":
-            if in_any_module:
-                structural_error = "unclosed module before next module declaration"
-                return
-            in_any_module = True
-            pending_module_name = True
-        elif kind == "ident" and text == "endmodule":
-            if not in_any_module:
-                structural_error = "unexpected endmodule without open module"
-                return
-            in_any_module = False
-            if in_top_module:
-                top_closed = True
-                in_top_module = False
-
-    def _flush_ident() -> None:
-        if ident_buf:
-            tok = "".join(ident_buf)
-            ident_buf.clear()
-            _on_token("ident", tok)
-
-    def _flush_escaped() -> None:
-        if escaped_buf:
-            tok = "".join(escaped_buf)
-            escaped_buf.clear()
-            _on_token("escaped_ident", tok)
-
-    for raw_line in stream:
-        i = 0
-        n = len(raw_line)
-        while i < n:
-            ch = raw_line[i]
+    for buf in _iter_scan_chunks(stream):
+        if saw_content and not (in_block_comment or in_string or pending_module_name):
+            # Strip complete escaped identifiers, comments, and single-line strings in C.
+            # If no unclosed /* or " and no "module" (which also covers "endmodule") remain,
+            # this entire chunk has no state transitions.
+            stripped = _FAST_STRIP_RE.sub(" ", buf)
+            if "/*" not in stripped and '"' not in stripped and "module" not in stripped:
+                continue
+        pos = 0
+        length = len(buf)
+        while pos < length:
             if in_block_comment:
-                end = raw_line.find("*/", i)
+                end = buf.find("*/", pos)
                 if end == -1:
-                    break
-                in_block_comment = False
-                i = end + 2
+                    pos = length
+                else:
+                    in_block_comment = False
+                    pos = end + 2
                 continue
             if in_string:
-                if str_escape_cr:
-                    str_escape_cr = False
-                    if ch == "\n":
-                        i += 1
-                        continue
-                if str_escape:
-                    str_escape = False
-                    if ch == "\r":
-                        str_escape_cr = True
-                    i += 1
+                match = _STRING_RE.search(buf, pos)
+                if match is None:
+                    pos = length
                     continue
-                if ch == "\\":
-                    str_escape = True
-                    i += 1
-                    continue
-                if ch == '"':
+                tok = match.group(0)
+                pos = match.end()
+                if tok == '"':
                     in_string = False
-                    i += 1
-                    continue
-                if ch == "\n":
+                elif tok == "\n":
                     structural_error = structural_error or "unterminated string literal"
                     in_string = False
-                    i += 1
+                continue
+            if pending_module_name:
+                match = _PENDING_MOD_RE.search(buf, pos)
+                if match is None:
+                    pos = length
                     continue
-                i += 1
-                continue
-            if in_escaped_ident:
-                if ch.isspace():
-                    in_escaped_ident = False
-                    _flush_escaped()
-                else:
-                    escaped_buf.append(ch)
-                i += 1
-                continue
-            if ch == "\\":
-                _flush_ident()
-                in_escaped_ident = True
-                escaped_buf.clear()
-                i += 1
-                continue
-            if ch == "/" and i + 1 < n:
-                nxt = raw_line[i + 1]
-                if nxt == "/":
-                    _flush_ident()
-                    break
-                if nxt == "*":
-                    _flush_ident()
+                pos = match.end()
+                tok = match.group(0)
+                if tok.startswith("//"):
+                    continue
+                if tok == "/*":
                     in_block_comment = True
-                    i += 2
                     continue
-            if ch == '"':
-                _flush_ident()
+                if tok == '"':
+                    in_string = True
+                    continue
+                ident = match.group(1) if match.group(1) is not None else match.group(2)
+                if not ident:
+                    continue
+                pending_module_name = False
+                if structural_error is None and (not top or ident == top):
+                    matched_top = True
+                    in_top_module = True
+                continue
+
+            match = _FAST_CODE_RE.search(buf, pos)
+            if match is None:
+                if not saw_content and buf[pos:].strip():
+                    saw_content = True
+                pos = length
+                continue
+            if not saw_content and buf[pos : match.start()].strip():
+                saw_content = True
+            tok = match.group(0)
+            pos = match.end()
+            if tok.startswith("//"):
+                continue
+            if tok == "/*":
+                in_block_comment = True
+                continue
+            if tok == '"':
                 in_string = True
                 saw_content = True
-                i += 1
                 continue
-            if ch.isalnum() or ch in ("_", "$"):
-                ident_buf.append(ch)
-                i += 1
+            if tok[0] == "\\":
+                if len(tok) > 1:
+                    saw_content = True
                 continue
-            _flush_ident()
-            if not ch.isspace():
-                saw_content = True
-            i += 1
-        if in_escaped_ident:
-            # Escaped identifier ended at EOF without trailing whitespace on this line
-            # (only flush at EOF below if stream ends; if line ended with \n, space above flushed
-            # it).
-            pass
-    _flush_ident()
-    if in_escaped_ident:
-        in_escaped_ident = False
-        _flush_escaped()
+            saw_content = True
+            if structural_error is not None:
+                continue
+            if tok == "module":
+                if in_any_module:
+                    structural_error = "unclosed module before next module declaration"
+                else:
+                    in_any_module = True
+                    pending_module_name = True
+            else:
+                if not in_any_module:
+                    structural_error = "unexpected endmodule without open module"
+                else:
+                    in_any_module = False
+                    if in_top_module:
+                        top_closed = True
+                        in_top_module = False
+
     if in_block_comment:
         structural_error = structural_error or "unterminated block comment"
     if in_string:
@@ -209,11 +210,14 @@ def _scan_verilog_netlist(
     return saw_content, matched_top, top_closed, in_any_module, structural_error
 
 
-def _output_netlist_error(workspace: Workspace, netlist: str | Path) -> str | None:
+def _output_netlist_error(
+    workspace: Workspace, netlist: str | Path, *, source_path: str | Path | None = None
+) -> str | None:
     """Return an error if *netlist* is empty, unreadable, truncated, or lacks the top module."""
     top = workspace.design.top_module or workspace.design.name
+    read_path = source_path if source_path is not None else netlist
     try:
-        with open_text_maybe_gzip(netlist, errors="replace") as stream:
+        with open_text_maybe_gzip(read_path, errors="replace") as stream:
             saw_content, matched_top, top_closed, _in_any, structural_error = _scan_verilog_netlist(
                 stream, top=top
             )
@@ -235,13 +239,18 @@ def _output_netlist_error(workspace: Workspace, netlist: str | Path) -> str | No
 def _run_ecc_synthesis_sta(workspace: Workspace, step: YosysStep, ecc_module=None) -> bool:
     """Run optional ECC STA without making ECC a Yosys import dependency."""
     try:
+        from chipcompiler.data.flow.controls import (
+            synthesis_output_sdf_requested,
+            synthesis_power_requested,
+        )
         from chipcompiler.tools.ecc.runner import run_sta_without_spef
 
         return run_sta_without_spef(
             workspace=workspace,
             step=step,
             ecc_module=ecc_module,
-            estimate_power=True,
+            output_sdf=synthesis_output_sdf_requested(),
+            estimate_power=synthesis_power_requested(workspace),
         )
     except Exception as exc:
         workspace.logger.warning(
@@ -373,6 +382,7 @@ def finish_synthesis(
         logger.error("Missing synthesis output netlist path")
         return False
 
+    scanned_paths: set[Path] = set()
     for label, target_netlist in (
         ("main netlist", step.output.verilog),
         ("golden netlist", step.output.golden_verilog),
@@ -380,14 +390,27 @@ def finish_synthesis(
     ):
         if not target_netlist:
             continue
-        _finalize_gzip_netlist(target_netlist)
-        netlist_error = _output_netlist_error(workspace, target_netlist)
+        target_path = Path(target_netlist)
+        resolved = target_path.resolve()
+        if resolved in scanned_paths:
+            continue
+        staged = Path(f"{target_path}.tmp") if target_path.suffix == ".gz" else None
+        if staged is not None and staged.is_file():
+            # Scan the staged plain netlist before compressing so we avoid
+            # decompressing the full gzip stream back right after writing it.
+            netlist_error = _output_netlist_error(workspace, target_netlist, source_path=staged)
+            if not netlist_error:
+                _finalize_gzip_netlist(target_netlist)
+        else:
+            _finalize_gzip_netlist(target_netlist)
+            netlist_error = _output_netlist_error(workspace, target_netlist)
         if netlist_error:
             with open(log_path, "a") as log_file:
                 log_file.write(f"ERROR ({label}): {netlist_error}\n")
             sub_flow.update_step(step_name="run yosys", state=StateEnum.Invalid)
             logger.error("%s (%s)", netlist_error, label)
             return False
+        scanned_paths.add(resolved)
 
     clock_problems = missing_clock_ports(workspace, step.output.verilog)
     if clock_problems:

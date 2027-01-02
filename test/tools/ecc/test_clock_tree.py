@@ -350,3 +350,51 @@ def test_clock_tree_config_narrows_the_execution_copy_only(tmp_path):
     path.write_text(json.dumps(formal))
     with pytest.raises(ClockTreeCaptureError, match="25"):
         _prepare_rcx_config(workspace, scratch)
+
+
+@pytest.mark.parametrize(
+    ("env", "params", "expected"),
+    [
+        ({}, {"geometry": {"clock_tree": True}}, True),
+        ({"ECC_SKIP_FILLER_CLOCK_TREE": "1"}, {"geometry": {"clock_tree": True}}, False),
+        ({"ECC_GEOMETRY_MODE": "headless"}, {"geometry": {"clock_tree": True}}, False),
+        ({"ECC_DISABLE_REPLAY": "1"}, {"geometry": {"clock_tree": True}}, False),
+        (
+            {},
+            {"geometry": {"clock_tree": True}, "skip_display_plots": True},
+            False,
+        ),
+        (
+            {},
+            {"geometry": {"clock_tree": True}, "replay": {"enabled": False}},
+            False,
+        ),
+        (
+            {"ECC_GEOMETRY_MODE": "headless", "ECC_SKIP_FILLER_CLOCK_TREE": "0"},
+            {"geometry": {"clock_tree": True}},
+            True,
+        ),
+        (
+            {"ECC_DISABLE_REPLAY": "1", "ECC_SKIP_FILLER_CLOCK_TREE": "0"},
+            {"geometry": {"clock_tree": True}},
+            True,
+        ),
+    ],
+)
+def test_filler_clock_tree_capture_gating(tmp_path, monkeypatch, env, params, expected):
+    from chipcompiler.data.flow.controls import filler_clock_tree_capture_requested
+
+    for key in ("ECC_SKIP_FILLER_CLOCK_TREE", "ECC_GEOMETRY_MODE", "ECC_DISABLE_REPLAY"):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+
+    workspace = Workspace(
+        directory=tmp_path,
+        parameters=Parameters(path=tmp_path / "home" / "params.toml", data=params),
+    )
+    step = SimpleNamespace(name=StepEnum.FILLER.value)
+
+    assert filler_clock_tree_capture_requested(workspace) is expected
+    if not expected:
+        assert capture_filler_clock_tree(workspace, step, object()) is None

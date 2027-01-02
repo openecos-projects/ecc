@@ -256,9 +256,15 @@ def _run_ista_clock_graph(
 
 def capture_filler_clock_tree(workspace, step, ecc_module) -> dict[str, Any] | None:
     """Extract TYPICAL parasitics and export iSTA timing for the filler stage."""
-    from chipcompiler.data.flow.controls import keep_step_data
+    from chipcompiler.data.flow.controls import (
+        filler_clock_tree_capture_requested,
+        keep_step_data,
+    )
 
-    if clock_tree_stage_for_step(workspace, step.name) != "filler":
+    if (
+        clock_tree_stage_for_step(workspace, step.name) != "filler"
+        or not filler_clock_tree_capture_requested(workspace)
+    ):
         return None
 
     clock_tree_dir = _clock_tree_dir(workspace, step)

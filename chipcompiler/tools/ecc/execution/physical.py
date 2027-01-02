@@ -329,8 +329,13 @@ def run_filler(
             state=StateEnum.Success if repaired else StateEnum.Imcomplete,
         )
 
+        from chipcompiler.data.flow.controls import filler_clock_tree_capture_requested
+
         clock_tree_graph = None
-        if clock_tree_stage_for_step(workspace, step.name) == "filler":
+        if (
+            clock_tree_stage_for_step(workspace, step.name) == "filler"
+            and filler_clock_tree_capture_requested(workspace)
+        ):
             try:
                 clock_tree_graph = capture_filler_clock_tree(workspace, step, ecc_module)
             except Exception as exc:

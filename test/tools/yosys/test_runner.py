@@ -573,6 +573,76 @@ def test_yosys_synthesis_tcl_always_skips_intermediate_fine_abc():
     assert "synth -noabc -run fine:" in script
     assert "\nsynth -run fine:" not in script
     assert "  synth -run fine:" not in script
+    assert "\ntechmap -map +/techmap.v\n" not in script
+    assert "\nshare\n" not in script
+
+
+@pytest.mark.parametrize(
+    ("text", "top", "expected"),
+    [
+        (
+            "module top; wire \\foo.endmodule ; wire \\a//b ; endmodule\n",
+            "top",
+            (True, True, True, False, None),
+        ),
+        ("module\ntop;\nwire foo$endmodule;\nendmodule\n", "top", (True, True, True, False, None)),
+        ("module \\top ; endmodule\n", "top", (True, True, True, False, None)),
+        (
+            'module top; localparam s = "ok\\\r\nline"; endmodule\n',
+            "top",
+            (True, True, True, False, None),
+        ),
+        (
+            "module top; endmodule module trailing;\n",
+            "top",
+            (True, True, True, True, "truncated module missing endmodule"),
+        ),
+        (
+            "module top; /* unterminated",
+            "top",
+            (True, True, False, True, "unterminated block comment"),
+        ),
+        (
+            'module top; localparam s = "bad\n"; endmodule',
+            "top",
+            (True, True, False, True, "unterminated string literal"),
+        ),
+        ("  // comment only\n/* block */\n", "top", (False, False, False, False, None)),
+    ],
+)
+def test_scan_verilog_netlist_handles_lexical_edge_cases(text, top, expected):
+    import io
+
+    assert runner._scan_verilog_netlist(io.StringIO(text), top=top) == expected
+
+
+def test_run_ecc_synthesis_sta_disables_sdf_by_default_and_gates_power(tmp_path, monkeypatch):
+    from chipcompiler.tools.ecc import runner as ecc_runner
+
+    workspace, step, *_ = _build_workspace_and_step(tmp_path)
+    workspace.logger = Mock()
+    calls = []
+    monkeypatch.setattr(
+        ecc_runner,
+        "run_sta_without_spef",
+        lambda **kwargs: calls.append(kwargs) or True,
+    )
+    for key in ("ECC_SYNTH_OUTPUT_SDF", "ECC_SKIP_SYNTH_POWER", "ECC_GEOMETRY_MODE"):
+        monkeypatch.delenv(key, raising=False)
+
+    assert runner._run_ecc_synthesis_sta(workspace, step) is True
+    assert calls[-1]["output_sdf"] is False
+    assert calls[-1]["estimate_power"] is True
+
+    monkeypatch.setenv("ECC_GEOMETRY_MODE", "headless")
+    assert runner._run_ecc_synthesis_sta(workspace, step) is True
+    assert calls[-1]["estimate_power"] is False
+
+    monkeypatch.setenv("ECC_SKIP_SYNTH_POWER", "0")
+    monkeypatch.setenv("ECC_SYNTH_OUTPUT_SDF", "1")
+    assert runner._run_ecc_synthesis_sta(workspace, step) is True
+    assert calls[-1]["output_sdf"] is True
+    assert calls[-1]["estimate_power"] is True
 
 
 def test_process_managed_tool_runner_mirrors_live_output_and_refuses_symlink(tmp_path):

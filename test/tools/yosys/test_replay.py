@@ -110,3 +110,28 @@ replay_logical failed
     assert json.loads((tmp_path / "logical/000000.json").read_text()) == {"modules": {}}
     assert json.loads((tmp_path / "error.json").read_text()) == {"error": "logical capture failed"}
     assert not list(tmp_path.rglob("*.tmp"))
+
+
+def test_logical_capture_skips_when_disable_env_is_set(tmp_path, monkeypatch):
+    tclsh = shutil.which("tclsh")
+    if tclsh is None:
+        pytest.skip("tclsh unavailable")
+    monkeypatch.setenv("ECC_DISABLE_REPLAY", "1")
+    monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(tmp_path))
+    monkeypatch.setenv(
+        "YOSYS_REPLAY_SCRIPT", str(Path(builder.__file__).parent / "scripts/replay.tcl")
+    )
+    script = tmp_path / "disabled.tcl"
+    script.write_text(
+        r"""
+source $::env(YOSYS_REPLAY_SCRIPT)
+proc yosys {command args} {
+  error "yosys must not be called when ECC_DISABLE_REPLAY=1"
+}
+replay_logical generic_synthesis
+""",
+        encoding="utf-8",
+    )
+    subprocess.run([tclsh, str(script)], check=True, capture_output=True, text=True)
+    assert not (tmp_path / "logical").exists()
+    assert not (tmp_path / "error.json").exists()
