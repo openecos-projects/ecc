@@ -58,7 +58,29 @@ gcd_workspace/
 │   ├── flow.json          # 流程状态文件
 │   ├── params.toml        # 工作区配置文件（设计参数、流程目标）
 │   └── checklist.json     # 检查清单状态
-├── 06_cts_ecc                # CTS 步骤工作空间
+├── config/                # 工作区级工具配置文件
+├── log/
+│   └── gcd.xxxx-01-22_16-05-25 # 全局日志文件
+├── origin/
+│   ├── pre_CTS/
+│   ├── post_CTS/
+│   └── gcd.v              # RTL 源文件
+├── 01_synthesis_yosys/
+│   ...
+│   └── script
+├── 02_pre_floorplan_ecc/
+│   ...
+│   └── script
+├── 03_macro_placement_ecc/
+│   ...
+│   └── script
+├── 04_post_floorplan_ecc/
+│   ...
+│   └── script
+├── 05_placement_placeopt/
+│   ...
+│   └── script
+├── 06_cts_placeopt/       # CTS 步骤工作空间
 │   ├── analysis    # 从指标数据中提取的分析数据文件
 │   ├── data        # 步骤生成的数据文件
 │   ├── feature     # 指标数据特征文件
@@ -66,35 +88,10 @@ gcd_workspace/
 │   ├── output      # 输出产物
 │   ├── report      # 步骤生成的报告
 │   └── script      # 步骤脚本
-├── config/                # 工作区级工具配置文件
-├── 09_filler_ecc
+├── 07_routing_placeopt/
 │   ...
 │   └── script
-├── 07_legalization_dreamplace
-│   ...
-│   └── script
-├── log
-│   └── gcd.xxxx-01-22_16-05-25 # 全局日志文件
-├── 03_macro_placement_ecc
-│   ...
-│   └── script
-├── origin
-│   ├── pre_CTS/
-│   ├── post_CTS/
-│   └── gcd.v              # RTL 源文件
-├── 05_placement_dreamplace
-│   ...
-│   └── script
-├── 04_post_floorplan_ecc
-│   ...
-│   └── script
-├── 02_pre_floorplan_ecc
-│   ...
-│   └── script
-├── 08_routing_ecc
-│   ...
-│   └── script
-└── 01_synthesis_yosys
+└── 08_filler_ecc/
     ...
     └── script
 ```
@@ -111,10 +108,9 @@ if not engine_flow.has_init():
     engine_flow.add_step(step=StepEnum.PRE_FLOORPLAN, tool="ecc", state=StateEnum.Unstart)
     engine_flow.add_step(step=StepEnum.MACRO_PLACEMENT, tool="ecc", state=StateEnum.Unstart)
     engine_flow.add_step(step=StepEnum.POST_FLOORPLAN, tool="ecc", state=StateEnum.Unstart)
-    engine_flow.add_step(step=StepEnum.PLACEMENT, tool="dreamplace", state=StateEnum.Unstart)
-    engine_flow.add_step(step=StepEnum.CTS, tool="ecc", state=StateEnum.Unstart)
-    engine_flow.add_step(step=StepEnum.LEGALIZATION, tool="dreamplace", state=StateEnum.Unstart)
-    engine_flow.add_step(step=StepEnum.ROUTING, tool="ecc", state=StateEnum.Unstart)
+    engine_flow.add_step(step=StepEnum.PLACEMENT, tool="placeopt", state=StateEnum.Unstart)
+    engine_flow.add_step(step=StepEnum.CTS, tool="placeopt", state=StateEnum.Unstart)
+    engine_flow.add_step(step=StepEnum.ROUTING, tool="placeopt", state=StateEnum.Unstart)
     engine_flow.add_step(step=StepEnum.FILLER, tool="ecc", state=StateEnum.Unstart)
 
 # 创建步骤工作空间并运行
@@ -130,25 +126,26 @@ graph LR
     A[synthesis<br/>Yosys] --> B[pre_floorplan<br/>ECC-Tools]
     B --> C[macro_placement<br/>ECC-Tools]
     C --> D[post_floorplan<br/>ECC-Tools]
-    D --> E[placement<br/>DreamPlace]
-    E --> F[cts<br/>ECC-Tools]
-    F --> G[legalization<br/>DreamPlace]
-    G --> H[routing<br/>ECC-Tools]
-    H --> I[filler<br/>ECC-Tools]
+    D --> E[placement<br/>ECC-PlaceOpt]
+    E --> F[cts<br/>ECC-PlaceOpt]
+    F --> G[routing<br/>ECC-PlaceOpt]
+    G --> H[filler<br/>ECC-Tools]
 ```
 
 本例中，`macro_placement` 是第 03 步，工具为 `ecc`。若像教程那样插入 `lec@synthesis`，
 该步骤的目录为 `04_macro_placement_ecc/`。GCD 没有硬宏。对于含硬宏的设计，默认使用原生
-C++ iFP 在 CPU 上进行考虑设计规则（DRC）的解析式摆放，无需 GPU 或 DreamPlace。
-设置 `macro.engine = "dreamplace"` 可选用 DreamPlace 引擎。通过 `ecc macro`、Chip Viewer 或 `ecc.toml`
-设置的 `macro.placements` 非空时，ECC 跳过自动摆放，`post_floorplan` 使用配置的
-halo 和阻挡设置。本例的标准单元布局和合法化使用 DreamPlace。
+C++ iFP（`macro.engine = "ifp"`）在 CPU 上进行考虑设计规则（DRC）的解析式摆放，无需 GPU；
+设置 `macro.engine = "placeopt"` 可选用 ECC-PlaceOpt 进行自动宏摆放。通过 `ecc macro`、
+Chip Viewer 或 `ecc.toml` 设置的 `macro.placements` 非空时，ECC 跳过自动摆放，
+`post_floorplan` 使用配置的 halo 和阻挡设置。本例的标准单元布局、时钟树综合与布线
+（含合法化与时序优化）均使用 `ECC-PlaceOpt`（`tool="placeopt"`）。
 
 随后流程引擎会按顺序执行各步骤，你可以在每个步骤工作空间中查看日志和输出结果。
 
-此示例显式定义了到 filler 为止的自定义流程。完整默认 `rtl2gds` 预设会继续
-执行 `lvs → drc → antenna_check → post_route_lec → rcx → sta → power_analysis → emir → harden`。
-天线步骤只检查和报告，请结合 `antenna_check_ecc/report/antenna_check.rpt` 与原生日志
+此示例显式定义了到 `08_filler_ecc` 为止的 8 步自定义流程。完整默认 17 步 `rtl2gds`
+预设（`v0.2.0-alpha.2.post1`）会继续执行 `lvs → drc → antenna_check → post_route_lec →
+rcx → sta → power_analysis → emir → harden`。
+天线步骤只检查和报告，请结合 `11_antenna_check_ecc/report/antenna_check.rpt` 与原生日志
 确认规则覆盖情况。
 运行 EMIR 前需填写 `config/emir_ecc.json` 中的工艺文件路径。
 已有自定义流程仍保留显式指定的顺序。
