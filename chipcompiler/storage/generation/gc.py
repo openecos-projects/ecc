@@ -29,7 +29,6 @@ from chipcompiler.storage.generation.paths import (
     validate_single_component,
     verify_dir_fd_identity,
 )
-from chipcompiler.storage.generation.reflink import PROJECTABLE_DIRS
 from chipcompiler.storage.generation.tree import rmtree_in_dir_fd, snapshot_tree_inodes
 from chipcompiler.storage.generation.verify import (
     HEAD_NAME,

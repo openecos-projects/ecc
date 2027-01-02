@@ -6,7 +6,6 @@ from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
 from contextlib import suppress
 from pathlib import Path
-from typing import Literal
 
 from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.storage.generation.paths import (

@@ -321,16 +321,18 @@ def test_fork_then_rerun_gc_reclaims_retired_generation_without_affecting_fork(
     assert base_flow.save()
     create_engineering_snapshot(base_ws)
 
-    # Fork ws_cont from ws_base: hardlinks base's projected report/output payload inodes.
+    # Fork ws_cont from ws_base: hardlinks base's projected report/output and generation inodes.
     cont_dir = tmp_path / "ws_cont"
     derive_workspace(base_ws.directory, cont_dir, reset_from_step="pre_floorplan")
     cont_report = cont_dir / first["directory"] / "report/sta.rpt"
+    cont_gen_report = cont_dir / first["directory"] / ".generations/gen1/report/sta.rpt"
     assert cont_report.samefile(commit1.generation_dir / "report/sta.rpt")
-    assert (commit1.generation_dir / "report/sta.rpt").lstat().st_nlink == 3
+    assert cont_gen_report.samefile(cont_report)
+    assert (commit1.generation_dir / "report/sta.rpt").lstat().st_nlink == 4
 
     # Rerun synthesis in ws_base: unlink live hardlinks -> commit gen2 -> update ledger -> GC.
     assert unlink_shared_live_artifacts(base_step_dir) == 2
-    assert (commit1.generation_dir / "report/sta.rpt").lstat().st_nlink == 2
+    assert (commit1.generation_dir / "report/sta.rpt").lstat().st_nlink == 3
     commit2 = _stage_and_commit_payloads(
         base_store,
         "gen2",
@@ -349,9 +351,10 @@ def test_fork_then_rerun_gc_reclaims_retired_generation_without_affecting_fork(
     assert retained == ["gen2"]
     assert not (base_store.generations_root / "gen1").exists()
 
-    # Forked workspace retains full writable content with nlink dropped back to 1.
+    # Forked workspace retains full writable content (live + gen links owned solely by ws_cont).
     assert cont_report.read_bytes() == b"sta_v1"
-    assert cont_report.lstat().st_nlink == 1
+    assert cont_report.lstat().st_nlink == 2
+    assert cont_gen_report.samefile(cont_report)
     assert stat.S_IMODE(cont_report.lstat().st_mode) & 0o600 == 0o600
     assert (cont_dir / first["directory"] / "output/design.v").read_bytes() == b"golden_v1"
 

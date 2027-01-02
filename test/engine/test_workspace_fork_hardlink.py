@@ -18,6 +18,7 @@ from chipcompiler.storage.generation.metadata import ArtifactManifest
 from chipcompiler.storage.generation.nfs import GenerationCommitError
 from chipcompiler.storage.generation.store import GenerationStore
 from chipcompiler.storage.ledger.writer import save_ledger
+from chipcompiler.utility.permissions import default_dir_mode, default_file_mode
 from test.engine import test_workspace_derive as fixtures
 from test.engine.test_workspace_inherited_inputs import _publish
 from test.flow_fixture import publish_response
@@ -59,24 +60,24 @@ def test_only_force_detaches_inherited_step_writes(source_workspace, tmp_path, m
     assert all((parent / path).read_bytes() == b"parent" for path in (*private, shared))
 
 
-def test_writable_generation_payload_resealed_or_rejected_if_modified(source_workspace, tmp_path):
+def test_legacy_readonly_generation_copied_rw_and_tampered_rejected(source_workspace, tmp_path):
     source = source_workspace.directory
     link = _publish(source_workspace)
     assert link.attempt_id is not None
     generation = source / link.step_directory / ".generations" / link.attempt_id
     payload = generation / "output/placed.def.gz"
-    payload.chmod(0o644)
+    payload.chmod(0o444)
 
-    # Restored/pre-0444 payload with intact digest is privately copied and sealed 0444.
+    # Legacy 0o444 payload with intact digest is privately copied and upgraded to user-RW.
     valid_child = derive.derive_workspace(
         source, tmp_path / "child_valid", reset_from_step="routing"
     )
     child_gen = valid_child.directory / link.step_directory / ".generations" / link.attempt_id
     child_payload = child_gen / "output/placed.def.gz"
     assert not child_payload.samefile(payload)
-    assert (child_payload.lstat().st_mode & 0o222) == 0
+    assert stat.S_IMODE(child_payload.lstat().st_mode) & 0o600 == 0o600
     assert child_payload.lstat().st_nlink == 1
-    assert (payload.lstat().st_mode & 0o222) != 0
+    assert stat.S_IMODE(payload.lstat().st_mode) == 0o444
     store = GenerationStore(valid_child.directory / link.step_directory, "cts")
     head = store.read_head()
     assert head is not None
@@ -88,6 +89,7 @@ def test_writable_generation_payload_resealed_or_rejected_if_modified(source_wor
     )
 
     # Modified writable payload is rejected before publication with zero leftovers.
+    payload.chmod(0o644)
     payload.write_bytes(b"tampered")
     bad_target = tmp_path / "child_bad"
     with pytest.raises(WorkspaceLifecycleError) as error:
@@ -147,11 +149,13 @@ def test_copy_prunes_private_and_retired_entries(source_workspace, tmp_path, mon
     ):
         copied = target / path.relative_to(source)
         assert copied.samefile(path) == path.is_file()
-        assert stat.S_IMODE(copied.stat().st_mode) == (0o444 if path.is_file() else 0o555)
+        assert stat.S_IMODE(copied.stat().st_mode) == (
+            default_file_mode() if path.is_file() else default_dir_mode()
+        )
     remove_workspace_copy(target)
     assert not target.exists()
-    assert stat.S_IMODE(generation.stat().st_mode) == 0o555
-    assert stat.S_IMODE((generation / "rsp.json").stat().st_mode) == 0o444
+    assert stat.S_IMODE(generation.stat().st_mode) == default_dir_mode()
+    assert stat.S_IMODE((generation / "rsp.json").stat().st_mode) == default_file_mode()
 
 
 @pytest.fixture(params=[False, True], ids=["linked", "EXDEV"])
@@ -189,7 +193,7 @@ def test_gc_only_retires_local_copy(forked, child_first):
     for workspace, store in stores:
         payload = store.generations_root / old / "output/placed.def.gz"
         assert payload.read_text() == "committed"
-        assert stat.S_IMODE(payload.stat().st_mode) == 0o444
+        assert stat.S_IMODE(payload.stat().st_mode) == default_file_mode()
         assert store.collect_garbage() == ([], [old])
         _advance(workspace, store, "next")
         assert store.collect_garbage() == ([old], ["next"])
@@ -229,7 +233,7 @@ def test_diverged_head_restores_private_or_linked_generation(forked, monkeypatch
     assert store.read_head() == original.read_head() == before
 
 
-@pytest.mark.parametrize("fault", ["forged", "writable", "tampered"])
+@pytest.mark.parametrize("fault", ["forged", "manifest", "tampered"])
 def test_gc_rejects_unsafe_shared_payload(tmp_path: Path, fault):
     store = GenerationStore(tmp_path / "step", "synthesis")
     for attempt in ("old", "new"):
@@ -240,17 +244,16 @@ def test_gc_rejects_unsafe_shared_payload(tmp_path: Path, fault):
     alias = tmp_path / "alias"
     if fault == "forged":
         alias.write_bytes(payload.read_bytes())
-        alias.chmod(0o444)
-        retired.chmod(0o755)
         payload.unlink()
         os.link(alias, payload)
-        retired.chmod(0o555)
+    elif fault == "manifest":
+        os.link(retired / MANIFEST_NAME, alias)
     else:
         os.link(payload, alias)
-        alias.chmod(0o644)
-        if fault == "tampered":
-            alias.write_bytes(b"wrong")
-            alias.chmod(0o444)
+        alias.write_bytes(b"wrong")
     with pytest.raises(GenerationCommitError):
         store.collect_garbage()
-    assert payload.samefile(alias)
+    if fault == "manifest":
+        assert (retired / MANIFEST_NAME).samefile(alias)
+    else:
+        assert payload.samefile(alias)

@@ -187,15 +187,14 @@ def copy_workspace_tree(
         copied = shutil.copy2(src, dst)
         dst_path = Path(copied)
         dst_st = dst_path.lstat()
-        if _in_generation(parts) and stat.S_ISREG(dst_st.st_mode):
-            if parts[3:] != (MANIFEST_NAME,):
-                generation = source_root.joinpath(*parts[:3])
-                entry = sealed_entries(generation).get(src_path.relative_to(generation).as_posix())
-                if entry is None or file_digest(dst_path) != (entry.sha256, entry.size_bytes):
-                    raise WorkspaceLifecycleError(
-                        "workspace_invalid",
-                        f"Cannot verify corrupt or unlisted generation payload: {src_path}",
-                    )
+        if _in_generation(parts) and stat.S_ISREG(dst_st.st_mode) and parts[3:] != (MANIFEST_NAME,):
+            generation = source_root.joinpath(*parts[:3])
+            entry = sealed_entries(generation).get(src_path.relative_to(generation).as_posix())
+            if entry is None or file_digest(dst_path) != (entry.sha256, entry.size_bytes):
+                raise WorkspaceLifecycleError(
+                    "workspace_invalid",
+                    f"Cannot verify corrupt or unlisted generation payload: {src_path}",
+                )
         ensure_path_user_rw(copied)
         return copied
 
