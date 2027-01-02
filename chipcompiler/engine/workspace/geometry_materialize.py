@@ -181,7 +181,7 @@ def _worker_request(
             raise ValueError("No declared output DEF")
         source = declared_def(output, step.output.def_.relative_to(output).as_posix())
     clock = {}
-    if sidecars and sidecars.clock and not sidecars.native_clock_tree:
+    if sidecars and sidecars.clock and not sidecars.native_tree:
         clock = json.loads(sidecars.clock.read_text(encoding="utf-8"))
         if (
             not isinstance(clock, dict)
@@ -214,7 +214,7 @@ def materialize_step_geometry(
         geometry = manifest.parent
         output = geometry.parent
         sidecars = _headless(manifest, step_name)
-        if sidecars and sidecars.native_clock_tree and schema_version != 2:
+        if sidecars and sidecars.native_tree and schema_version != 2:
             raise ValueError(
                 "Native PlaceOpt clock tree binaries require geometry schema_version=2"
             )

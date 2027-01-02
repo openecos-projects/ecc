@@ -160,12 +160,14 @@ def test_worker_freezes_only_the_sealed_input_bundle(generation_worker, version,
     if version == 2:
         assert "epochs/8/geometry.instances.bin" in recording["shared_geometry"]["files"]
     assert all(not name.startswith("input_geometry/") for name in recording["files"])
+    from chipcompiler.utility.permissions import default_file_mode
+
     for name, digest in files.items():
         original, copy = source / name, frozen / name
         assert fingerprint(copy) == digest
         assert not original.samefile(copy)
         assert original.stat().st_nlink == copy.stat().st_nlink == 1
-        assert not original.stat().st_mode & 0o222
+        assert S_IMODE(original.stat().st_mode) == default_file_mode()
         assert S_IMODE(copy.stat().st_mode) == 0o644
     for folder in (frozen, frozen / "epochs", frozen / "epochs/7"):
         assert S_IMODE(folder.stat().st_mode) == 0o755

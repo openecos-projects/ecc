@@ -170,11 +170,11 @@ def classify_clip(previous, frame, objects, upsert, removed):
         return "hold", 0.0
     boundary = previous is None or any(previous[k] != frame[k] for k in ("phase", "subflow"))
     motion_domain = (
-        frame["phase"] == "pre_optimizer_step"
+        frame.get("phase") == "pre_optimizer_step"
         and previous is not None
         and previous["state_domain"] == frame["state_domain"] == "algorithm_state"
     ) or (
-        frame["phase"] == "global_placement"
+        frame.get("phase") == "global_placement"
         and previous is not None
         and previous["state_domain"] == frame["state_domain"] == "gp_iteration"
     )
