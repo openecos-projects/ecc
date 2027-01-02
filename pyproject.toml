@@ -44,7 +44,7 @@ scripts.ecc = "chipcompiler.cli.main:main"
 [dependency-groups]
 dev = [
   "auditwheel>=6",
-  "basedpyright==1.40.2",
+  "basedpyright==1.40.3",
   "black>=23",
   "jsonschema>=4.18",
   "mypy>=1",
