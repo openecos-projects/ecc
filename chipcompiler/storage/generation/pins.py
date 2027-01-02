@@ -7,11 +7,12 @@ import threading
 import time
 import uuid
 from collections.abc import Sequence
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from chipcompiler.diagnostics.core.model import WorkspaceError
+from chipcompiler.storage.generation.lock import thread_lock
 from chipcompiler.storage.generation.nfs import (
     PINS_DIR_NAME,
     UNCERTAIN_DIR_NAME,
@@ -21,6 +22,7 @@ from chipcompiler.storage.generation.nfs import (
 )
 from chipcompiler.storage.generation.paths import (
     _raise_dir_open_error,
+    open_dir_nofollow,
     verify_dir_fd_identity,
 )
 from chipcompiler.storage.generation.staging import write_json_in_dir_fd
@@ -122,8 +124,8 @@ class ReaderPinRegistry:
         with self._lock:
             self._generations_root = generations_root
 
-    def _get_generations_root(self) -> Path | None:
-        with self._lock:
+    def _get_generations_root(self, *, blocking: bool = True) -> Path | None:
+        with thread_lock(self._lock, blocking=blocking):
             return self._generations_root
 
     def _pins_dir(self, generation_id: str) -> Path | None:
@@ -281,6 +283,7 @@ class ReaderPinRegistry:
         generation_id: str,
         *,
         reader_instance_id: str,
+        blocking: bool = True,
         host_id: str = "local",
         boot_id: str = "boot_0",
         process_start_id: str = "proc_0",
@@ -291,8 +294,11 @@ class ReaderPinRegistry:
             error_cls=WorkspaceError,
             category="auth_security",
         )
-        gen_root = self._get_generations_root()
-        with _cross_process_store_lock(gen_root, create=True) as gen_fd, self._lock:
+        gen_root = self._get_generations_root(blocking=blocking)
+        with (
+            _cross_process_store_lock(gen_root, create=True, blocking=blocking) as gen_fd,
+            thread_lock(self._lock, blocking=blocking),
+        ):
             state = self._states.get(safe_id)
             head_status, disk_head = self._disk_active_head_status()
             if head_status == "corrupt":
@@ -358,40 +364,46 @@ class ReaderPinRegistry:
             self._pins.setdefault(safe_id, {})[pin.pin_id] = pin
             return pin
 
-    def release_pin(self, pin: ReaderPin) -> None:
+    def release_pin(self, pin: ReaderPin, *, blocking: bool = True) -> None:
         gen_root = self._get_generations_root()
-        with _cross_process_store_lock(gen_root, create=False) as gen_fd, self._lock:
-            gen_pins = self._pins.get(pin.generation_id)
-            if gen_pins:
-                gen_pins.pop(pin.pin_id, None)
-            if gen_fd is not None and gen_root is not None:
-                verify_dir_fd_identity(gen_fd, gen_root, error_cls=GenerationCommitError)
-                pfd = _open_gen_subdir_nofollow(
-                    gen_fd, (PINS_DIR_NAME, pin.generation_id), create=False
+        with ExitStack() as stack:
+            try:
+                gen_fd = stack.enter_context(
+                    _cross_process_store_lock(gen_root, create=False, blocking=blocking)
                 )
-                if pfd is not None:
-                    try:
-                        fname = f"{pin.pin_id}.json"
-                        try:
-                            pst = os.lstat(fname, dir_fd=pfd)
-                        except FileNotFoundError:
-                            pst = None
-                        if pst is not None:
-                            if stat.S_ISLNK(pst.st_mode) or not stat.S_ISREG(pst.st_mode):
-                                raise GenerationCommitError(
-                                    "artifact.symlink_forbidden",
-                                    f"Pin marker '{fname}' is not a regular file.",
-                                    category="contract",
-                                )
-                            try:
-                                os.unlink(fname, dir_fd=pfd)
-                            except OSError as exc:
-                                if exc.errno != errno.ENOENT:
-                                    raise
-                            with suppress(OSError):
-                                os.fsync(pfd)
-                    finally:
-                        os.close(pfd)
+            except BlockingIOError:
+                if blocking or gen_root is None:
+                    raise
+                # A reader is done with the generation. Removing only its own
+                # unique marker is safe even if GC observes the pin concurrently.
+                gen_fd = open_dir_nofollow(gen_root, error_cls=GenerationCommitError)
+                stack.callback(os.close, gen_fd)
+            with self._lock:
+                gen_pins = self._pins.get(pin.generation_id, {})
+                owned = gen_pins.get(pin.pin_id) == pin
+                if owned:
+                    del gen_pins[pin.pin_id]
+            if gen_fd is None or gen_root is None:
+                return
+            # A peer must still reject unsafe markers, but may not unlink another reader's pin.
+            generation = _validate_generation_id(pin.generation_id, label="generation_id")
+            pin_id = _validate_generation_id(pin.pin_id, label="pin_id")
+            verify_dir_fd_identity(gen_fd, gen_root, error_cls=GenerationCommitError)
+            pfd = _open_gen_subdir_nofollow(gen_fd, (PINS_DIR_NAME, generation), create=False)
+            if pfd is None:
+                return
+            stack.callback(os.close, pfd)
+            fname = f"{pin_id}.json"
+            with suppress(FileNotFoundError):
+                if not stat.S_ISREG(os.lstat(fname, dir_fd=pfd).st_mode):
+                    raise GenerationCommitError(
+                        "artifact.symlink_forbidden",
+                        f"Pin marker '{fname}' is not a regular file.",
+                        category="contract",
+                    )
+                if owned:
+                    os.unlink(fname, dir_fd=pfd)
+                    os.fsync(pfd)
 
     def retire_generation(self, generation_id: str) -> None:
         """Atomically transition active -> retiring (forbids any new ReaderPin)."""

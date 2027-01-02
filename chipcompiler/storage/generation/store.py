@@ -301,6 +301,7 @@ def pin_step_generation(
     step_id: str = "step",
     *,
     reader_instance_id: str | None = None,
+    blocking: bool = True,
 ) -> Iterator[PinnedStepSnapshot]:
     """Hold ONE cross-process ReaderPin on a single verified Generation across artifact reads."""
     store = GenerationStore(step_dir, step_id)
@@ -311,13 +312,14 @@ def pin_step_generation(
     pin = store.pin_registry.acquire_pin(
         head.active_generation_id,
         reader_instance_id=reader_instance_id or f"pin:{os.getpid()}",
+        blocking=blocking,
     )
     try:
         resolver = ArtifactResolver(store)
         resolver.verify_head_manifest(head)
         yield PinnedStepSnapshot(step_dir, store, head=head)
     finally:
-        store.pin_registry.release_pin(pin)
+        store.pin_registry.release_pin(pin, blocking=blocking)
 
 
 @contextmanager

@@ -425,14 +425,14 @@ def test_derive_preserves_sealed_generations_only_for_retained_steps(
         directory = target / step["directory"]
         assert (directory / ".generations").exists() == keep
         assert (directory / "commit-pointer.json").exists() == keep
-        assert (directory / ".staging").exists() == keep
+        assert not (directory / ".staging").exists()
     for path, (content, before) in originals.items():
         original = source / path
         after = original.stat()
-        assert (after.st_mode, after.st_ino, after.st_ctime_ns) == (
+        assert (after.st_mode, after.st_ino, after.st_mtime_ns) == (
             before.st_mode,
             before.st_ino,
-            before.st_ctime_ns,
+            before.st_mtime_ns,
         )
         if content is not None:
             assert original.read_bytes() == content
@@ -444,9 +444,12 @@ def test_derive_preserves_sealed_generations_only_for_retained_steps(
             assert stat.S_IMODE(copy.stat().st_mode) == ensure_user_rw_mode(
                 before.st_mode, is_dir=copy.is_dir()
             )
-            assert not copy.samefile(original)
+            payload = attempt_id in path.parts and path.name != "artifact-manifest.v1.json"
+            assert copy.samefile(original) == (content is not None and payload)
             if content is not None:
                 assert copy.read_bytes() == content
+                if not payload:
+                    assert copy.stat().st_nlink == 1
 
 
 @pytest.mark.parametrize(

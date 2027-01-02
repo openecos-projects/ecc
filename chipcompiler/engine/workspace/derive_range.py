@@ -73,6 +73,7 @@ def bound_derived_flow(
             _freeze_entry_inputs(workspace, entry_verilog, entry_def, selected, source, pruned_dirs)
 
     workspace.flow.data["steps"] = selected
+    workspace.flow.data.pop("run_id", None)
     first.pop("input_step", None)
     info = first.get("info", {})
     info.pop("input_step", None)

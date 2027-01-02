@@ -46,6 +46,7 @@ from chipcompiler.storage.generation.verify import (
     MANIFEST_NAME,
     ArtifactManifest,
     GenerationHead,
+    SealedInodeMode,
     verify_artifact_entry_file,
     verify_generation_head_and_manifest,
 )
@@ -66,6 +67,7 @@ def verify_published_generation_tree(
     attempt_id: str,
     final_manifest: ArtifactManifest,
     *,
+    inode_mode: SealedInodeMode = "new_commit",
     expected_manifest_id: tuple[int, int] | None = None,
     expected_ctimes: Mapping[str, int] | None = None,
     allow_shared_payload: bool = False,
@@ -141,7 +143,7 @@ def verify_published_generation_tree(
                 target_dir,
                 attempt_id,
                 item,
-                require_sealed_inode=True,
+                inode_mode=inode_mode,
                 allow_shared_inode=(
                     allow_shared_payload and is_hardlink_projectable_relpath(item.relative_path)
                 ),
@@ -242,7 +244,11 @@ def _reconcile_diverged_head(
             store.step_dir, previous_head, expected_step_id=store.step_id
         )
         verify_published_generation_tree(
-            prior_dir, prior_id, prior_manifest, allow_shared_payload=True
+            prior_dir,
+            prior_id,
+            prior_manifest,
+            inode_mode="prior_generation",
+            allow_shared_payload=True,
         )
 
     def _pre_restore_fence() -> None:

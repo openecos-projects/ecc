@@ -7,7 +7,7 @@ import os
 import stat
 from io import BytesIO
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Literal
 
 from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.storage.generation.lock import (
@@ -44,6 +44,7 @@ __all__ = [
     "ArtifactEntry",
     "ArtifactManifest",
     "GenerationHead",
+    "SealedInodeMode",
     "checked_generation_dir",
     "copy_file_to_staging_nofollow",
     "ensure_no_symlink_components",
@@ -277,6 +278,25 @@ def verify_generation_head_and_manifest(
     return gen_dir, manifest
 
 
+SealedInodeMode = Literal["none", "new_commit", "prior_generation"]
+
+
+def _sealed_inode_valid(
+    st: os.stat_result,
+    entry: ArtifactEntry,
+    mode: SealedInodeMode,
+    *,
+    allow_shared_inode: bool = False,
+) -> bool:
+    if mode == "none":
+        return True
+    original = (st.st_dev, st.st_ino) == (entry.dev, entry.ino)
+    if mode == "prior_generation":
+        # A private relocated copy is authenticated by the same FD's full digest below.
+        return original or st.st_nlink == 1
+    return original and (allow_shared_inode or st.st_nlink == 1)
+
+
 def verify_artifact_entry_file(
     gen_dir: Path,
     generation_id: str,
@@ -285,6 +305,7 @@ def verify_artifact_entry_file(
     sink: BinaryIO | None = None,
     require_sealed_inode: bool = False,
     allow_shared_inode: bool = False,
+    inode_mode: SealedInodeMode = "none",
 ) -> Path:
     """Open, ``fstat``, and stream-hash *entry* through ONE ``O_NOFOLLOW`` descriptor.
 
@@ -334,9 +355,9 @@ def verify_artifact_entry_file(
                 f"Artifact '{entry.relative_path}' is not a regular file in '{generation_id}'.",
                 category="concurrency",
             )
-        if require_sealed_inode and (
-            (not allow_shared_inode and st.st_nlink != 1)
-            or (st.st_dev, st.st_ino) != (entry.dev, entry.ino)
+        effective_mode: SealedInodeMode = "new_commit" if require_sealed_inode else inode_mode
+        if not _sealed_inode_valid(
+            st, entry, effective_mode, allow_shared_inode=allow_shared_inode
         ):
             raise WorkspaceError(
                 "workspace.revision_conflict",
@@ -360,7 +381,7 @@ def verify_artifact_entry_file(
             or post_st.st_size != st.st_size
             or post_st.st_ctime_ns != st.st_ctime_ns
             or post_st.st_mtime_ns != st.st_mtime_ns
-            or (require_sealed_inode and not allow_shared_inode and post_st.st_nlink != 1)
+            or (effective_mode == "new_commit" and not allow_shared_inode and post_st.st_nlink != 1)
         ):
             raise WorkspaceError(
                 "workspace.revision_conflict",

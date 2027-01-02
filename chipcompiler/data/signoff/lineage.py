@@ -127,9 +127,11 @@ def inherited_directory(
         or doc.get("mode") != "continuation"
         or doc.get("branch_step") != branch
         or branch not in names
+        or step not in names
         or len(set(names)) != len(names)
         or not isinstance(inherited, Mapping)
-        or set(inherited) != set(names[: names.index(branch)])
+        # A partial rerun drops only its own inherited claim.
+        or not set(inherited).issubset(names[: names.index(branch)])
     ):
         return None
     prior = inherited.get(step)

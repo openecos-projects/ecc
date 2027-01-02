@@ -228,6 +228,15 @@ def _flow_gate(
         return {"status": "unknown", "reason": "flow_unavailable", "source": "home/flow.json"}
     status = flow_status(data)
     if status in {"passed", "success"}:
+        if lineage is not None and any(
+            issue.blocking and issue.code == "inherited_layout_modified" for issue in lineage.issues
+        ):
+            return {
+                "status": "fail",
+                "reason": "inherited_layout_modified",
+                "stale": True,
+                "failed_items": [issue.location for issue in lineage.issues if issue.blocking],
+            }
         freshness = evaluate_workspace_freshness(root, steps, lineage=lineage)
         if freshness.stale_steps:
             return {

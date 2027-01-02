@@ -39,11 +39,13 @@ def _cross_process_store_lock(
     generations_root: Path | None,
     *,
     create: bool = True,
+    blocking: bool = True,
 ) -> Iterator[int | None]:
     """Reentrant-safe cross-process POSIX flock around Head CAS, ReaderPin, and GC (P0-N04)."""
     with generation_store_lock(
         generations_root,
         create=create,
+        blocking=blocking,
         error_cls=GenerationCommitError,
     ) as gen_fd:
         yield gen_fd

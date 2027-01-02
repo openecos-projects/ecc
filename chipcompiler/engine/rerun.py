@@ -8,6 +8,7 @@ from an existing workspace; execution itself, including the parallel analysis
 waves, stays in ``EngineFlow.run_steps``.
 """
 
+import stat
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from pathlib import Path
@@ -540,11 +541,26 @@ def _validated_output_dirs(workspace: Workspace, steps: list[WorkspaceStep]) -> 
     return output_dirs
 
 
+def _detach_shared_data(directory: Path) -> None:
+    """Drop inherited data files before a tool can truncate a shared inode."""
+    if directory.is_symlink():
+        raise ValueError(f"step data must not be a symlink: {directory}")
+    if not directory.exists():
+        return
+    for path in directory.iterdir():
+        info = path.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            _detach_shared_data(path)
+        elif stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+            path.unlink()
+
+
 def _reset_step_artifacts(step: WorkspaceStep, output_dir: Path, *, workspace: Workspace) -> None:
     """Invalidate results only when the selected step is about to execute."""
     from chipcompiler.engine.workspace.reset import _reset_step_subflow
 
     directory = output_dir.parent  # Already validated against step.directory.
+    _detach_shared_data(directory / "data")
     if step.name == StepEnum.RCX.value:
         from chipcompiler.tools.ecc.rcx_artifacts import discard_rcx_summary
 

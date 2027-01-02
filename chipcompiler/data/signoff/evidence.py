@@ -1,5 +1,7 @@
 """Read recorded flows and verify design handoffs without opening a live flow."""
 
+import hashlib
+import json
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -11,7 +13,12 @@ from chipcompiler.data.flow.definition import (
     rtl2gds_step_names,
 )
 from chipcompiler.data.flow.document import load_flow_document
-from chipcompiler.data.handshake.codec import HandshakeError, load_response
+from chipcompiler.data.handshake.codec import (
+    RSP_FILE,
+    HandshakeError,
+    load_response,
+    parse_response_bytes,
+)
 from chipcompiler.data.handshake.messages import ResponseStatus
 from chipcompiler.data.signoff.models import SignoffLineageContext
 from chipcompiler.data.step import StepDirectories
@@ -57,6 +64,102 @@ def accepted_attempt_id(step_dir: Path) -> str | None:
     if response is not None and response.status is ResponseStatus.SUCCESS and response.attempt_id:
         return response.attempt_id
     return None
+
+
+def matches_inherited_attempt(
+    step_dir: Path, name: str, row: Mapping[str, Any], inherited: Mapping[str, Any]
+) -> bool:
+    """Match the frozen producer against its ledger and sealed response, or legacy mirror."""
+    generation = inherited.get("active_generation_id")
+    if not isinstance(generation, str) or not generation:
+        attempt = inherited.get("attempt_id")
+        return (
+            not isinstance(attempt, str) or not attempt or accepted_attempt_id(step_dir) == attempt
+        )
+
+    manifest = inherited.get("manifest_sha256")
+    expected_sha = str(manifest) if manifest else None
+    if row.get("active_generation_id") != generation:
+        return False
+    if expected_sha and row.get("manifest_sha256") != expected_sha:
+        return False
+    verified = verified_generation_attempt_id(
+        step_dir,
+        expected_step=name,
+        expected_generation_id=generation,
+        expected_manifest_sha256=expected_sha,
+    )
+    return verified == generation
+
+
+def verified_generation_attempt_id(
+    step_dir: Path,
+    *,
+    expected_step: str,
+    expected_generation_id: str,
+    expected_manifest_sha256: str | None = None,
+) -> str | None:
+    """Verify a committed generation's Head, manifest, and sealed ``rsp.json``."""
+    generations = step_dir / ".generations"
+    head_path = generations / "head.json"
+    gen_dir = generations / expected_generation_id
+    manifest_path = gen_dir / "artifact-manifest.v1.json"
+    rsp_path = gen_dir / RSP_FILE
+    if (
+        any(p.is_symlink() for p in (generations, head_path, gen_dir, manifest_path, rsp_path))
+        or not path_is_within(gen_dir, generations)
+        or not head_path.is_file()
+        or not manifest_path.is_file()
+        or not rsp_path.is_file()
+    ):
+        return None
+    try:
+        head = json.loads(head_path.read_text(encoding="utf-8"))
+        manifest_raw = manifest_path.read_bytes()
+        manifest = json.loads(manifest_raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(head, Mapping) or not isinstance(manifest, Mapping):
+        return None
+    manifest_sha = head.get("manifest_sha256")
+    if (
+        head.get("step_id") != expected_step
+        or head.get("active_generation_id") != expected_generation_id
+        or not isinstance(manifest_sha, str)
+        or not manifest_sha
+        or (expected_manifest_sha256 and manifest_sha != expected_manifest_sha256)
+        or hashlib.sha256(manifest_raw).hexdigest() != manifest_sha
+        or manifest.get("step_id") != expected_step
+        or manifest.get("attempt_id") != expected_generation_id
+    ):
+        return None
+    files = manifest.get("files")
+    if not isinstance(files, list):
+        return None
+    rsp_entry = next(
+        (
+            item
+            for item in files
+            if isinstance(item, Mapping) and item.get("relative_path") == RSP_FILE
+        ),
+        None,
+    )
+    if not isinstance(rsp_entry, Mapping):
+        return None
+    try:
+        rsp_raw = rsp_path.read_bytes()
+        response = parse_response_bytes(rsp_raw, source=str(rsp_path))
+    except (HandshakeError, OSError):
+        return None
+    if (
+        len(rsp_raw) != rsp_entry.get("size_bytes")
+        or hashlib.sha256(rsp_raw).hexdigest() != rsp_entry.get("sha256")
+        or response.status is not ResponseStatus.SUCCESS
+        or response.step != expected_step
+        or response.attempt_id != expected_generation_id
+    ):
+        return None
+    return response.attempt_id
 
 
 def flow_steps(workspace_dir: Path, workspace: Any = None) -> list[dict[str, Any]]:
@@ -295,7 +398,18 @@ def inherited_layout_mismatches(
         "bounded",
     }:
         return []
-    inherited_steps = provenance.get("inherited_steps")
+    directories = StepDirectories.at(workspace_dir)
+    # Pure bounded ranges can record an upstream filler without retaining it locally.
+    if provenance["mode"] == "bounded" and StepEnum.FILLER.value not in directories.by_step:
+        return []
+    return resolved_layout_mismatches(directories.path(StepEnum.FILLER.value), provenance)
+
+
+def resolved_layout_mismatches(
+    step_dir: Path, provenance: Mapping[str, Any] | None, *, workspace_prefix: str = ""
+) -> list[dict[str, str]]:
+    """Check the resolved filler's outputs against the child's frozen digests."""
+    inherited_steps = provenance.get("inherited_steps") if provenance else None
     if not isinstance(inherited_steps, Mapping):
         return []
     filler_entry = inherited_steps.get(StepEnum.FILLER.value)
@@ -303,12 +417,6 @@ def inherited_layout_mismatches(
         return []
     recorded_outputs = filler_entry.get("outputs")
     if not isinstance(recorded_outputs, Mapping) or not recorded_outputs:
-        return []
-    # Pure bounded ranges can record an upstream filler without retaining it locally.
-    if (
-        provenance["mode"] == "bounded"
-        and StepEnum.FILLER.value not in StepDirectories.at(workspace_dir).by_step
-    ):
         return []
     mismatches: list[dict[str, str]] = []
     for role, expected in recorded_outputs.items():
@@ -318,28 +426,20 @@ def inherited_layout_mismatches(
         expected_sha = expected.get("sha256")
         if not isinstance(rel_path, str) or not isinstance(expected_sha, str) or not expected_sha:
             continue
-        candidate = workspace_dir / rel_path
+        # The producer's directory can differ from the one recorded at the fork.
+        candidate = step_dir / "output" / Path(rel_path).name
+        location = (Path(workspace_prefix) / step_dir.name / "output" / candidate.name).as_posix()
         if not candidate.is_file():
-            mismatches.append(
-                {
-                    "role": str(role),
-                    "path": rel_path,
-                    "reason": f"Inherited filler {role} output is missing.",
-                }
+            reason = f"Inherited filler {role} output is missing."
+        else:
+            actual = file_digest(candidate)
+            if actual is not None and actual[0] == expected_sha:
+                continue
+            reason = (
+                f"Inherited filler {role} output changed after fork; "
+                "inherited DRC/LVS/LEC evidence is stale."
             )
-            continue
-        actual = file_digest(candidate)
-        if actual is None or actual[0] != expected_sha:
-            mismatches.append(
-                {
-                    "role": str(role),
-                    "path": rel_path,
-                    "reason": (
-                        f"Inherited filler {role} output changed after fork; "
-                        "inherited DRC/LVS/LEC evidence is stale."
-                    ),
-                }
-            )
+        mismatches.append({"role": str(role), "path": location, "reason": reason})
     return mismatches
 
 
