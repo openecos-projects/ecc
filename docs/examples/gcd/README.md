@@ -59,43 +59,40 @@ gcd_workspace/
 │   ├── flow.json          # Flow state file
 │   ├── params.toml        # Workspace configuration (parameters, flow target)
 │   └── checklist.json     # Checklist state
-├── 06_cts_ecc                # CTS step workspace
-│   ├── analysis    # Analysis files extract from metrics
-│   ├── data        # Data files that generated during the step
+├── config/                # Workspace-level tool configuration files
+├── log/
+│   └── gcd.xxxx-01-22_16-05-25 # Global log file
+├── origin/
+│   ├── pre_CTS/
+│   ├── post_CTS/
+│   └── gcd.v              # RTL source file
+├── 01_synthesis_yosys/
+│   ...
+│   └── script
+├── 02_pre_floorplan_ecc/
+│   ...
+│   └── script
+├── 03_macro_placement_ecc/
+│   ...
+│   └── script
+├── 04_post_floorplan_ecc/
+│   ...
+│   └── script
+├── 05_placement_placeopt/
+│   ...
+│   └── script
+├── 06_cts_placeopt/       # CTS step workspace
+│   ├── analysis    # Analysis files extracted from metrics
+│   ├── data        # Data files generated during the step
 │   ├── feature     # Metrics feature files
 │   ├── log         # Each step log files
 │   ├── output      # Output artifacts
 │   ├── report      # Reports generated during the step
 │   └── script      # Step scripts
-├── config/                # Workspace-level tool configuration files
-├── 09_filler_ecc
+├── 07_routing_placeopt/
 │   ...
 │   └── script
-├── 07_legalization_dreamplace
-│   ...
-│   └── script
-├── log
-│   └── gcd.xxxx-01-22_16-05-25 # Global log file
-├── 03_macro_placement_ecc
-│   ...
-│   └── script
-├── origin
-│   ├── pre_CTS/
-│   ├── post_CTS/
-│   └── gcd.v              # RTL source file
-├── 05_placement_dreamplace
-│   ...
-│   └── script
-├── 04_post_floorplan_ecc
-│   ...
-│   └── script
-├── 02_pre_floorplan_ecc
-│   ...
-│   └── script
-├── 08_routing_ecc
-│   ...
-│   └── script
-└── 01_synthesis_yosys
+└── 08_filler_ecc/
     ...
     └── script
 ```
@@ -112,10 +109,9 @@ if not engine_flow.has_init():
     engine_flow.add_step(step=StepEnum.PRE_FLOORPLAN, tool="ecc", state=StateEnum.Unstart)
     engine_flow.add_step(step=StepEnum.MACRO_PLACEMENT, tool="ecc", state=StateEnum.Unstart)
     engine_flow.add_step(step=StepEnum.POST_FLOORPLAN, tool="ecc", state=StateEnum.Unstart)
-    engine_flow.add_step(step=StepEnum.PLACEMENT, tool="dreamplace", state=StateEnum.Unstart)
-    engine_flow.add_step(step=StepEnum.CTS, tool="ecc", state=StateEnum.Unstart)
-    engine_flow.add_step(step=StepEnum.LEGALIZATION, tool="dreamplace", state=StateEnum.Unstart)
-    engine_flow.add_step(step=StepEnum.ROUTING, tool="ecc", state=StateEnum.Unstart)
+    engine_flow.add_step(step=StepEnum.PLACEMENT, tool="placeopt", state=StateEnum.Unstart)
+    engine_flow.add_step(step=StepEnum.CTS, tool="placeopt", state=StateEnum.Unstart)
+    engine_flow.add_step(step=StepEnum.ROUTING, tool="placeopt", state=StateEnum.Unstart)
     engine_flow.add_step(step=StepEnum.FILLER, tool="ecc", state=StateEnum.Unstart)
 
 # Create step workspaces and run
@@ -131,28 +127,29 @@ graph LR
     A[synthesis<br/>Yosys] --> B[pre_floorplan<br/>ECC-Tools]
     B --> C[macro_placement<br/>ECC-Tools]
     C --> D[post_floorplan<br/>ECC-Tools]
-    D --> E[placement<br/>DreamPlace]
-    E --> F[cts<br/>ECC-Tools]
-    F --> G[legalization<br/>DreamPlace]
-    G --> H[routing<br/>ECC-Tools]
-    H --> I[filler<br/>ECC-Tools]
+    D --> E[placement<br/>ECC-PlaceOpt]
+    E --> F[cts<br/>ECC-PlaceOpt]
+    F --> G[routing<br/>ECC-PlaceOpt]
+    G --> H[filler<br/>ECC-Tools]
 ```
 
 This custom flow runs `macro_placement` as step 03 with tool `ecc`. Inserting
 `lec@synthesis` as in the tutorial makes it `04_macro_placement_ecc/`.
-GCD has no hard macros. On designs that do, native C++ iFP performs analytical,
-DRC-aware placement on the CPU by default, without a GPU or DreamPlace. Select
-DreamPlace with `macro.engine = "dreamplace"`. A non-empty `macro.placements`
-list from `ecc macro`, Chip Viewer or `ecc.toml` bypasses automatic placement.
-`post_floorplan` uses the configured halo and blockage settings. Standard-cell
-placement and legalization in this example use DreamPlace.
+GCD has no hard macros. On designs that do, native C++ iFP (`macro.engine = "ifp"`,
+default) performs analytical, DRC-aware placement on the CPU without a GPU; set
+`macro.engine = "placeopt"` to use ECC-PlaceOpt for automatic macro placement.
+A non-empty `macro.placements` list from `ecc macro`, Chip Viewer or `ecc.toml`
+bypasses automatic placement. `post_floorplan` uses the configured halo and
+blockage settings. Standard-cell placement, clock tree synthesis, and routing
+(including legalization and timing optimization) use `ECC-PlaceOpt` (`tool="placeopt"`).
 
 Then the flow engine will execute the steps sequentially, and you can check the logs and outputs in each step workspace.
 
-This example defines a custom flow ending at filler. The full default `rtl2gds`
-preset continues with `lvs → drc → antenna_check → post_route_lec → rcx → sta →
-power_analysis → emir → harden`. Antenna checking is report-only; inspect
-`antenna_check_ecc/report/antenna_check.rpt` and the native log for rule coverage.
+This example defines an 8-step custom flow ending at `08_filler_ecc`. The full
+default 17-step `rtl2gds` preset (`v0.2.0-alpha.2.post1`) continues with
+`lvs → drc → antenna_check → post_route_lec → rcx → sta → power_analysis →
+emir → harden`. Antenna checking is report-only; inspect
+`11_antenna_check_ecc/report/antenna_check.rpt` and the native log for rule coverage.
 EMIR requires the technology file in `config/emir_ecc.json`.
 Existing custom flows keep their explicitly selected order.
 

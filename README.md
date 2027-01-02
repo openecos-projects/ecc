@@ -5,7 +5,9 @@
 **Open-Source Chip Design Automation Solution**
 
 [![ECC](https://img.shields.io/badge/ECC-EF6C00?style=for-the-badge)](https://github.com/openecos-projects/ecc)
+[![ECC-PlaceOpt](https://img.shields.io/badge/ECC--PlaceOpt-EF6C00?style=for-the-badge)](https://github.com/openecos-projects/ecc-placeopt)
 [![ECC-Tools](https://img.shields.io/badge/ECCTools-EF6C00?style=for-the-badge)](https://github.com/openecos-projects/ecc-tools)
+[![Release](https://img.shields.io/github/v/release/openecos-projects/ecc?include_prereleases&style=for-the-badge)](https://github.com/openecos-projects/ecc/releases/latest)
 [![License](https://img.shields.io/badge/License-Apache_2.0-121011?style=for-the-badge&logo=apache&logoColor=white)](LICENSE)
 
 [![Python](https://img.shields.io/badge/Python-121011?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
@@ -19,7 +21,7 @@
 
 ## Overview
 
-ECOS Chip Compiler is an **open-source chip design automation solution** that integrates EDA tools (Yosys, [**ECC-DreamPlace**](https://github.com/openecos-projects/ecc-dreamplace), [**ECC-Tools**](https://github.com/openecos-projects/ecc-tools), KLayout) to achieve complete RTL-to-GDS design flow. Developed and maintained by the [**ECOS Team**](https://github.com/openecos-projects).
+ECOS Chip Compiler is an **open-source chip design automation solution** that integrates EDA tools (Yosys, [**ECC-PlaceOpt**](https://github.com/openecos-projects/ecc-placeopt), [**ECC-Tools**](https://github.com/openecos-projects/ecc-tools), KLayout) to execute a complete 17-step RTL-to-GDS design flow (`v0.2.0-alpha.2.post1`). Developed and maintained by the [**ECOS Team**](https://github.com/openecos-projects).
 
 The GUI (ECOS Studio) has been moved to the [ecos-studio](https://github.com/openecos-projects/ecos-studio) repo.
 
@@ -30,17 +32,33 @@ The GUI (ECOS Studio) has been moved to the [ecos-studio](https://github.com/ope
 
 ## Installation
 
+### Quick install (Linux x86_64, `v0.2.0-alpha.2.post1`)
+
+Install the signed Alpha release (`v0.2.0-alpha.2.post1`) from Cloudflare R2
+(<https://release.openecos.com>) with one command:
+
+```bash
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | bash
+```
+
+This bootstraps [ecosup](https://github.com/openecos-projects/ecos-installer) and
+installs ECC (`v0.2.0-alpha.2.post1`), ECC-PlaceOpt, Yosys, Kepler Formal, and
+the ICS55 v2 (9T) `standard` PDK profile (with automatic routing across CNB,
+GitHub Releases, and Cloudflare R2). See [Releases](https://github.com/openecos-projects/ecc/releases/latest)
+for release artifacts and checksums.
+
 ### Install a signed 9T snapshot
 
-Use an existing [ecosup](https://github.com/openecos-projects/ecos-installer)
+For explicit digest pinning or a private mirror, use an existing
+[ecosup](https://github.com/openecos-projects/ecos-installer)
 installation on Linux x86_64 (glibc 2.34+, fontconfig, libxcb). Verify the
 client release and root keys through an independent trusted channel. Obtain
 the signed 9T snapshot's SHA-256 and ECC commit from the release provider.
 If the trusted client or a compatible snapshot is unavailable, use the
 source build below. Older public bootstrap scripts may install an incompatible PDK.
 
-Review the plan first. The standard backend includes ECC, Yosys, Sizer,
-Kepler Formal and the ICS55 v2 (9T) PDK. Five Liberty groups cover the
+Review the plan first. The standard backend includes ECC, ECC-PlaceOpt, Yosys,
+Kepler Formal, and the ICS55 v2 (9T) PDK. Five Liberty groups cover the
 13 default STA scenarios.
 
 ```bash
@@ -126,7 +144,7 @@ to an Alpha or Nightly index URL (or comma-separated mirrors) or set
 
 With [Nix](https://nixos.org/) installed, clone the repository **with
 submodules** (required — `chipcompiler/thirdparty/` pulls in `ecc-tools` and
-`ecc-dreamplace`), then run ECC via the flake:
+`ecc-placeopt`), then run ECC via the flake:
 
 ```bash
 git clone --recursive https://github.com/openecos-projects/ecc.git
@@ -147,10 +165,13 @@ For Python development with `uv`, clone the repository as above (with
 from source:
 
 ```bash
-uv sync --no-build-isolation-package ecc-dreamplace --no-build-isolation-package ecc-tools-bin --verbose
+uv sync --no-build-isolation-package ecc-tools-bin --verbose
 ```
 
-See the [Development Guide](docs/development.md) for the full setup.
+`ecc-placeopt` runs as a separate standalone binary: install it via `ecosup`,
+build it with `nix build .#ecc-placeopt`, or set `CHIPCOMPILER_ECC_PLACEOPT_ROOT`
+to a local directory containing `bin/ecc-placeopt`. See the
+[Development Guide](docs/development.md) for the full setup.
 
 To build the installable CLI bundle yourself (the same PyInstaller pipeline
 as the official release):
@@ -158,7 +179,7 @@ as the official release):
 ```bash
 ECOS_PYINSTALLER_MODE=onedir uv run --no-sync --managed-python \
   pyinstaller ecc.spec --clean --noconfirm
-# rebuilds dist/ecc/ (onedir, ~0.9G; the first run triggers dreamplace's cmake install, which is normal)
+# rebuilds dist/ecc/ (onedir; pair with an external ecc-placeopt installation via ecosup or CHIPCOMPILER_ECC_PLACEOPT_ROOT)
 
 # Check the new build before selecting it for the current shell.
 dist/ecc/ecc version --json
@@ -321,18 +342,18 @@ instructions](docs/guides/project-tuning.en.md) or run `ecc doc tuning`.
 
 ## Features
 
-- **Complete RTL-to-GDS Flow** - Synthesis, placement, routing, timing optimization
-- **Open-Source EDA Integration** - Yosys (synthesis), ECC-DreamPlace (placement), ECC-Tools (CTS, routing, signoff), KLayout (viewer)
+- **Complete 17-Step RTL-to-GDS Flow** - Synthesis, floorplanning, PlaceOpt placement/CTS/routing optimization, extraction, STA, and signoff
+- **Open-Source EDA Integration** - Yosys (synthesis), ECC-PlaceOpt (placement, CTS, and routing optimization), ECC-Tools (floorplan, extraction, STA, physical verification, signoff), KLayout (viewer)
 - **CLI Automation** - Scriptable flow execution from command line
-- **Portable Deployment** - Signed ecosup snapshots or Nix
+- **Portable Deployment** - Signed ecosup snapshots (Cloudflare R2 / GitHub Releases / CNB) or Nix
 
 ## 🛠️ Integrated Tools
 
 | Tool | Purpose | Status |
 |------|---------|--------|
 | [Yosys](https://github.com/YosysHQ/yosys) | RTL Synthesis | ✅ |
-| [ECC-DreamPlace](https://github.com/openecos-projects/ecc-dreamplace) | Placement | ✅ |
-| [ECC-Tools](https://github.com/openecos-projects/ecc-tools) | Physical Design (CTS, Routing, Signoff) | ✅ |
+| [ECC-PlaceOpt](https://github.com/openecos-projects/ecc-placeopt) | Placement, CTS, and Routing Optimization | ✅ |
+| [ECC-Tools](https://github.com/openecos-projects/ecc-tools) | Physical Design Backend (Floorplan, Extraction, STA, Signoff) | ✅ |
 | [KLayout](https://www.klayout.de/) | Layout Viewer | ✅ |
 
 ## Documentation
@@ -352,7 +373,7 @@ setup instructions.
 Special thanks to these open-source projects:
 
 - [Yosys](https://github.com/YosysHQ/yosys) - RTL Synthesis
-- [ECC-DreamPlace](https://github.com/openecos-projects/ecc-dreamplace) - Placement
+- [ECC-PlaceOpt](https://github.com/openecos-projects/ecc-placeopt) - Placement, CTS, and Routing Optimization
 - [ECC-Tools](https://github.com/openecos-projects/ecc-tools) - Physical Design Backend
 - [KLayout](https://www.klayout.de/) - Layout Viewer
 - [nixpkgs](https://github.com/NixOS/nixpkgs) - A collection of Nix packages

@@ -5,7 +5,9 @@
 **开源芯片设计自动化解决方案**
 
 [![ECC](https://img.shields.io/badge/ECC-EF6C00?style=for-the-badge)](https://github.com/openecos-projects/ecc)
+[![ECC-PlaceOpt](https://img.shields.io/badge/ECC--PlaceOpt-EF6C00?style=for-the-badge)](https://github.com/openecos-projects/ecc-placeopt)
 [![ECC-Tools](https://img.shields.io/badge/ECCTools-EF6C00?style=for-the-badge)](https://github.com/openecos-projects/ecc-tools)
+[![Release](https://img.shields.io/github/v/release/openecos-projects/ecc?include_prereleases&style=for-the-badge)](https://github.com/openecos-projects/ecc/releases/latest)
 [![License](https://img.shields.io/badge/License-Apache_2.0-121011?style=for-the-badge&logo=apache&logoColor=white)](LICENSE)
 
 [![Python](https://img.shields.io/badge/Python-121011?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
@@ -19,7 +21,7 @@
 
 ## 项目简介
 
-ECOS Chip Compiler 是一个**开源芯片设计自动化解决方案**，集成 EDA 工具（Yosys、[**ECC-DreamPlace**](https://github.com/openecos-projects/ecc-dreamplace)、[**ECC-Tools**](https://github.com/openecos-projects/ecc-tools)、KLayout）实现完整的 RTL-to-GDS 设计流程。由 [**ECOS 团队**](https://github.com/openecos-projects) 开发维护。
+ECOS Chip Compiler 是一个**开源芯片设计自动化解决方案**，集成 EDA 工具（Yosys、[**ECC-PlaceOpt**](https://github.com/openecos-projects/ecc-placeopt)、[**ECC-Tools**](https://github.com/openecos-projects/ecc-tools)、KLayout）实现完整的 17 步 RTL-to-GDS 设计流程（`v0.2.0-alpha.2.post1`）。由 [**ECOS 团队**](https://github.com/openecos-projects) 开发维护。
 
 GUI（ECOS Studio）已迁移至 [ecos-studio](https://github.com/openecos-projects/ecos-studio) 仓库。
 
@@ -30,15 +32,28 @@ GUI（ECOS Studio）已迁移至 [ecos-studio](https://github.com/openecos-proje
 
 ## 安装
 
+### 快速安装（Linux x86_64，`v0.2.0-alpha.2.post1`）
+
+通过 Cloudflare R2（<https://release.openecos.com>）一键安装已签名的 Alpha 版本（`v0.2.0-alpha.2.post1`）：
+
+```bash
+curl -fsSL https://release.openecos.com/installers/ecc/latest/ecc-installer.sh | bash
+```
+
+脚本会自动引导 [ecosup](https://github.com/openecos-projects/ecos-installer) 并安装
+ECC（`v0.2.0-alpha.2.post1`）、ECC-PlaceOpt、Yosys、Kepler Formal 和 ICS55 v2（9T）
+`standard` 档 PDK（支持 CNB、GitHub Releases 与 Cloudflare R2 自动路由与回退）。
+发布制品与校验和见 [Releases](https://github.com/openecos-projects/ecc/releases/latest)。
+
 ### 安装已签名的 9T 快照
 
-以下命令适用于 Linux x86_64（glibc ≥ 2.34、fontconfig、libxcb）。使用已通过独立可信渠道核验
+如需显式锁定快照摘要或使用私有镜像，以下命令适用于 Linux x86_64（glibc ≥ 2.34、fontconfig、libxcb）。使用已通过独立可信渠道核验
 发行版和根公钥的 [ecosup](https://github.com/openecos-projects/ecos-installer)。
 先向发行方确认可用的签名 9T 快照、完整 SHA-256 和对应的 ECC 提交号。
 如果还没有可信客户端或匹配的快照，请使用下文的源码构建方法。
 旧的公开引导脚本可能安装不兼容的 PDK。
 
-先查看解析计划。标准档包含 ECC、Yosys、Sizer、Kepler Formal 和 ICS55 v2（9T），
+先查看解析计划。标准档包含 ECC、ECC-PlaceOpt、Yosys、Kepler Formal 和 ICS55 v2（9T），
 5 组 Liberty 覆盖默认 STA 的 13 个签核场景。
 
 ```bash
@@ -113,7 +128,7 @@ ecc check-update
 ### Nix
 
 已安装 [Nix](https://nixos.org/) 时，**带子模块**克隆仓库（必须——
-`chipcompiler/thirdparty/` 会拉取 `ecc-tools` 和 `ecc-dreamplace`），
+`chipcompiler/thirdparty/` 会拉取 `ecc-tools` 和 `ecc-placeopt`），
 然后通过 flake 运行 ECC：
 
 ```bash
@@ -134,9 +149,11 @@ git submodule update --init --recursive
 然后配置工作区（源码开发的推荐方式）：
 
 ```bash
-uv sync --no-build-isolation-package ecc-dreamplace --no-build-isolation-package ecc-tools-bin --verbose
+uv sync --no-build-isolation-package ecc-tools-bin --verbose
 ```
 
+`ecc-placeopt` 作为独立二进制运行：可通过 `ecosup` 安装、使用 `nix build .#ecc-placeopt`
+构建，或将 `CHIPCOMPILER_ECC_PLACEOPT_ROOT` 指向包含 `bin/ecc-placeopt` 的本地目录。
 完整搭建见 [开发指南](docs/development.cn.md)。
 
 如需自己编译可安装的 CLI 包（与官方 release 相同的 PyInstaller 流程）：
@@ -144,7 +161,7 @@ uv sync --no-build-isolation-package ecc-dreamplace --no-build-isolation-package
 ```bash
 ECOS_PYINSTALLER_MODE=onedir uv run --no-sync --managed-python \
   pyinstaller ecc.spec --clean --noconfirm
-# 重建 dist/ecc/（onedir，约 0.9G；首跑会触发 dreamplace 的 cmake 安装，属正常）
+# 重建 dist/ecc/（onedir；配合通过 ecosup 或 CHIPCOMPILER_ECC_PLACEOPT_ROOT 提供的独立 ecc-placeopt 使用）
 
 # 先检查新构建的提交号和协议。
 dist/ecc/ecc version --json
@@ -290,18 +307,18 @@ ecc report tuning --objective sta_setup_wns \
 
 ## 功能特性
 
-- **完整 RTL-to-GDS 流程** - 综合、布局、布线、时序优化
-- **开源 EDA 集成** - Yosys（综合）、ECC-DreamPlace（布局）、ECC-Tools（布线、签核）、KLayout（查看器）
+- **完整 17 步 RTL-to-GDS 流程** - 综合、布图规划、PlaceOpt 布局/时钟树/布线优化、参数提取、时序分析与签核
+- **开源 EDA 集成** - Yosys（综合）、ECC-PlaceOpt（布局、时钟树综合与布线优化）、ECC-Tools（布图规划、参数提取、时序分析与签核）、KLayout（查看器）
 - **CLI 自动化** - 可脚本化的命令行流程执行
-- **便携部署** - ecosup 签名快照或 Nix
+- **便携部署** - ecosup 签名快照（Cloudflare R2 / GitHub Releases / CNB）或 Nix
 
 ## 🛠️ 集成工具
 
 | 工具 | 用途 | 状态 |
 |------|------|------|
 | [Yosys](https://github.com/YosysHQ/yosys) | RTL 综合 | ✅ |
-| [ECC-DreamPlace](https://github.com/openecos-projects/ecc-dreamplace) | 布局 | ✅ |
-| [ECC-Tools](https://github.com/openecos-projects/ecc-tools) | 物理设计（时钟树、布线、签核） | ✅ |
+| [ECC-PlaceOpt](https://github.com/openecos-projects/ecc-placeopt) | 布局、时钟树综合与布线优化 | ✅ |
+| [ECC-Tools](https://github.com/openecos-projects/ecc-tools) | 物理设计后端（布图规划、参数提取、时序分析与签核） | ✅ |
 | [KLayout](https://www.klayout.de/) | 版图查看 | ✅ |
 
 ## 文档
@@ -319,7 +336,7 @@ ecc report tuning --objective sta_setup_wns \
 特别感谢以下开源项目：
 
 - [Yosys](https://github.com/YosysHQ/yosys) - RTL 综合
-- [ECC-DreamPlace](https://github.com/openecos-projects/ecc-dreamplace) - 布局
+- [ECC-PlaceOpt](https://github.com/openecos-projects/ecc-placeopt) - 布局、时钟树综合与布线优化
 - [ECC-Tools](https://github.com/openecos-projects/ecc-tools) - 物理设计后端
 - [KLayout](https://www.klayout.de/) - 版图查看器
 - [nixpkgs](https://github.com/NixOS/nixpkgs) - Nix 包合集
