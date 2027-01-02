@@ -668,6 +668,15 @@ opt_clean -purge
 clean -purge
 opt_clean -purge
 
+# Clear any RTL keep_hierarchy attributes (e.g. CDC synchronizers) after
+# technology mapping and cleanup so the emitted netlist is 1-module flat
+# with '/'-separated instance names matching physical import and LEC.
+if {$keep_hierarchy == "false"} {
+  setattr -unset keep_hierarchy *
+  setattr -mod -unset keep_hierarchy *
+  flatten -noscopeinfo -separator /
+}
+
 # Use hierarchical public net names in place of sequential internal IDs.
 autoname
 

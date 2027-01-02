@@ -696,3 +696,74 @@ def test_kepler_formal_config_yaml_contains_only_plain_values(tmp_path):
     assert document["verilog_design2_top"] == "gcd"
     assert document["allow-boundary-mismatch"] is True
     assert all(isinstance(path, str) for pair in document["input_paths"] for path in pair)
+
+
+def test_prepare_compare_netlists_flattens_hierarchical_golden_against_flat_gate(
+    tmp_path, monkeypatch
+):
+    from chipcompiler.tools.kepler_formal import builder, netlist_prep, runner
+
+    workspace = _workspace(tmp_path)
+    golden = tmp_path / "synthesis_yosys" / "output" / "gcd_synthesis.v"
+    gate = tmp_path / "filler_ecc" / "output" / "gcd_filler.v"
+    golden.parent.mkdir(parents=True, exist_ok=True)
+    gate.parent.mkdir(parents=True, exist_ok=True)
+    golden.write_text(
+        "module sub_sync (input clk, input d, output q);\n"
+        "  assign q = d;\n"
+        "endmodule\n"
+        "module gcd (input clk, input d, output q);\n"
+        "  sub_sync u_sync (.clk(clk), .d(d), .q(q));\n"
+        "endmodule\n",
+        encoding="utf-8",
+    )
+    gate.write_text(
+        "module gcd (input clk, input d, output q);\n"
+        "  assign q = d;\n"
+        "endmodule\n",
+        encoding="utf-8",
+    )
+    assert netlist_prep.count_verilog_modules(golden) == 2
+    assert netlist_prep.count_verilog_modules(gate) == 1
+
+    step: Any = builder.build_step(
+        workspace=workspace,
+        step_name="post_route_lec",
+        input_def=None,
+        input_verilog=gate,
+        input_db=golden,
+    )
+    builder.build_step_space(step)
+
+    flattened_calls: list[tuple[Path, Path, str]] = []
+
+    def fake_flatten(src: Path | str, dst: Path | str, top: str) -> Path:
+        src_p, dst_p = Path(src), Path(dst)
+        flattened_calls.append((src_p, dst_p, top))
+        dst_p.parent.mkdir(parents=True, exist_ok=True)
+        dst_p.write_text(gate.read_text(encoding="utf-8"), encoding="utf-8")
+        return dst_p
+
+    monkeypatch.setattr(netlist_prep, "flatten_netlist_for_lec", fake_flatten)
+    prepared_golden, prepared_gate = runner._prepare_compare_netlists(workspace, step)
+
+    assert len(flattened_calls) == 1
+    assert flattened_calls[0][2] == "gcd"
+    assert prepared_golden == Path(step.data.dir) / "golden_compare.v"
+    assert prepared_gate == gate
+    assert netlist_prep.count_verilog_modules(prepared_golden) == 1
+
+
+def test_yosys_synthesis_tcl_clears_keep_hierarchy_before_final_flatten():
+    tcl = (
+        Path(__file__).resolve().parents[3]
+        / "chipcompiler"
+        / "tools"
+        / "yosys"
+        / "scripts"
+        / "yosys_synthesis.tcl"
+    )
+    text = tcl.read_text(encoding="utf-8")
+    assert "setattr -unset keep_hierarchy *" in text
+    assert "setattr -mod -unset keep_hierarchy *" in text
+    assert "flatten -noscopeinfo -separator /" in text

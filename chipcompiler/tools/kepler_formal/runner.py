@@ -93,6 +93,8 @@ def _prepare_compare_netlists(workspace: Workspace, step: KeplerFormalStep) -> t
     """
     from chipcompiler.tools.kepler_formal.builder import checks_rtl, write_step_config
     from chipcompiler.tools.kepler_formal.netlist_prep import (
+        count_verilog_modules,
+        flatten_netlist_for_lec,
         liberty_supply_pins,
         physical_cell_names,
         pinless_overlay_names,
@@ -126,6 +128,16 @@ def _prepare_compare_netlists(workspace: Workspace, step: KeplerFormalStep) -> t
         supply_pins,
         empty_port_only_cells=pinless_overlays,
     )
+    if (
+        not checks_rtl(step)
+        and count_verilog_modules(golden) > 1
+        and count_verilog_modules(gate) == 1
+    ):
+        golden = flatten_netlist_for_lec(
+            golden,
+            data_dir / "golden_compare.v",
+            workspace.design.top_module,
+        )
     write_step_config(workspace, step, golden_verilog=golden, gate_verilog=gate)
     return golden, gate
 

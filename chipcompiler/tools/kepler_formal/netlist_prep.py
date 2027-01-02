@@ -34,6 +34,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 from collections.abc import Iterable, Mapping
 from contextlib import suppress
 from functools import lru_cache
@@ -409,3 +410,74 @@ def prepare_netlist(
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(stripped, encoding="utf-8")
     return target
+
+
+_MODULE_DECL = re.compile(r"(?m)^\s*module\s+(?:\\[^\s]+|[A-Za-z_][A-Za-z0-9_$]*)\b")
+
+
+def count_verilog_modules(path: Path | str) -> int:
+    """Count top-level Verilog ``module`` declarations in *path* (plain or .gz)."""
+    source = Path(path)
+    if source.suffix == ".gz":
+        with gzip.open(source, "rt", encoding="utf-8", errors="ignore") as handle:
+            text = handle.read()
+    else:
+        text = source.read_text(encoding="utf-8", errors="ignore")
+    return len(_MODULE_DECL.findall(text))
+
+
+def _tcl_quote(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("[", "\\[")
+    return f'"{escaped}"'
+
+
+def flatten_netlist_for_lec(
+    source: Path | str,
+    target: Path | str,
+    top_module: str,
+) -> Path:
+    """Flatten a hierarchical gate-level Verilog netlist into a 1-module netlist
+    using '/'-separated instance names matching physical DB flattening.
+
+    Does not run ``opt_clean`` so tie cells and sequential boundaries stay 1:1
+    with the gate implementation netlist.
+    """
+    from chipcompiler.tools.yosys.utility import get_yosys_runtime
+
+    source_path = Path(source)
+    target_path = Path(target)
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    stage_path = target_path.with_suffix(".flat.tmp.v")
+    tcl_path = target_path.with_suffix(".flat.tmp.tcl")
+
+    yosys_cmd, yosys_env = get_yosys_runtime()
+    tcl_script = "\n".join(
+        [
+            f"yosys read_verilog -sv {_tcl_quote(str(source_path))}",
+            f"yosys hierarchy -top {_tcl_quote(top_module)}",
+            "yosys setattr -unset keep_hierarchy *",
+            "yosys setattr -mod -unset keep_hierarchy *",
+            "yosys flatten -noscopeinfo -separator /",
+            f"yosys write_verilog -noattr -noexpr -nohex -nodec {_tcl_quote(str(stage_path))}",
+            "",
+        ]
+    )
+    tcl_path.write_text(tcl_script, encoding="utf-8")
+    try:
+        proc = subprocess.run(
+            [*yosys_cmd, "-q", "-c", str(tcl_path)],
+            env=yosys_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    finally:
+        with suppress(OSError):
+            tcl_path.unlink()
+    if proc.returncode != 0 or not stage_path.is_file():
+        with suppress(OSError):
+            stage_path.unlink()
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise OSError(f"flattening hierarchical LEC netlist failed (rc={proc.returncode}): {detail}")
+    os.replace(stage_path, target_path)
+    return target_path
