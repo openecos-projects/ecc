@@ -3,20 +3,19 @@
 import json
 import os
 import uuid
+from pathlib import Path
 
+from chipcompiler.data.flow.controls import geometry_mode
 from chipcompiler.data.handshake.codec import REQ_FILE, load_request
 from chipcompiler.data.types import StepEnum
 from chipcompiler.data.workspace.layout import EccStep
-from chipcompiler.tools.geometry import declared_def, sidecars_path
+from chipcompiler.tools.geometry import copy_clock_tree, declared_def, sidecars_path
 from chipcompiler.utility.file import write_text_atomic
 
 
-def headless_requested() -> bool:
-    mode = os.environ.get("ECC_GEOMETRY_MODE", "eager")
-    if mode not in ("eager", "headless"):
-        raise ValueError(f"Invalid ECC_GEOMETRY_MODE={mode!r}; expected eager or headless")
+def headless_requested(workspace) -> bool:
     # Replay freezes the shared manifest before a viewer can materialize it.
-    return mode == "headless" and not (
+    return geometry_mode(workspace) == "lazy" and not (
         os.environ.get("ECC_REPLAY_SHARED_GEOMETRY") == "1"
         or os.environ.get("ECC_REPLAY_CAPTURE_DIR")
     )
@@ -29,7 +28,7 @@ def save_headless(
     graph: dict | None,
     *,
     skip_thumbnail: bool = False,
-    native_clock_tree: bool = False,
+    native_tree: dict[str, Path] | None = None,
 ) -> bool:
     manifest = step.output.geometry_manifest
     if not step.directory or not manifest or not step.output.def_:
@@ -62,7 +61,11 @@ def save_headless(
             or not drc.stat().st_size
         ):
             raise OSError("DRC display export failed")
-    if stage is not None:
+    if native_tree:
+        destination = sidecars / "clock_tree"
+        destination.mkdir()
+        copy_clock_tree(native_tree, destination)
+    elif stage is not None:
         write_text_atomic(
             sidecars / "clock_tree_request.json", json.dumps({"stage": stage, "graph": graph})
         )
@@ -75,8 +78,6 @@ def save_headless(
         "sidecars_dir": sidecars.relative_to(output).as_posix(),
         "ready": True,
     }
-    if native_clock_tree:
-        marker["native_clock_tree"] = True
     manifest.parent.mkdir(exist_ok=True)
     # An earlier eager or materialized attempt must not win display discovery.
     manifest.unlink(missing_ok=True)

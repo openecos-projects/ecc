@@ -1,7 +1,10 @@
 """ERB1 producer contract and fixtures for chip-viewer-native's seek parity test."""
 
 import gzip
+import hashlib
 import json
+
+import pytest
 
 from chipcompiler.replay.binary_frame import decode_binary_delta, encode_binary_delta
 from chipcompiler.replay.delta import write_frame_with_size
@@ -61,6 +64,59 @@ def frame(objects):
     )
 
 
+def edge_columns():
+    keys = [
+        "g:wire:sub:0123456789abcdef:4294967295",
+        "g:wire:sub:0123456789abcdef:4294967296",
+        "g:wire:sub:0123456789abcdef:00",
+        "g:wire:sub:0123456789abcdef:１",
+        "g::0123456789abcdef:0",
+        "g:wire:sub:0123456789ABCDEf:0",
+        "explicit",
+    ]
+    attrs = [
+        {"net_kind": ""},
+        {"net_kind": None},
+        {"orient": None},
+        {"segment": None},
+        {"placed": 1},
+        {"pins": {}, "custom": "轨"},
+        {"segment": {"begin": [1, 2], "end": [3, 4], "width": 5}},
+    ]
+    objects = {key: geometry("wire:sub", i, **attrs[i]) for i, key in enumerate(keys)}
+    for i, x in enumerate([-(2**63), -1, 2**63 - 1, -1, -(2**63), 1]):
+        objects[f"jump:{i}"] = dict(kind="via", bbox=[x, i, x, i], layer="")
+    objects["empty"] = geometry("via", name="", master="")
+    return {**frame(objects), "remove": keys, "touched": keys[::-1]}
+
+
+@pytest.mark.parametrize(
+    "payload, expected",
+    [
+        (
+            frame(rich_geometry()),
+            "8e12569789dd5b649df354ee57d229b61c51f0ec978a753042cac13142172910",
+        ),
+        (edge_columns(), "2786d2288f317645c9f7181fa0c7b504e8ac159355bb636d40fc7393b7ecd83b"),
+    ],
+)
+def test_erb1_reference_bytes(payload, expected):
+    # Golden digests of the uncompressed v1 encoder at 24aae673b.
+    raw = encode_binary_delta(payload)
+    assert hashlib.sha256(raw).hexdigest() == expected
+    assert decode_binary_delta(raw) == payload
+
+
+def test_chunk_boundary_reference_bytes():
+    objects = {str(i): geometry("wire", -i, layer="M2") for i in range(16385)}
+    raw = encode_binary_delta(frame(objects))
+    assert (
+        hashlib.sha256(raw).hexdigest()
+        == "b7b736e90e3266ad187e0eff51bd9b335d76e81f67f20629f0b823b3d62f64eb"
+    )
+    assert decode_binary_delta(raw) == frame(objects)
+
+
 def test_grids_and_outliers():
     objects = rich_geometry()
     obj = geometry("row", layer="M9", custom=42)
@@ -111,6 +167,10 @@ def test_mixed_columns_and_incremental_state():
     )
     raw = encode_binary_delta(payload)
     assert decode_binary_delta(raw) == payload
+    assert (
+        hashlib.sha256(raw).hexdigest()
+        == "0c304e9daab3a4fdfa661f628dffe6f9fcc37b774daee5ed2fdbc58ce6a278d8"
+    )
     assert keys[0].encode() not in raw
 
 

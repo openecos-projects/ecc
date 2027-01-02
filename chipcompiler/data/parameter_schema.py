@@ -20,6 +20,14 @@ from chipcompiler.data.config_params.scope import (
     split_step_key,
     step_key,
 )
+from chipcompiler.data.flow.controls import (
+    CLOCK_TREE_DEFAULT,
+    DEFAULT_MODE,
+    GEOMETRY_MODES,
+    MODE_PARAM,
+    SNAPSHOT_ALIAS,
+    normalize_geometry_layer,
+)
 from chipcompiler.data.parameter_values import (
     parse_value as parse_value,
 )
@@ -216,13 +224,26 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         output_only=True,
     ),
     ParamSchema(
-        param="geometry.snapshot",
+        param=MODE_PARAM,
+        group="geometry",
+        name="mode",
+        type="str",
+        default=DEFAULT_MODE,
+        choices=GEOMETRY_MODES,
+        applies="all",
+        description="Save geometry immediately (eager), on demand (lazy), or not at all (off)",
+        maps_to={"geometry": "mode"},
+        example="lazy",
+        output_only=True,
+    ),
+    ParamSchema(
+        param=SNAPSHOT_ALIAS,
         group="geometry",
         name="snapshot",
         type="bool",
         default=True,
         applies="all",
-        description="Save automatic geometry snapshots and layout thumbnails after physical steps",
+        description="Legacy alias for geometry.mode: true sets eager, false sets off",
         maps_to={"geometry": "snapshot"},
         example="false",
         output_only=True,
@@ -232,11 +253,11 @@ _SEMANTIC_PARAM_REGISTRY: tuple[ParamSchema, ...] = (
         group="geometry",
         name="clock_tree",
         type="bool",
-        default=True,
+        default=CLOCK_TREE_DEFAULT,
         applies="all",
         description=(
-            "Generate clock-tree visualization data for post_floorplan, CTS, and filler; "
-            "filler uses TYPICAL RC when available"
+            "Generate clock-tree visualization data for post_floorplan, CTS, and filler "
+            "(requires geometry.mode != 'off')"
         ),
         maps_to={"geometry": "clock_tree"},
         example="false",
@@ -274,7 +295,10 @@ _REPLAY_SCHEMA = ParamSchema(
     type="bool",
     default=True,
     applies="all",
-    description="Capture offline layout Replay data for supported steps on the next execution",
+    description=(
+        "Capture layout Replay for supported steps (requires geometry.mode != 'off'; "
+        "lazy mode writes eager snapshots for Replay-captured steps)"
+    ),
     maps_to={"replay": "enabled"},
     example="false",
     output_only=True,
@@ -367,12 +391,18 @@ class ResolvedParam:
 
 
 def resolve_parameters(
-    toml_overrides=None, cli_overrides=None, manifest_overrides=None, pdk: PDK | str | None = None
+    toml_overrides=None,
+    cli_overrides=None,
+    manifest_overrides=None,
+    pdk: PDK | str | None = None,
+    *,
+    workspace_overrides=None,
 ):
     layers = (
-        (cli_overrides or {}, "cli"),
-        (toml_overrides or {}, "ecc.toml"),
-        (manifest_overrides or {}, "project.json"),
+        (normalize_geometry_layer(cli_overrides or {}), "cli"),
+        (normalize_geometry_layer(workspace_overrides or {}), "workspace"),
+        (normalize_geometry_layer(toml_overrides or {}), "ecc.toml"),
+        (normalize_geometry_layer(manifest_overrides or {}), "project.json"),
     )
     pdk_name = pdk.name if isinstance(pdk, PDK) else pdk
     resolved: list[ResolvedParam] = []
@@ -389,6 +419,9 @@ def resolve_parameters(
                 value, source = found
                 resolved.append(ResolvedParam(schema.param, value, default, source, schema, step))
     by_param = {item.param: item for item in resolved if item.step is None}
+    mode = by_param[MODE_PARAM]
+    by_param[SNAPSHOT_ALIAS].value = mode.value != "off"
+    by_param[SNAPSHOT_ALIAS].source = mode.source
     io_mode = by_param["floorplan.io_placer.mode"].value
     for param_name, default in floorplan_mode_defaults(pdk, io_mode).items():
         item = by_param[param_name]
@@ -423,6 +456,8 @@ def _resolve_key(key, schema, layers, pdk, errors):
 def build_backend_overrides(resolved, *, include_defaults: bool = False):
     overrides = {}
     for item in resolved:
+        if item.param == SNAPSHOT_ALIAS:
+            continue  # Derived for reads only; never persist a sibling default.
         if not include_defaults and item.source == "default" and item.value == item.default:
             continue
         target, value = item.schema.maps_to, item.value
@@ -516,7 +551,14 @@ def parse_cli_overrides(pairs, pdk: str | None = None):
             errors.extend(value_errors)
             continue
         result[key] = value
-    return result, errors
+    return _parsed_layer(result, errors)
+
+
+def _parsed_layer(values, errors):
+    try:
+        return normalize_geometry_layer(values), errors
+    except ValueError as exc:
+        return {}, [*errors, str(exc)]
 
 
 def parse_toml_params(params_table, pdk: str | None = None):
@@ -566,4 +608,4 @@ def parse_toml_params(params_table, pdk: str | None = None):
             visit((group,), value)
         else:
             errors.append(f"[params.{group}] must be a table, got {type(value).__name__}")
-    return flat, errors
+    return _parsed_layer(flat, errors)

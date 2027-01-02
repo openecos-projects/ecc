@@ -2,6 +2,7 @@
 
 import logging
 import os
+import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,6 +33,7 @@ from chipcompiler.tools.ecc.module import ECCToolsModule
 from chipcompiler.tools.ecc.power.publication import (
     discard_power_artifacts,
     publish_power_dataset,
+    publish_power_map_displays,
     publish_power_report,
     write_power_step_artifact,
     write_power_summary,
@@ -294,6 +296,9 @@ def run_multicorner_power_analysis(
     run_analysis_fn: Callable[..., None],
 ) -> bool:
     """Publish only after every corner succeeds; discard partial output on failure."""
+    if step.feature.dir:
+        shutil.rmtree(Path(step.feature.dir) / "power_map", ignore_errors=True)
+
     if not signoff_items:
         workspace.logger.error("No signoff STA items found for power analysis")
         return _mark_incomplete(sub_flow)
@@ -319,11 +324,11 @@ def run_multicorner_power_analysis(
 
     data_root = Path(step.data.dir) if step.data.dir else Path(power_data_dir).parent
     pw_corners_root = data_root / "pw_corners"
-    # Replay owns its spatial power evidence even when layout snapshots are disabled.
+    # Stage nominal Replay evidence separately from the published layout snapshot.
     geometry_dir = step.output.dir / "geometry" if step.output.dir else step.output.geometry
     replay_geometry_dir = (
-        str(geometry_dir / "power")
-        if geometry_dir and os.environ.get("ECC_REPLAY_CAPTURE_DIR")
+        str(Path(power_data_dir) / "power_geometry")
+        if os.environ.get("ECC_REPLAY_CAPTURE_DIR")
         else ""
     )
     nominal_index = signoff_items.index(nominal_item)
@@ -422,6 +427,13 @@ def run_multicorner_power_analysis(
     )
 
     saved = save_data_fn(workspace=workspace, step=step, ecc_module=ecc_module, feature_step=False)
+    if saved and step.output.geometry is not None:
+        try:
+            publish_power_map_displays(power_data_dir, power_feature_dir)
+        except OSError as error:
+            shutil.rmtree(Path(power_feature_dir) / "power_map", ignore_errors=True)
+            workspace.logger.error("Power map display publication failed: %s", error)
+            saved = False
     return finalize_save_stage(
         sub_flow,
         saved=saved,

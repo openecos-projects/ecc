@@ -5,12 +5,18 @@ import math
 import os
 import re
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
+
+_MOVABLE_KINDS = {"instance", "macro"}
 
 
 def translations(previous, upsert):
     remaining, moved = {}, {}
     for key, current in upsert.items():
+        if current["kind"] not in _MOVABLE_KINDS:
+            remaining[key] = current
+            continue
         old = previous.get(key)
         offset = translation(old, current)
         if offset is None:
@@ -40,7 +46,7 @@ def translated_pins(pins, dx, dy):
 
 
 def translation(old, new):
-    if not old or old["kind"] not in {"instance", "macro"}:
+    if not old or old["kind"] not in _MOVABLE_KINDS:
         return None
     offset = translation_offset(old, new)
     if offset is None:
@@ -78,6 +84,8 @@ def write_frame_with_size(directory, relative, payload):
         isinstance(payload, dict)
         and isinstance(payload.get("upsert"), dict)
         and "sequence" in payload
+        # The binary wire format cannot represent scope replacement.
+        and "replace_scope" not in payload
         and len(payload["upsert"]) + len(payload.get("remove", ()))
         >= int(os.getenv("ECC_REPLAY_BINARY_MIN_OBJECTS", BINARY_MIN_OBJECTS))
     ):
@@ -130,6 +138,12 @@ FIXED_GROUPS = {
 }
 
 
+@lru_cache(maxsize=256)
+def _numeric_layer(layer: str) -> int:
+    suffix = re.search(r"([0-9]+)\Z", layer)
+    return min(int(suffix[1]), 2**32 - 1) if suffix else 2**32 - 1
+
+
 def reveal_group(obj):
     kind, layer = obj["kind"], obj.get("layer", "")
     if kind in {"route_congestion", "route_violation", "route_region"}:
@@ -137,12 +151,9 @@ def reveal_group(obj):
     if kind in FIXED_GROUPS:
         rank, name = FIXED_GROUPS[kind]
         return rank, 0, name
-    if kind in {"instance", "macro"}:
+    if kind in _MOVABLE_KINDS:
         return 6, 0, f"Cells · {obj.get('master', '')}"
-    numeric_layer = 0
-    if kind in {"pdn", "wire", "via"}:
-        suffix = re.search(r"([0-9]+)\Z", layer)
-        numeric_layer = min(int(suffix[1]), 2**32 - 1) if suffix else 2**32 - 1
+    numeric_layer = _numeric_layer(layer) if kind in {"pdn", "wire", "via"} else 0
     rank = 7 if kind in {"pdn", "wire", "via", "route"} else 8
     name = f"PDN · {layer or 'connections'}" if kind == "pdn" else f"{kind} · {layer}"
     return rank, numeric_layer, name
@@ -152,19 +163,25 @@ def classify_clip(previous, frame, objects, upsert, removed):
     """Match chip-viewer's clip plan using the semantic diff before encoding it."""
     if previous is None and frame["state_domain"] == "native_input":
         return "hold", 0.35
+    if frame.get("geometry_ref") == "final":
+        # Endpoint-only recordings still need a playable process clip.
+        if previous is None or previous["state_domain"] == "native_input":
+            return "reveal", 0.5
+        return "hold", 0.0
     boundary = previous is None or any(previous[k] != frame[k] for k in ("phase", "subflow"))
     motion_domain = (
-        frame["phase"] == "pre_optimizer_step"
+        frame.get("phase") == "pre_optimizer_step"
         and previous is not None
         and previous["state_domain"] == frame["state_domain"] == "algorithm_state"
     ) or (
-        frame["phase"] == "global_placement"
+        frame.get("phase") == "global_placement"
         and previous is not None
         and previous["state_domain"] == frame["state_domain"] == "gp_iteration"
     )
     motion = not removed and not boundary and motion_domain
     largest_move = 0.0
     groups = Counter()
+    group_cache = {}
     for key, obj in upsert.items():
         if motion:
             old = objects.get(key)
@@ -172,13 +189,16 @@ def classify_clip(previous, frame, objects, upsert, removed):
             motion = (
                 offset is not None
                 and old is not None
-                and obj["kind"] in {"instance", "macro"}
+                and obj["kind"] in _MOVABLE_KINDS
                 and old["kind"] == obj["kind"]
                 and all(old.get(k, "") == obj.get(k, "") for k in ("master", "layer"))
             )
             if offset is not None:
                 largest_move = max(largest_move, math.hypot(*offset))
-        group = reveal_group(obj)
+        fields = obj["kind"], obj.get("layer", ""), obj.get("master", "")
+        if fields not in group_cache:
+            group_cache[fields] = reveal_group(obj)
+        group = group_cache[fields]
         if group is not None:
             groups[group] += 1
     if groups or removed:

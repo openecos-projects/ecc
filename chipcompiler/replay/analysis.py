@@ -299,6 +299,7 @@ def collect_analysis(
         ],
         StepEnum.STA: [("feature/**/timing_paths.json", timing)],
         StepEnum.POWER_ANALYSIS: [
+            ("data/pw/power_geometry/instance_power_geometry.tsv", power),
             ("output/geometry/power/instance_power_geometry.tsv", power),
             (candidate(resolve_power_dataset), power),
         ],

@@ -74,6 +74,38 @@ def test_multiple_edits_use_project_flow_and_schema_without_writes(parameter_wor
     }
 
 
+def _lazy_workspace(create):
+    ws = create(explicit={"geometry.mode": "lazy"})
+    with (ws.path / "home/params.toml").open("a") as params:
+        params.write('\n[params.geometry]\nmode = "lazy"\n')
+    return ws
+
+
+def test_preview_rejects_contradictory_geometry_aliases(parameter_workspace):
+    ws = _lazy_workspace(parameter_workspace)
+    result = analyze_parameters(ws, ["geometry.mode=lazy", "geometry.snapshot=true"])["preview"]
+    assert not result["valid"]
+    assert result["errors"] == [{"key": "geometry.snapshot", "code": "invalid_parameter_patch"}]
+    assert result["changes"] == result["affected"] == result["invalidated"] == []
+
+
+def test_geometry_alias_dirties_batch_with_unchanged_physical_edit(parameter_workspace):
+    ws = _lazy_workspace(parameter_workspace)
+    physical = "floorplan.core_util=0.48"
+    result = analyze_parameters(ws, ["geometry.snapshot=true", physical])["preview"]
+    assert result == analyze_parameters(ws, [physical, "geometry.mode=eager"])["preview"]
+    assert result["changes"][-1] == {
+        "key": "geometry.mode",
+        "before": "lazy",
+        "after": "eager",
+        "firstAffected": None,
+        "changed": True,
+    }
+    assert result["firstAffected"] == "pre_floorplan"
+    assert result["affected"] == result["invalidated"] == [step["name"] for step in ws.steps[1:]]
+    assert result["retained"] == ["synthesis"]
+
+
 def test_dependency_read_changes_the_first_affected_step(parameter_workspace):
     ws = parameter_workspace()
     layer = analyze_parameters(ws, ["route.bottom_layer=M3"])["preview"]

@@ -149,8 +149,9 @@ def test_workspace_lists_mode_dependent_pdn_defaults(
         }
 
 
+@pytest.mark.parametrize("enabled", [True, False])
 def test_replay_cli_parameter_persists_without_invalidating_or_reordering_flow(
-    create_cli_project, monkeypatch
+    create_cli_project, monkeypatch, enabled
 ):
     import tomllib
     from copy import deepcopy
@@ -172,7 +173,7 @@ def test_replay_cli_parameter_persists_without_invalidating_or_reordering_flow(
                 "param",
                 "set",
                 "replay.enabled",
-                "true",
+                json.dumps(enabled),
                 "--workspace",
                 "baseline",
                 "--project",
@@ -182,10 +183,11 @@ def test_replay_cli_parameter_persists_without_invalidating_or_reordering_flow(
         )
         == 0
     )
-    assert workspace.parameters.data["replay"] == {"enabled": True}
+    assert workspace.parameters.data["replay"] == {"enabled": enabled}
     assert workspace.flow.data["steps"] == before
+    assert json.loads(workspace.flow.path.read_text())["options"]["replay"] == {"enabled": enabled}
     assert tomllib.loads(workspace.parameters.path.read_text())["params"]["replay"] == {
-        "enabled": True
+        "enabled": enabled
     }
 
 
@@ -570,7 +572,11 @@ def test_snapshot_toggle_persists_without_invalidating_successful_steps(
     _write_manifest(project_dir)
     workspace = _workspace(Path(project_dir) / "baseline")
     workspace.parameters.data["geometry"] = {"clock_tree": True}
-    workspace.flow.data["options"] = {"custom": "retained", "geometry": {"custom": "retained"}}
+    workspace.flow.data["options"] = {
+        "custom": "retained",
+        "geometry": {"custom": "retained"},
+        "replay": {"custom": "retained"},
+    }
     steps = deepcopy(workspace.flow.data["steps"])
     monkeypatch.setattr(
         "chipcompiler.storage.workspace.load_workspace", lambda _, **_kwargs: workspace
@@ -604,7 +610,13 @@ def test_snapshot_toggle_persists_without_invalidating_successful_steps(
         assert workspace.flow.data["steps"] == steps
         expected = {
             "custom": "retained",
-            "geometry": {"custom": "retained", "snapshot": enabled, "clock_tree": enabled},
+            "geometry": {
+                "custom": "retained",
+                "mode": "eager" if enabled else "off",
+                "snapshot": enabled,
+                "clock_tree": enabled,
+            },
+            "replay": {"custom": "retained", "enabled": enabled},
         }
         assert workspace.flow.data["options"] == expected
         assert json.loads(workspace.flow.path.read_text())["options"] == expected

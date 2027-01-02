@@ -1,6 +1,6 @@
 """Workspace-local parameter persistence shared by Engine and CLI."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from pathlib import Path
 from typing import cast
@@ -10,6 +10,14 @@ from chipcompiler.data.config_params.floorplan import (
     FLOORPLAN_MODE_PARAMS,
     floorplan_mode_defaults,
     is_explicit_core_margin,
+)
+from chipcompiler.data.flow.controls import (
+    MODE_PARAM,
+    SNAPSHOT_ALIAS,
+    geometry_mode,
+    geometry_snapshot_requested,
+    snapshot_mode,
+    stored_geometry_mode,
 )
 from chipcompiler.data.parameter import update_parameters
 from chipcompiler.data.parameter_schema import (
@@ -134,6 +142,10 @@ def workspace_param_value(
     the workspace baseline config carries; generated step configs are never
     read, since they are stale until the step runs again.
     """
+    if schema.param == MODE_PARAM:
+        return geometry_mode(workspace)
+    if schema.param == SNAPSHOT_ALIAS:
+        return geometry_snapshot_requested(workspace)
     if schema.pdk_target is not None:
         raise ValueError(f"{schema.param} requires a full workspace refresh")
     if step is not None and is_step_scoped(schema):
@@ -212,6 +224,9 @@ def update_workspace_param_value(
     Raises :class:`~chipcompiler.data.step_parameters.ParameterStepError`
     for a missing or inapplicable step.
     """
+    if schema.param == SNAPSHOT_ALIAS:
+        schema, value = lookup_schema(MODE_PARAM), snapshot_mode(value)
+        assert schema is not None
     scope = _checked_scope(workspace, schema, step)
     validate_frequency_edit(workspace.parameters.data, schema.param, value)
     records = _override_records(workspace.parameters.data)
@@ -267,6 +282,9 @@ def _delete_nested_key(mapping: dict, path: tuple[str, ...]) -> None:
 def unset_workspace_param(
     workspace, schema, step: str | None = None
 ) -> tuple[object, str | None] | None:
+    if schema.param == SNAPSHOT_ALIAS:
+        schema = lookup_schema(MODE_PARAM)
+        assert schema is not None
     scope = _checked_scope(workspace, schema, step)
     records = _override_records(workspace.parameters.data)
     record = _find_record(records, schema.param, scope)
@@ -337,6 +355,10 @@ def _apply_workspace_value(workspace, schema, value: object, step: str | None = 
     if step is not None:
         set_step_value(workspace.parameters.data, step, schema.param, value)
         return
+    if schema.param == MODE_PARAM:
+        data = workspace.parameters.data
+        data.get("geometry", {}).pop("snapshot", None)
+        _migrate_source(data)
     resolved = ResolvedParam(schema.param, value, schema.default, "workspace", schema)
     update_parameters(build_backend_overrides([resolved]), workspace.parameters.data)
     if schema.maps_to is None:
@@ -352,6 +374,27 @@ def _apply_workspace_value(workspace, schema, value: object, step: str | None = 
             current[target.json_path[-1]] = deepcopy(target.render(value))
 
 
+def _migrate_source(data: dict) -> None:
+    sources = data.get(PARAM_SOURCES_KEY)
+    if isinstance(sources, dict) and SNAPSHOT_ALIAS in sources:
+        data[PARAM_SOURCES_KEY] = sources = sources.copy()
+        sources.setdefault(MODE_PARAM, sources.pop(SNAPSHOT_ALIAS))
+
+
+def canonical_workspace_parameters(parameters: Mapping[str, object]) -> dict:
+    """Read legacy stored values, sources and journal as a single canonical layer."""
+    data = dict(parameters)
+    geometry = data.get("geometry")
+    if isinstance(geometry, dict) and "snapshot" in geometry:
+        data["geometry"] = geometry = geometry.copy()
+        geometry["mode"] = stored_geometry_mode(geometry)
+        del geometry["snapshot"]
+    _migrate_source(data)
+    if WORKSPACE_PARAM_OVERRIDES_KEY in data:
+        _set_override_records(data, _override_records(data))
+    return data
+
+
 def _override_records(parameters: dict) -> list[dict]:
     raw = parameters.get(WORKSPACE_PARAM_OVERRIDES_KEY, [])
     if not isinstance(raw, list):
@@ -363,6 +406,11 @@ def _override_records(parameters: dict) -> list[dict]:
         if "baseline" not in item and "value" not in item:
             continue
         record = deepcopy(item)
+        if record["key"] == SNAPSHOT_ALIAS:
+            record["key"] = MODE_PARAM
+            for field in ("baseline", "value"):
+                if field in record:
+                    record[field] = snapshot_mode(record[field])
         # TOML has no null: a baseline of None is stored as an absent key.
         record.setdefault("baseline", None)
         records.append(record)

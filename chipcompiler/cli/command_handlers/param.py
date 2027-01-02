@@ -31,6 +31,7 @@ from chipcompiler.cli.project.params import (
 )
 from chipcompiler.cli.project.timing_inputs import shadowed_clock_warnings
 from chipcompiler.data.config_params.common import FLOW_STEP_NAMES, PDK_SCOPE
+from chipcompiler.data.flow.controls import SNAPSHOT_ALIAS, canonical_key, normalize_geometry_layer
 from chipcompiler.data.step_parameters import (
     parse_step_key,
     split_step_key,
@@ -444,7 +445,7 @@ def param_diff(args, ctx: CommandContext) -> CommandResult:
 
     records = []
     for rp in resolved:
-        if rp.value != rp.default:
+        if rp.param != SNAPSHOT_ALIAS and rp.value != rp.default:
             records.append(
                 {
                     "param": rp.key,
@@ -466,7 +467,7 @@ def param_apply(args, ctx: CommandContext) -> CommandResult:
     try:
         parsed_sets = _parse_parameter_sets(args.sets)
         _validate_parameter_patch(parsed_sets, args.unsets)
-        values = _parse_parameter_values(parsed_sets, ctx)
+        values = normalize_geometry_layer(_parse_parameter_values(parsed_sets, ctx))
     except ValueError as exc:
         return CommandResult.err([error_record("invalid_parameter_patch", reason=str(exc))])
     if args.commit_step_output and args.step is None:
@@ -597,10 +598,10 @@ def _parse_parameter_sets(values: tuple[str, ...]) -> tuple[tuple[str, str], ...
 def _validate_parameter_patch(sets: tuple[tuple[str, str], ...], unsets: tuple[str, ...]) -> None:
     if not sets and not unsets:
         raise ValueError("At least one --set or --unset is required")
-    unset_keys = set(unsets)
+    unset_keys = {canonical_key(key) for key in unsets}
     if len(unset_keys) != len(unsets):
         raise ValueError("Duplicate --unset")
-    overlap = {key for key, _raw in sets} & unset_keys
+    overlap = {canonical_key(key) for key, _raw in sets} & unset_keys
     if overlap:
         raise ValueError(f"Parameter cannot be set and unset: {min(overlap)}")
     for key in (*[key for key, _raw in sets], *unsets):

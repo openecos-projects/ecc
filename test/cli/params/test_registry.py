@@ -3,6 +3,7 @@ from typing import Any
 import pytest
 
 from chipcompiler.cli.project.effective_config import _diverging_lower_keys
+from chipcompiler.data.flow.controls import canonical_key
 from chipcompiler.data.parameter_schema import config_patch
 from chipcompiler.data.step_parameters import is_step_scoped
 from chipcompiler.data.workspace.parameters import workspace_param_step
@@ -451,7 +452,7 @@ class TestBackendMapping:
         """Every registered parameter must be safe through resolution and projections."""
         resolved, errors = resolve_parameters(cli_overrides={schema.param: schema.default})
         assert errors == []
-        rp = next(item for item in resolved if item.param == schema.param)
+        rp = next(item for item in resolved if item.param == canonical_key(schema.param))
 
         backend = build_backend_overrides([rp])
         config = config_patch([rp])

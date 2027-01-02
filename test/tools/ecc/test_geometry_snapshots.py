@@ -1,6 +1,7 @@
 """Optional snapshots leave physical results intact, including in worker-built steps."""
 
 import json
+import os
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -10,13 +11,15 @@ from chipcompiler.data import OriginDesign, StepEnum, Workspace
 from chipcompiler.data.parameter import Parameters
 from chipcompiler.engine import EngineFlow
 from chipcompiler.engine.snapshot.projections import collect_workspace_projections
-from chipcompiler.replay.capture import capture_step
+from chipcompiler.replay.capture import capture_native, capture_step
+from chipcompiler.replay.storage import atomic_json, read_json
 from chipcompiler.tools import eda
 from chipcompiler.tools.ecc import ECCToolsModule, runner
 from chipcompiler.tools.ecc.builder import build_step, build_step_space
 from chipcompiler.tools.ecc.clock_tree import clock_tree_stage_for_step
 from chipcompiler.tools.ecc.defview import run_defview
 from chipcompiler.tools.ecc.execution import database
+from chipcompiler.tools.ecc_placeopt import artifacts as placeopt_artifacts
 from chipcompiler.tools.geometry import is_geometry_artifact_ready
 from chipcompiler.utility import json_write
 from test.flow_fixture import current_flow_document
@@ -128,10 +131,9 @@ def test_disabled_snapshot_also_disables_clock_tree_capture(tmp_path, step_name)
 
 
 def test_explicit_defview_still_exports_geometry(tmp_path, native_snapshot, monkeypatch):
-    monkeypatch.setenv("ECC_GEOMETRY_MODE", "headless")
     workspace = Workspace(
         directory=tmp_path,
-        parameters=Parameters(data={"geometry": {"snapshot": False}}),
+        parameters=Parameters(data={"geometry": {"mode": "off"}}),
     )
     step = build_step(workspace, StepEnum.DEFVIEW.value, None, None)
     build_step_space(step)
@@ -149,12 +151,11 @@ def test_explicit_defview_still_exports_geometry(tmp_path, native_snapshot, monk
 def test_headless_stage_only_completion_and_projection(
     tmp_path, native_snapshot, monkeypatch, step_name
 ):
-    monkeypatch.setenv("ECC_GEOMETRY_MODE", "headless")
     monkeypatch.setattr(database, "publish_reused_geometry", Mock(side_effect=AssertionError))
     workspace = Workspace(
         directory=tmp_path,
         design=OriginDesign(name="chip"),
-        parameters=Parameters(data={"geometry": {"clock_tree": True}}),
+        parameters=Parameters(data={"geometry": {"mode": "lazy", "clock_tree": True}}),
     )
     step = build_step(workspace, step_name, None, None)
     build_step_space(step)
@@ -206,18 +207,20 @@ def test_headless_stage_only_completion_and_projection(
     assert not is_geometry_artifact_ready(manifest)
 
 
-def test_headless_replay_freeze_and_invalid_mode(tmp_path, monkeypatch, native_snapshot):
+@pytest.mark.parametrize("guard", ["ECC_REPLAY_SHARED_GEOMETRY", "ECC_REPLAY_CAPTURE_DIR"])
+def test_headless_replay_freeze_and_invalid_mode(tmp_path, monkeypatch, native_snapshot, guard):
     workspace = Workspace(directory=tmp_path, design=OriginDesign(name="chip"))
+    workspace.parameters.data["geometry"] = {"mode": "lazy"}
     step = build_step(workspace, "sta", None, None)
     build_step_space(step)
-    monkeypatch.setenv("ECC_GEOMETRY_MODE", "headless")
-    monkeypatch.setenv("ECC_REPLAY_SHARED_GEOMETRY", "1")
+    monkeypatch.setenv(guard, "1" if guard == "ECC_REPLAY_SHARED_GEOMETRY" else str(tmp_path))
+    monkeypatch.setattr("chipcompiler.replay.capture.capture_native", Mock())
     assert runner.save_data(workspace, step, native_snapshot)
     native_snapshot.geometry_snapshot_save.assert_called_once()
     assert step.output.geometry_manifest
     assert not step.output.geometry_manifest.with_name("headless.json").exists()
-    monkeypatch.setenv("ECC_GEOMETRY_MODE", "invalid")
-    with pytest.raises(ValueError, match="ECC_GEOMETRY_MODE"):
+    workspace.parameters.data["geometry"]["mode"] = "invalid"
+    with pytest.raises(ValueError, match="geometry.mode"):
         runner.save_data(workspace, step, native_snapshot)
 
 
@@ -247,7 +250,7 @@ def test_layout_image_without_gds_does_not_degrade_non_gds_steps(tmp_path, monke
 
 @pytest.mark.parametrize("record", [False, True])
 @pytest.mark.parametrize("snapshot", [False, True])
-def test_routing_replay_is_independent_of_automatic_snapshot(
+def test_routing_replay_requires_snapshot_and_reuses_the_result(
     tmp_path, native_snapshot, record, snapshot
 ):
     workspace = Workspace(
@@ -267,16 +270,125 @@ def test_routing_replay_is_independent_of_automatic_snapshot(
         outcome["ok"] = runner.save_data(workspace, step, native_snapshot)
     assert outcome["ok"]
     assert native_snapshot.geometry_snapshot_save.called is snapshot
-    assert native_snapshot.ecc.replay_geometry.called is record
+    native_snapshot.ecc.replay_geometry.assert_not_called()
     assert step.output.dir is not None
     root = step.output.dir / "geometry/replay"
-    assert root.exists() is record
-    if record:
+    enabled = record and snapshot
+    assert root.exists() is enabled
+    if enabled:
         pointer = json.loads((root / "manifest.json").read_text())
         assert pointer["status"] == "complete"
         manifest = json.loads((root / pointer["manifest"]).read_text())
-        assert manifest["frames"]
-        assert ("shared_geometry" in manifest) is snapshot
+        (frame,) = manifest["frames"]
+        assert (frame["geometry_ref"], frame["encoding"]) == ("final", "json+geometry_ref")
+        assert manifest["shared_geometry"]["manifest"] == "geometry.manifest"
+
+
+def test_placeopt_routing_replays_frozen_input_without_loading_input_db(
+    tmp_path, native_snapshot, monkeypatch
+):
+    workspace = Workspace(directory=tmp_path, design=OriginDesign(name="gcd"))
+    step = build_step(workspace, StepEnum.ROUTING.value, None, None, tool="placeopt")
+    build_step_space(step)
+    source = write_manifest(tmp_path / "cts_placeopt/output/geometry", epoch=1)
+    native_snapshot.ecc = Mock()
+    monkeypatch.setattr(placeopt_artifacts, "reload_step_database", lambda *_: native_snapshot)
+
+    # The external router only opens the committed design in the Python worker.
+    with capture_step(workspace, step, resolve_input_geometry=lambda *_: source) as outcome:
+        outcome["ok"] = placeopt_artifacts.reload_and_publish_step_artifacts(workspace, step, None)
+
+    assert outcome["ok"]
+    native_snapshot.ecc.replay_geometry.assert_not_called()
+    assert step.output.geometry is not None
+    root = step.output.geometry / "replay"
+    pointer = read_json(root / "manifest.json")
+    recording = read_json(root / pointer["manifest"])
+    assert [frame["geometry_ref"] for frame in recording["frames"]] == ["input", "final"]
+
+
+@pytest.mark.parametrize(
+    "case", ["first", "middle", "last", "unrelated", "no-input", "incomplete", "repair", "zero"]
+)
+def test_filler_always_records_committed_database(tmp_path, native_snapshot, monkeypatch, case):
+    workspace = Workspace(
+        directory=tmp_path,
+        design=OriginDesign(name="gcd", top_module="gcd"),
+        parameters=Parameters(data={"geometry": {"clock_tree": False}}),
+    )
+    step = build_step(workspace, StepEnum.FILLER.value, None, None)
+    build_step_space(step)
+    assert step.output.dir is not None
+    root = step.output.dir / "geometry/replay"
+    cell = {"kind": "instance", "bbox": [0, 0, 1, 1]}
+    rows = {} if case == "zero" else {k: cell for k in ("first", "middle", "last")}
+    committed = {"base": cell}
+
+    def insert(**_):
+        committed.update(rows)
+        capture = Path(os.environ["ECC_REPLAY_CAPTURE_DIR"])
+        for i, key in enumerate(rows):
+            if key == case:
+                continue
+            unrelated = case == "unrelated"
+            atomic_json(
+                capture / f"ecc-tools-{i}.json",
+                dict(
+                    producer="ecc-tools-1",
+                    sequence=i,
+                    elapsed_ns=i,
+                    phase="other" if unrelated else "row",
+                    state_domain="algorithm_state",
+                    subflow="filler",
+                    scope="patch",
+                    objects={} if unrelated else {key: cell},
+                ),
+            )
+        return True
+
+    def repair(step_json, **_):
+        if case == "repair":
+            committed["diode"] = cell
+        report = (
+            {}
+            if case == "incomplete"
+            else {"inserted_diodes": int(case == "repair"), "inserted_stubs": 0}
+        )
+        atomic_json(step_json, report)
+        return True
+
+    def save_geometry(output_dir, **_):
+        write_manifest(output_dir)
+        atomic_json(output_dir / "geometry.instances.bin", committed)
+        return True
+
+    native_snapshot.geometry_snapshot_save.side_effect = save_geometry
+    native_snapshot.ecc = Mock()
+    native_snapshot.run_filler.side_effect = insert
+    native_snapshot.repair_antenna.side_effect = repair
+    monkeypatch.setattr(runner, "get_eda_instance", lambda **_: native_snapshot)
+    monkeypatch.setattr(runner, "merge_pdk_cell_layouts", lambda *_: True)
+    monkeypatch.setattr(runner, "run_analysis", lambda **_: None)
+    with capture_step(workspace, step) as outcome:
+        if case != "no-input":
+            native_snapshot.ecc.replay_geometry.return_value = json.dumps({"base": cell})
+            capture_native(native_snapshot)
+        outcome["ok"] = runner.run_filler(workspace, step)
+    assert outcome["ok"]
+    assert native_snapshot.ecc.replay_geometry.call_count == int(case != "no-input")
+    pointer = read_json(root / "manifest.json")
+    assert pointer["status"] == "complete"
+    manifest = root / pointer["manifest"]
+    recording = read_json(manifest)
+    final = recording["frames"][-1]
+    assert (final["geometry_ref"], final["state_domain"]) == ("final", "native_committed")
+    assert read_json(manifest.parent / final["path"])["upsert"] == {}
+    assert "geometry.instances.bin" in recording["shared_geometry"]["files"]
+    assert read_json(root.parent / "geometry.instances.bin") == {
+        "base": cell,
+        **rows,
+        **({"diode": cell} if case == "repair" else {}),
+    }
 
 
 @pytest.mark.parametrize("skip", [False, True], ids=["default", "skip-display"])
@@ -312,7 +424,12 @@ def test_harden_layout_omits_thumbnail_only(tmp_path, native_snapshot):
     build_step_space(step)
     if step.output.image is not None:
         step.output.image.write_text("stale thumbnail")
+    assert step.output.geometry is not None
+    marker = step.output.geometry / "headless.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("stale")
     save_harden_layout(workspace, step, native_snapshot)
+    assert not marker.exists()
     native_snapshot.geometry_snapshot_save.assert_called_once_with(
         output_dir=step.output.geometry,
         thumbnail_path=None,

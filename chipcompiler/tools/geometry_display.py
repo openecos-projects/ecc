@@ -5,6 +5,7 @@ import logging
 import re
 import shutil
 import uuid
+import zlib
 from contextlib import suppress
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from chipcompiler.data.artifacts.geometry import MAX_METADATA as MAX_METADATA
 from chipcompiler.data.artifacts.geometry import belongs_to_step, metadata
 from chipcompiler.tools.geometry import manifest_version, parse_manifest, read_headless
 from chipcompiler.utility.compressed_io import link_or_copy_atomic
-from chipcompiler.utility.file import write_text_atomic
+from chipcompiler.utility.file import write_bytes_atomic, write_text_atomic
 from chipcompiler.utility.path import resolve_within
 from chipcompiler.utility.workspace_lock import workspace_lock
 
@@ -59,6 +60,27 @@ def begin(step) -> int:
         return marker.stat().st_mtime_ns
     finally:
         marker.unlink(missing_ok=True)
+
+
+def transcode_records_zlib(source: Path, target: Path) -> bool:
+    """Compress validated RECORDS and their offset table only if it saves space."""
+    with source.open("rb") as stream:
+        header = stream.read(HEADER.size)
+        if len(header) != HEADER.size:
+            return False
+        magic, version, encoding, size, record_size, count, index = HEADER.unpack(header)
+        if (magic, version, encoding, record_size) != (b"ECOSDSP1", 1, 2, 0):
+            return False
+        catalog = stream.read(size)
+        body = stream.read()
+    compressed = zlib.compress(body, level=1)
+    if len(compressed) >= len(body):
+        return False
+    # Encoding 3 addresses the index relative to the decoded body, not the file.
+    decoded_index = index - HEADER.size - size
+    header = HEADER.pack(magic, version, 3, size, 0, count, decoded_index)
+    write_bytes_atomic(target, header + catalog + compressed)
+    return True
 
 
 def publish(step, started_ns: int, *, require_fresh_manifest: bool = False) -> bool:
@@ -115,7 +137,10 @@ def publish(step, started_ns: int, *, require_fresh_manifest: bool = False) -> b
         try:
             # Scratch reporters may truncate these names in place on the next attempt.
             for index, source in enumerate(sources):
-                shutil.copyfile(source, temporary / f"{index:04}.gdisplay")
+                target = temporary / f"{index:04}.gdisplay"
+                if not transcode_records_zlib(source, target):
+                    shutil.copyfile(source, target)
+                metadata(target, validate_index=True)
             temporary.rename(destination)
         except BaseException:
             shutil.rmtree(temporary, ignore_errors=True)
@@ -151,8 +176,10 @@ def _publish_files(manifest: Path, sources: list[Path], before: bytes) -> None:
         entries = []
         for index, source in enumerate(sources):
             filename = f"{index:04}.gdisplay"
-            link_or_copy_atomic(source, destination / filename)
-            metadata(destination / filename, validate_index=True)
+            target = destination / filename
+            if not transcode_records_zlib(source, target):
+                link_or_copy_atomic(source, target)
+            metadata(target, validate_index=True)
             entries.append(f"display.{index:04}={(relative / filename).as_posix()}\n")
         text = "".join(
             line

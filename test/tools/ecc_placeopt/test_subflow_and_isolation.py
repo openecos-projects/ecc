@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from chipcompiler.data.artifacts.geometry import CLOCK_TREE_FILENAMES, native_clock_tree
 from chipcompiler.data.types import StateEnum, StepEnum
 from chipcompiler.diagnostics.core.model import StepDiagnosticError
 from chipcompiler.runtime.protocol.termination import active_attempt_id
@@ -191,15 +192,20 @@ def test_isolated_design_and_progress_permissions(tmp_path):
     assert src.stat().st_mode & 0o777 == 0o600
 
 
-def test_clock_tree_epoch_permissions(make_step, tmp_path):
+def test_clock_tree_epoch_permissions(workspace, make_step, tmp_path):
     step = make_step(StepEnum.CTS.value)
-    manifest = write_manifest(step.output.geometry, epoch=1)
+    module = Mock()
+    module.geometry_snapshot_save.side_effect = lambda **kw: write_manifest(
+        kw["output_dir"], epoch=1
+    )
     source = tmp_path / "clock_tree"
     source.mkdir()
-    for _, filename in artifacts._CLOCK_TREE_FILES:
+    for filename in CLOCK_TREE_FILENAMES.values():
         (source / filename).write_bytes(b"clock tree")
-    artifacts._publish_clock_tree_binary(step, source)
-    fields = validate_manifest(manifest)
-    for key, filename in artifacts._CLOCK_TREE_FILES:
+    assert ecc_runner._save_geometry_snapshot(
+        workspace, step, module, native_tree=native_clock_tree(source)
+    )
+    fields = validate_manifest(step.output.geometry_manifest)
+    for key, filename in CLOCK_TREE_FILENAMES.items():
         assert fields[key] == f"epochs/1/{filename}"
         _assert_readable_and_isolated(step.output.geometry / fields[key])

@@ -283,6 +283,7 @@ def execute_fresh_run(
 
             if cfg.params_overrides or cli_overrides:
                 from chipcompiler.cli.project.params import project_parameter_pdk
+                from chipcompiler.data.flow.controls import SNAPSHOT_ALIAS
                 from chipcompiler.data.step_parameters import STEP_PARAMS_KEY
                 from chipcompiler.params import (
                     build_backend_overrides,
@@ -303,7 +304,11 @@ def execute_fresh_run(
                 if config_overrides:
                     update_parameters({CONFIG_OVERRIDES_KEY: config_overrides}, parameters)
                 pdk_cli_overrides = build_pdk_overrides(resolved)
-                param_sources = {item.key: item.source for item in resolved if item.is_explicit}
+                param_sources = {
+                    item.key: item.source
+                    for item in resolved
+                    if item.is_explicit and item.key != SNAPSHOT_ALIAS
+                }
                 step_params = build_step_params(resolved)
                 if step_params:
                     parameters[STEP_PARAMS_KEY] = step_params

@@ -16,14 +16,10 @@ from .binary.format import BinaryLimit as BinaryLimit
 from .grids import extract_regular_grids
 
 CANONICAL = re.compile(r"g:(.+):([0-9a-f]{16}):(0|[1-9][0-9]{0,9})\Z", re.DOTALL)
+_PLAIN_COLUMNS = frozenset(("kind", "bbox", "name", "layer", "master", "net_kind"))
 COLUMNS = {
-    "kind",
-    "bbox",
-    "name",
-    "layer",
-    "master",
+    *_PLAIN_COLUMNS,
     "orient",
-    "net_kind",
     "placed",
     "segment",
     "pins",
@@ -45,6 +41,8 @@ def column(fmt, values):
 
 
 def canonical(key):
+    if not key.startswith("g:"):
+        return None
     m = CANONICAL.fullmatch(key)
     if m and (ordinal := int(m[3])) <= 0xFFFFFFFF:
         return m[1], int(m[2], 16), ordinal
@@ -57,7 +55,10 @@ class Writer:
         self.strings = {None: 0}
 
     def index(self, value):
-        return self.strings.setdefault(value, len(self.strings))
+        index = self.strings.get(value)
+        if index is None:
+            index = self.strings[value] = len(self.strings)
+        return index
 
     def key(self, key):
         parts = canonical(key)
@@ -102,9 +103,12 @@ class Writer:
         boxes = [o["bbox"] for o in objects]
         x, y = boxes[0][:2]
         coords = [[], [], [], []]
+        dx, dy, widths, heights = coords
         for lx, ly, hx, hy in boxes:
-            for col, value in zip(coords, (lx - x, ly - y, hx - lx, hy - ly), strict=True):
-                col.append(value)
+            dx.append(lx - x)
+            dy.append(ly - y)
+            widths.append(hx - lx)
+            heights.append(hy - ly)
             x, y = lx, ly
         if any(max(c) >= 2**63 for c in coords[2:]):
             raise BinaryLimit("bbox span exceeds i64")
@@ -152,6 +156,8 @@ class Writer:
         segments = []
         pins, extras = [], []
         for i, o in enumerate(objects):
+            if o.keys() <= _PLAIN_COLUMNS and isinstance(o.get("net_kind", ""), str):
+                continue
             extra = {
                 k: v
                 for k, v in o.items()
@@ -229,7 +235,7 @@ def encode_binary_delta(payload: dict) -> bytes:
             start = 0
             for j in range(1, len(chunk)):
                 a, b = chunk[j - 1][1]["bbox"], chunk[j][1]["bbox"]
-                if any(not -(2**63) <= b[k] - a[k] < 2**63 for k in (0, 1)):
+                if not (-(2**63) <= b[0] - a[0] < 2**63 and -(2**63) <= b[1] - a[1] < 2**63):
                     writer.chunk(kind, chunk[start:j])
                     chunk_count += 1
                     start = j

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from chipcompiler.data.config_params.common import ParamSchema
+from chipcompiler.data.flow.controls import MODE_PARAM, SNAPSHOT_ALIAS
 from chipcompiler.data.parameter_schema import list_schemas, lookup_schema
 from chipcompiler.data.step_parameters import is_step_scoped, step_key
 from chipcompiler.data.tool.config_reads import step_config_keys
@@ -34,19 +35,23 @@ def _source(parameters: Mapping[str, object], schema: ParamSchema, step: str | N
 
     *step* scopes the lookup for a step-scoped parameter.
     """
+    keys = (
+        (MODE_PARAM, SNAPSHOT_ALIAS)
+        if schema.param in (MODE_PARAM, SNAPSHOT_ALIAS)
+        else (schema.param,)
+    )
     journal = parameters.get(WORKSPACE_PARAM_OVERRIDES_KEY)
     if isinstance(journal, list) and any(
-        isinstance(record, dict)
-        and record.get("key") == schema.param
-        and record.get("step") == step
+        isinstance(record, dict) and record.get("key") in keys and record.get("step") == step
         for record in journal
     ):
         return "workspace"
     recorded = parameters.get(PARAM_SOURCES_KEY)
     if isinstance(recorded, Mapping):
-        source = recorded.get(schema.param if step is None else step_key(step, schema.param))
-        if isinstance(source, str):
-            return source
+        for key in keys:
+            source = recorded.get(key if step is None else step_key(step, key))
+            if isinstance(source, str):
+                return source
     return "default"
 
 

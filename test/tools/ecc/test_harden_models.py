@@ -629,8 +629,9 @@ def test_harden_fallback_freezes_full_scene_as_both_input_and_output(
 
     assert runner.run_harden(workspace, step)
 
-    assert json.loads((capture / "native-input.json").read_text())["objects"] == scene
-    assert json.loads((capture / "native-final.json").read_text())["objects"] == scene
+    for filename in ("native-input.json", "native-final.json"):
+        envelope = json.loads((capture / filename).read_text())
+        assert json.loads((capture / envelope["objects_file"]).read_text()) == scene
     publish(tmp_path, "harden", "harden", "ecc", 100)
     manifest = json.loads((attempt / "manifest.json").read_text())
     final = json.loads((attempt / manifest["frames"][-1]["path"]).read_text())

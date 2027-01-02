@@ -133,6 +133,89 @@ def test_publish_skips_escaping_links_and_keeps_valid_assets(tmp_path, caplog, s
     assert ("Skipping geometry display candidate" in caplog.text) is not stale
 
 
+@pytest.fixture(params=["eager", "headless"])
+def display_step(tmp_path, request):
+    step = step_at(tmp_path)
+    if request.param == "headless":
+        manifest = Path(step.output.geometry_manifest)
+        manifest.unlink()
+        (tmp_path / "output/chip.def").touch()
+        (tmp_path / "output/geometry_sidecars/run").mkdir(parents=True)
+        marker = {
+            "schema_version": 2,
+            "mode": "headless",
+            "ready": True,
+            "step": step.name,
+            "def": "chip.def",
+            "attempt_id": "run",
+            "sidecars_dir": "geometry_sidecars/run",
+        }
+        manifest.with_name("headless.json").write_text(json.dumps(marker))
+    return step
+
+
+def display_target(step):
+    if Path(step.output.geometry_manifest).exists():
+        return published(step)[0]
+    return Path(step.directory) / "output/geometry_sidecars/run/display/0000.gdisplay"
+
+
+@pytest.mark.parametrize("encoding", ["records", "cells", "compressed", "too_small"])
+def test_display_publication_bytes(display_step, tmp_path, encoding):
+    source = tmp_path / "data/reporter.gdisplay"
+    info = asset(source, records=encoding != "cells")
+    original = source.read_bytes()
+    magic, version, _, size, _, count, index = HEADER.unpack_from(original)
+    start = HEADER.size + size
+    catalog = original[HEADER.size : start]
+    body = original[start:]
+    if encoding == "compressed":
+        header = HEADER.pack(magic, version, 3, size, 0, count, index - start)
+        source.write_bytes(header + catalog + zlib.compress(body, level=9))
+    elif encoding == "too_small":
+        header = HEADER.pack(magic, version, 2, size, 0, 0, start)
+        source.write_bytes(header + catalog + bytes(8))
+    before = source.read_bytes()
+    assert publish(display_step, 0)
+    target = display_target(display_step)
+    data = target.read_bytes()
+    assert metadata(target, validate_index=True) == info
+    assert source.read_bytes() == before
+    if encoding == "records":
+        assert len(data) < len(original)
+        assert HEADER.unpack_from(data) == (magic, version, 3, size, 0, count, index - start)
+        assert data[HEADER.size : start] == catalog
+        assert zlib.decompress(data[start:]) == body
+    else:
+        assert data == before
+    if encoding == "records" or not Path(display_step.output.geometry_manifest).exists():
+        source.write_bytes(b"truncated reporter")
+        assert target.read_bytes() == data
+
+
+@pytest.mark.parametrize("failure", ["source", "write", "target"])
+def test_transcode_failure_is_atomic(display_step, tmp_path, monkeypatch, failure):
+    source = tmp_path / "data/reporter.gdisplay"
+    asset(source, records=True)
+    manifest = Path(display_step.output.geometry_manifest)
+    binding = manifest if manifest.exists() else manifest.with_name("headless.json")
+    before = binding.read_bytes()
+
+    def write(target, data):
+        if failure == "write":
+            raise OSError("disk full")
+        target.write_bytes(data[:-1])
+
+    if failure == "source":
+        source.write_bytes(source.read_bytes()[:-8] + bytes(8))
+    monkeypatch.setattr("chipcompiler.tools.geometry_display.write_bytes_atomic", write)
+    with pytest.raises(OSError if failure == "write" else ValueError):
+        publish(display_step, 0)
+    assert binding.read_bytes() == before
+    assert not list((tmp_path / "output").rglob("*.gdisplay"))
+    assert not (tmp_path / "output/geometry_sidecars/run/display").exists()
+
+
 def test_records_validate_every_offset_and_truncation(tmp_path):
     path = tmp_path / "records.gdisplay"
     expected = asset(path, records=True)

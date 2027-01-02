@@ -1,6 +1,8 @@
 #!/usr/bin/env python
+import stat
 from copy import deepcopy
 from dataclasses import replace
+from pathlib import Path
 
 from chipcompiler.data.flow.controls import skip_display_plots_requested
 from chipcompiler.data.types import StepEnum
@@ -13,7 +15,8 @@ from chipcompiler.tools.ecc.geometry_reuse import (
 )
 from chipcompiler.tools.ecc.headless import headless_requested, save_headless
 from chipcompiler.tools.ecc.module import ECCToolsModule
-from chipcompiler.tools.geometry import SNAPSHOT_STEPS
+from chipcompiler.tools.geometry import SNAPSHOT_STEPS, attach_clock_tree, validate_manifest
+from chipcompiler.utility.file import write_text_atomic
 
 _existing_input_path = existing_input_path
 
@@ -24,7 +27,7 @@ def _save_geometry_snapshot(
     ecc_module: ECCToolsModule,
     *,
     clock_tree_graph: dict | None = None,
-    skip_clock_tree: bool = False,
+    native_tree: dict[str, Path] | None = None,
     clock_tree_stage_for_step,
     deduplicate_step_geometry,
 ) -> bool:
@@ -32,16 +35,18 @@ def _save_geometry_snapshot(
     if step.name not in SNAPSHOT_STEPS or geometry_dir is None:
         return True
 
-    stage = None if skip_clock_tree else clock_tree_stage_for_step(workspace, step.name)
+    if native_tree and clock_tree_graph is not None:
+        raise ValueError("Cannot combine native clock tree and graph request")
+    stage = None if native_tree else clock_tree_stage_for_step(workspace, step.name)
     skip_thumbnail = skip_display_plots_requested(workspace)
-    if headless_requested():
+    if headless_requested(workspace):
         return save_headless(
             step,
             ecc_module,
             stage,
             clock_tree_graph,
             skip_thumbnail=skip_thumbnail,
-            native_clock_tree=skip_clock_tree and step.name == StepEnum.CTS.value,
+            native_tree=native_tree,
         )
     (geometry_dir / "headless.json").unlink(missing_ok=True)
     exporter = getattr(getattr(ecc_module, "ecc", None), "export_geometry_drc_display", None)
@@ -64,8 +69,25 @@ def _save_geometry_snapshot(
             geometry_manifest,
         )
         return False
+    if native_tree:
+        fields = validate_manifest(geometry_manifest)
+        attach_clock_tree(geometry_dir, fields, native_tree)
+        write_text_atomic(geometry_manifest, "".join(f"{k}={v}\n" for k, v in fields.items()))
     deduplicate_step_geometry(geometry_dir, workspace.directory)
     return True
+
+
+def _snapshot_revision(manifest: Path | None) -> tuple[int, int, int] | None:
+    """A successful no-op must not bind Replay to a previous attempt's manifest."""
+    if manifest is None:
+        return None
+    try:
+        info = manifest.stat(follow_symlinks=False)
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    return info.st_ino, info.st_mtime_ns, info.st_ctime_ns
 
 
 def save_data(
@@ -76,8 +98,8 @@ def save_data(
     _save_geometry_snapshot,
     json_read,
     feature_step: bool = True,
+    native_tree: dict[str, Path] | None = None,
     clock_tree_graph: dict | None = None,
-    skip_clock_tree: bool = False,
 ) -> bool:
     """
     module is ecc module from db engine,
@@ -94,14 +116,17 @@ def save_data(
             return False
     from chipcompiler.replay.capture import capture_native
 
-    capture_native(ecc_module, final=True)
-    if not _save_geometry_snapshot(
-        workspace,
-        step,
-        ecc_module,
-        clock_tree_graph=clock_tree_graph,
-        skip_clock_tree=skip_clock_tree,
-    ):
+    manifest = step.output.geometry_manifest
+    before = _snapshot_revision(manifest)
+    saved = _save_geometry_snapshot(
+        workspace, step, ecc_module, clock_tree_graph=clock_tree_graph, native_tree=native_tree
+    )
+    after = _snapshot_revision(manifest) if saved else None
+    if after is not None and after != before:
+        capture_native(ecc_module, final=True, final_geometry_manifest=manifest)
+    else:
+        capture_native(ecc_module, final=True)
+    if not saved:
         return False
     # View JSON serialization is intentionally skipped. The GUI reads the
     # geometry snapshot generated above instead.

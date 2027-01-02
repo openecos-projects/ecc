@@ -7,12 +7,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 from chipcompiler.data.artifacts.names import GEOMETRY_MANIFEST_FILENAME
+from chipcompiler.data.flow.controls import skip_display_plots_requested
 from chipcompiler.data.handshake.codec import load_request
-from chipcompiler.data.handshake.messages import ResponseStatus
 from chipcompiler.data.types import SkippableStepEnum, StepEnum
 from chipcompiler.data.workspace.layout import EccStep
 from chipcompiler.data.workspace.models import Workspace
-from chipcompiler.storage.artifacts.handshake import load_verified_response
+from chipcompiler.storage.artifacts.handshake import resolve_verified_upstream_directory
 from chipcompiler.tools.geometry import (
     AUXILIARY_FILES,
     CORE_FILES,
@@ -61,34 +61,26 @@ def accepted_design(
         ):
             return None
         root = workspace.directory / link.step_directory
-        output = root / "output"
-        if (
-            root == step.directory
-            or output.resolve() != workspace.directory.resolve() / root.name / "output"
-        ):
+        if root == step.directory or root.resolve() != workspace.directory.resolve() / root.name:
             return None
-        response = load_verified_response(
-            root,
-            expected_attempt_id=link.attempt_id,
-            expected_manifest_sha256=link.manifest_sha256,
-            expected_step=StepEnum.FILLER.value if filler_only else None,
-            require_success=True,
-            require_committed=link.require_committed,
+        accepted = resolve_verified_upstream_directory(
+            workspace.directory, link, expected_step=StepEnum.FILLER.value if filler_only else None
         )
-        if (
-            response is None
-            or response.status != ResponseStatus.SUCCESS
-            or response.attempt_id != link.attempt_id
-            or (filler_only and response.step != StepEnum.FILLER)
-        ):
+        if accepted is None:
             return None
+        source, response = accepted
+        output = source / "output"
+        if output.is_symlink():
+            return None
+
+        # The handshake records public names. The worker reads those exact names
+        # under the pinned generation, or the step itself for legacy responses.
+        def matches(path: Path, requested: Path | None, published: Path | None) -> bool:
+            return path.parent == output and requested == published == root / "output" / path.name
+
         inputs = request.inputs.design
         database = step.input.db
-        if (
-            database
-            and database.exists()
-            and (database != inputs.db or database != response.design.db)
-        ):
+        if database and database.exists() and not matches(database, inputs.db, response.design.db):
             return None
         pairs: list[tuple[Path | None, Path | None, Path | None]] = [
             (step.input.def_, inputs.def_, response.design.def_)
@@ -98,9 +90,7 @@ def accepted_design(
         for path, requested, published in pairs:
             if (
                 not path
-                or path != requested
-                or path != published
-                or path.parent != output
+                or not matches(path, requested, published)
                 or path.is_symlink()
                 or not path.is_file()
                 or path.stat().st_size == 0
@@ -221,7 +211,7 @@ def publish_reused_geometry(
         if step.output.image:
             if step.output.image.parent != geometry.parent:
                 raise ValueError("Unexpected thumbnail destination")
-            images = list(output.glob("*.png"))
+            images = [] if skip_display_plots_requested(workspace) else list(output.glob("*.png"))
             if len(images) == 1 and not images[0].is_symlink():
                 link_or_copy_atomic(images[0], step.output.image)
             else:

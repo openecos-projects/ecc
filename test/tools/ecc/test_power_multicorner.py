@@ -1,27 +1,35 @@
 import json
+import shutil
 import sys
 import threading
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
 import pytest
 
 from chipcompiler.analysis.qor.power import read_sta_power_summary_json
+from chipcompiler.data.artifacts.geometry import read_manifest
 from chipcompiler.data.artifacts.names import STA_POWER_REPORT_FILENAME, STA_POWER_SUMMARY_FILENAME
 from chipcompiler.data.types import StepEnum
 from chipcompiler.data.workspace.layout import EccAnalysis, EccData, EccFeature, EccReport, EccStep
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
+from chipcompiler.replay.capture import capture_native
+from chipcompiler.replay.storage import read_json
+from chipcompiler.tools import eda, geometry_display
 from chipcompiler.tools.ecc import corner_runner, power_multicorner
 from chipcompiler.tools.ecc import metrics as ecc_metrics
 from chipcompiler.tools.ecc import runner as ecc_runner
 from chipcompiler.tools.ecc.corner_supervisor import Corner
-from chipcompiler.tools.ecc.power.publication import POWER_DATASET_COLUMNS, discard_power_artifacts
+from chipcompiler.tools.ecc.power.publication import discard_power_artifacts
 from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
+from chipcompiler.tools.geometry_display import HEADER
+from test.geometry_fixture import write_manifest
 from test.tools.ecc.power_fakes import (
-    FakePowerModule,
     FakeSubFlow,
+    MultiCornerFakePowerModule,
     power_workspace,
     spawned_power_worker,
     stub_power_pool,
@@ -48,39 +56,13 @@ def _format_power_report(internal_mw: float, switching_mw: float, leakage_uw: fl
     )
 
 
-class MultiCornerFakePowerModule(FakePowerModule):
-    def __init__(self, report_by_spef: dict[str, str]):
-        super().__init__()
-        self.report_by_spef = report_by_spef
-        self.current_spef = ""
-
-    def init_pw(self, output_dir, lib_paths, sdc_path, spef_path, replay_geometry_dir=""):
-        self.current_spef = str(spef_path)
-        return super().init_pw(output_dir, lib_paths, sdc_path, spef_path, replay_geometry_dir)
-
-    def run_pw(self, mode="average", *, window_ns=None):
-        self.calls.append(("run_pw",))
-        assert self.output_dir is not None
-        power_report_dir = self.output_dir / "power_reporter"
-        power_report_dir.mkdir(parents=True, exist_ok=True)
-        (power_report_dir / STA_POWER_REPORT_FILENAME).write_text(
-            self.report_by_spef[self.current_spef], encoding="utf-8"
-        )
-        header = "\t".join(POWER_DATASET_COLUMNS)
-        power_dataset = power_report_dir / "power.tsv"
-        power_dataset.write_text(
-            f"# mode={mode}\n{header}\n0\t\t\tinst\tVDD\tVSS\t1.2\t0.4\t0.5\t0.1\n",
-            encoding="utf-8",
-        )
-        return power_dataset
-
-
 def _power_step(tmp_path) -> Any:
     step_dir = tmp_path / "power_analysis_ecc"
     analysis_dir = step_dir / "analysis"
     analysis_dir.mkdir(parents=True)
     step: Any = EccStep(
         name=StepEnum.POWER_ANALYSIS.value,
+        tool="ecc",
         directory=step_dir,
         data=EccData(
             dir=step_dir / "data",
@@ -91,6 +73,7 @@ def _power_step(tmp_path) -> Any:
         analysis=EccAnalysis(qor_metrics=analysis_dir / "qor_metrics.json"),
     )
     step.log.dir = step_dir / "log"
+    step.output.dir = step_dir / "output"
     return step
 
 
@@ -160,6 +143,209 @@ class _Case:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("stale", encoding="utf-8")
         return stale
+
+
+@pytest.mark.parametrize(
+    "snapshot,replay,display",
+    [
+        (False, False, "missing"),
+        (False, True, "missing"),
+        (True, False, "valid"),
+        (True, True, "valid"),
+        (True, True, "missing"),
+        (True, True, "bad"),
+    ],
+)
+def test_power_replay_publication(tmp_path, monkeypatch, snapshot, replay, display):
+    case = _Case(tmp_path, monkeypatch)
+    step = case.step
+    geometry = step.output.dir / "geometry"
+    if snapshot:
+        step.output.geometry = geometry
+        step.output.geometry_manifest = geometry / "geometry.manifest"
+    case.workspace.parameters.data.update(
+        geometry={"snapshot": snapshot}, replay={"enabled": replay}
+    )
+    data = step.data.dir / "pw"
+    spatial = data / "power_geometry"
+    case.module.ecc = SimpleNamespace(replay_geometry=lambda: "{}")
+
+    def run(*_):
+        capture_native(case.module)
+        assert case.run()
+        if snapshot:
+            write_manifest(geometry)
+        if display != "missing":
+            info = b'{"kind":"power","key":"power:instances","label":"Power"}'
+            header = HEADER.pack(b"ECOSDSP1", 1, 1, len(info), 32, 1, 0)
+            (data / "power_reporter/power.gdisplay").write_bytes(
+                header + info + bytes(32) if display == "valid" else b"truncated"
+            )
+        return True
+
+    monkeypatch.setattr(eda, "_run_step", run)
+    assert eda.run_step(case.workspace, step)
+    paths = [c[1]["replay_geometry_dir"] for c in case.module.calls if c[0] == "init_pw"]
+    enabled = snapshot and replay
+    assert paths == [str(spatial) if enabled else "", "", "", "", ""]
+    assert not (geometry / "power").exists()
+    assert (step.output.dir / "power.tsv.gz").is_file()
+    assert (spatial / "instance_power_geometry.tsv").is_file() is enabled
+    assert (geometry / "display").exists() is (display == "valid")
+    assert geometry.exists() is snapshot
+    root = geometry / "replay"
+    assert root.exists() is enabled
+    if enabled:
+        pointer = read_json(root / "manifest.json")
+        assert pointer["status"] == "complete"
+        attempt = (root / pointer["manifest"]).parent
+        manifest = read_json(attempt / "manifest.json")
+        assert ("shared_geometry" in manifest) is snapshot
+        shutil.rmtree(step.data.dir)  # Simulate pruning after Replay collection.
+        index = read_json(attempt / manifest["analysis"])
+        if display == "valid":
+            assert index["geometry_display"] and not index["views"]
+        else:
+            (view,) = index["views"]
+            assert view["source"]["report"] == "data/pw/power_geometry/instance_power_geometry.tsv"
+            assert view["summary"]["spatial_coverage"] == {
+                "matched_instances": 1,
+                "unresolved_instances": 2,
+            }
+
+
+_COMPONENTS = ("internal", "switching", "leakage", "total")
+
+
+@pytest.fixture
+def power_displays(tmp_path, monkeypatch):
+    case = _Case(tmp_path, monkeypatch)
+    case.items[:] = [item for item in case.items if item["corner"] == "TYP"]
+    run = case.module.run_pw
+
+    def run_with_displays():
+        dataset = run()
+        for component in (*_COMPONENTS, "instances"):
+            instances = component == "instances"
+            filename = "power-instances.gdisplay" if instances else f"{component}-power.gdisplay"
+            info = json.dumps(
+                {
+                    "kind": "power_instances" if instances else "power",
+                    "key": f"power:{component}",
+                    "label": component,
+                }
+            ).encode()
+            header = HEADER.pack(b"ECOSDSP1", 1, 1, len(info), 32, 1, 0)
+            (dataset.parent / filename).write_bytes(header + info + bytes(32))
+        return dataset
+
+    monkeypatch.setattr(case.module, "run_pw", run_with_displays)
+    return case
+
+
+def test_power_maps_share_native_and_snapshot_files(power_displays, monkeypatch):
+    case = power_displays
+    step = case.step
+    geometry = step.output.dir / "geometry"
+    step.output.geometry = geometry
+    step.output.geometry_manifest = write_manifest(geometry)
+    reporter = step.data.dir / "pw/power_reporter"
+    maps = step.feature.dir / "power_map"
+
+    assert case.run()
+    assert set(maps.iterdir()) == {maps / f"{c}_power_w.gdisplay" for c in _COMPONENTS}
+    assert geometry_display.publish(step, 0)
+    fields = read_manifest(step.output.geometry_manifest)
+    displays = [geometry / path for key, path in fields.items() if key.startswith("display.")]
+    assert len(displays) == len(_COMPONENTS) + 1  # Instances belong only in the snapshot.
+    for component in _COMPONENTS:
+        source = reporter / f"{component}-power.gdisplay"
+        feature = maps / f"{component}_power_w.gdisplay"
+        assert not feature.is_symlink() and feature.samefile(source)
+        assert sum(path.samefile(source) for path in displays) == 1
+
+    def rerun_without_maps():
+        assert not maps.exists()
+        dataset = MultiCornerFakePowerModule.run_pw(case.module)
+        (reporter / "total-power.gdisplay").symlink_to(reporter / "power-instances.gdisplay")
+        return dataset
+
+    monkeypatch.setattr(case.module, "run_pw", rerun_without_maps)
+    assert case.run()
+    assert not maps.exists()
+
+
+def test_power_maps_not_published_without_snapshot(power_displays):
+    case = power_displays
+    assert case.step.output.geometry is None
+    assert case.run()
+    assert (case.step.data.dir / "pw/power_reporter/total-power.gdisplay").is_file()
+    assert not (case.step.feature.dir / "power_map").exists()
+
+
+@pytest.mark.parametrize("failure", ["validation", "metrics", "save_data", "link"])
+def test_power_map_cleanup_on_failure(power_displays, monkeypatch, failure):
+    case = power_displays
+    case.step.output.geometry = case.step.output.dir / "geometry"
+    maps = case.step.feature.dir / "power_map"
+    maps.mkdir(parents=True, exist_ok=True)
+    (maps / "total_power_w.gdisplay").write_bytes(b"stale")
+
+    if failure == "validation":
+        Path(case.items[-1]["spef_file"]).unlink()
+    elif failure == "metrics":
+        monkeypatch.setattr(ecc_metrics, "save_step_metrics", lambda *_: False)
+    elif failure == "save_data":
+        monkeypatch.setattr(ecc_runner, "save_data", lambda **_kwargs: False)
+    else:
+
+        def fail_link(_data_dir, feature_dir):
+            (Path(feature_dir) / "power_map").mkdir(parents=True, exist_ok=True)
+            (Path(feature_dir) / "power_map" / "internal_power_w.gdisplay").write_bytes(b"partial")
+            raise OSError("disk full")
+
+        monkeypatch.setattr(power_multicorner, "publish_power_map_displays", fail_link)
+
+    assert not case.run()
+    assert not maps.exists()
+
+
+@pytest.mark.parametrize("failure", ["nominal", "corner", "none"])
+def test_power_rerun_and_failure_clean_staging_and_legacy(tmp_path, monkeypatch, failure):
+    case = _Case(tmp_path, monkeypatch)
+    step = case.step
+    geometry = step.output.dir / "geometry"
+    capture = geometry / "replay/attempts/live/capture"
+    capture.mkdir(parents=True)
+    monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(capture))
+    monkeypatch.setenv("ECC_REPLAY_START_NS", "0")
+    spatial = step.data.dir / "pw/power_geometry"
+    legacy = geometry / "power"
+    paths = [spatial, spatial.with_suffix(".tmp"), legacy, legacy.with_suffix(".tmp")]
+    for path in paths:
+        path.mkdir(parents=True)
+        (path / "old").touch()
+    run = case.module.run_pw
+
+    def run_nominal():
+        if case.module.replay_geometry_dir:
+            assert not any(p.exists() for p in paths)
+            dataset = run()
+            if failure != "none":
+                spatial.with_suffix(".tmp").mkdir()
+            return None if failure == "nominal" else dataset
+        if failure == "corner":
+            raise RuntimeError("corner failed")
+        return run()
+
+    monkeypatch.setattr(case.module, "run_pw", run_nominal)
+    if failure == "corner":
+        with pytest.raises(RuntimeError, match="corner failed"):
+            case.run()
+    else:
+        assert case.run() is (failure == "none")
+    assert [p for p in paths if p.exists()] == ([spatial] if failure == "none" else [])
+    assert capture.is_dir()
 
 
 def test_power_analysis_runs_multicorner_signoff_deduplicating_nominal(
@@ -267,7 +453,7 @@ def test_parallel_power_reuses_workers_including_nominal(tmp_path, monkeypatch, 
     ) == sorted(
         [
             item["spef_file"],
-            str(case.step.output.dir / "geometry/power") if item["corner"] == "TYP" else "",
+            str(case.step.data.dir / "pw/power_geometry") if item["corner"] == "TYP" else "",
         ]
         for item in case.items
     )

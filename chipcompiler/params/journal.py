@@ -20,6 +20,7 @@ from chipcompiler.data.workspace.config_overrides import CONFIG_OVERRIDES_KEY
 from chipcompiler.data.workspace.parameters import (
     PARAM_SOURCES_KEY,
     WORKSPACE_PARAM_OVERRIDES_KEY,
+    canonical_workspace_parameters,
     set_workspace_param,
     unset_workspace_param,
     update_workspace_param_value,
@@ -94,6 +95,7 @@ def carried_parameters(parameters: Mapping[str, object], pdk_root: str = "") -> 
     so a PDK migration picks up the new family's default instead of pinning
     the old one.
     """
+    parameters = canonical_workspace_parameters(parameters)
     old_pdk = str(parameters.get("pdk") or "") or None
     explicit = _explicit_parameters(parameters)
     carried: dict[str, object] = {}

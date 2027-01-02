@@ -5,9 +5,10 @@ import json
 import shutil
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
+from chipcompiler.data.artifacts.geometry import CLOCK_TREE_SCHEMA_VERSION, native_clock_tree
 from chipcompiler.data.artifacts.names import GEOMETRY_MANIFEST_FILENAME
 from chipcompiler.data.flow.document import load_flow_document
 from chipcompiler.data.handshake.codec import load_response
@@ -17,7 +18,7 @@ from chipcompiler.data.types import StateEnum, StepEnum
 from chipcompiler.storage.workspace import load_workspace
 from chipcompiler.tools.ecc.builder import build_step
 from chipcompiler.tools.geometry import (
-    CLOCK_TREE_FILES,
+    attach_clock_tree,
     check_version,
     declared_def,
     read_headless,
@@ -28,11 +29,6 @@ from chipcompiler.tools.geometry import (
 from chipcompiler.tools.geometry_display import check_units, metadata
 from chipcompiler.utility.compressed_io import link_or_copy_atomic
 from chipcompiler.utility.workspace_lock import workspace_lock
-
-_NATIVE_CLOCK_TREE_FILES: tuple[tuple[str, str], ...] = tuple(
-    (key, f"geometry.clock_tree.{key.removeprefix('clock_tree_')}.bin") for key in CLOCK_TREE_FILES
-)
-_NATIVE_CLOCK_TREE_SCHEMA_VERSION = "1"
 
 
 def _resolve(root: Path, name: str) -> Path:
@@ -53,26 +49,7 @@ class _Headless:
     source: Path
     files: dict[str, Path]
     clock: Path | None
-    native_clock_tree: dict[str, Path] = field(default_factory=dict)
-
-
-def _native_clock_tree(geometry: Path, *, required: bool = False) -> dict[str, Path]:
-    directory = geometry / "clock_tree"
-    if directory.is_symlink():
-        raise ValueError("Unsafe native clock tree directory")
-    if not directory.exists():
-        if required:
-            raise ValueError("Missing native clock tree directory")
-        return {}
-    if not directory.is_dir():
-        raise ValueError("Unsafe native clock tree sidecar")
-    files: dict[str, Path] = {}
-    for key, filename in _NATIVE_CLOCK_TREE_FILES:
-        path = directory / filename
-        if path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
-            raise ValueError(f"Missing or unsafe native clock tree binary: {filename}")
-        files[key] = path
-    return files
+    native_tree: dict[str, Path]
 
 
 def _headless(manifest: Path, step: str) -> _Headless | None:
@@ -92,22 +69,18 @@ def _headless(manifest: Path, step: str) -> _Headless | None:
     clock = root / "clock_tree_request.json"
     drc = root / "geometry.drc.gdisplay"
     display = root / "display"
-    if display.is_symlink() or clock.is_symlink():
+    if display.is_symlink() or clock.is_symlink() or (clock.exists() and not clock.is_file()):
         raise ValueError("Missing or unsafe geometry sidecars")
+    native_tree = native_clock_tree(root / "clock_tree")
+    if native_tree and (clock.exists() or step != StepEnum.CTS):
+        raise ValueError("Native CTS clock tree requires CTS without a clock tree request")
     files = {"drc": drc} if drc.exists() else {}
     for index, path in enumerate(sorted(display.glob("*.gdisplay"))):
         files[f"display.{index:04}"] = path
     if any(path.is_symlink() or not path.is_file() for path in files.values()):
         raise ValueError("Unsafe geometry display sidecar")
-    native_ct = _native_clock_tree(
-        manifest.parent, required=marker.get("native_clock_tree") is True
-    )
     return _Headless(
-        attempt,
-        output / marker["def"],
-        files,
-        clock if clock.is_file() else None,
-        native_ct,
+        attempt, output / marker["def"], files, clock if clock.is_file() else None, native_tree
     )
 
 
@@ -122,24 +95,22 @@ def _cached(manifest: Path, version: int, sidecars: _Headless | None, *, drc: bo
             return fields
         if fields.get("headless_attempt_id") != sidecars.attempt:
             return None
-        native_ct = sidecars.native_clock_tree
-        clock = None if native_ct else sidecars.clock
-        if bool(native_ct or clock) != bool(fields.get("clock_tree_meta")):
+        clock = sidecars.clock
+        if bool(clock or sidecars.native_tree) != bool(fields.get("clock_tree_meta")):
             return None
-        if native_ct:
-            if fields.get("clock_tree_schema_version") != _NATIVE_CLOCK_TREE_SCHEMA_VERSION:
+        if sidecars.native_tree:
+            if fields.get("clock_tree_schema_version") != CLOCK_TREE_SCHEMA_VERSION:
                 return None
-            for key, source in native_ct.items():
-                target = manifest.parent / fields[key]
-                if not source.samefile(target) and not filecmp.cmp(source, target, shallow=False):
-                    return None
+            epoch = Path("epochs") / fields.get("active_epoch", "")
+            if any(Path(fields[k]) != epoch / f.name for k, f in sidecars.native_tree.items()):
+                return None
         published = manifest.stat().st_mtime_ns
         if any(path.stat().st_mtime_ns > published for path in (sidecars.source, clock) if path):
             return None
         keys = {key for key in fields if key == "drc" or key.startswith("display.")}
         if keys != sidecars.files.keys():
             return None
-        for key, source in sidecars.files.items():
+        for key, source in (sidecars.files | sidecars.native_tree).items():
             target = manifest.parent / fields[key]
             if not source.samefile(target) and not filecmp.cmp(source, target, shallow=False):
                 return None
@@ -166,13 +137,9 @@ def _publish(
     relative = Path("epochs") / epoch
     if sidecars:
         fields["headless_attempt_id"] = sidecars.attempt
-        if sidecars.native_clock_tree:
-            for key, source in sidecars.native_clock_tree.items():
-                target = relative / source.name
-                link_or_copy_atomic(source, stage / target)
-                fields[key] = target.as_posix()
-            fields["clock_tree_schema_version"] = _NATIVE_CLOCK_TREE_SCHEMA_VERSION
-        elif sidecars.clock and not fields.get("clock_tree_meta"):
+        if sidecars.native_tree:
+            attach_clock_tree(stage, fields, sidecars.native_tree)
+        if sidecars.clock and not fields.get("clock_tree_meta"):
             raise ValueError("Missing requested clock tree")
     for key, source in (sidecars.files if sidecars else {}).items():
         info = metadata(source, validate_index=True)
@@ -214,7 +181,7 @@ def _worker_request(
             raise ValueError("No declared output DEF")
         source = declared_def(output, step.output.def_.relative_to(output).as_posix())
     clock = {}
-    if sidecars and sidecars.clock and not sidecars.native_clock_tree:
+    if sidecars and sidecars.clock and not sidecars.native_tree:
         clock = json.loads(sidecars.clock.read_text(encoding="utf-8"))
         if (
             not isinstance(clock, dict)
@@ -247,7 +214,7 @@ def materialize_step_geometry(
         geometry = manifest.parent
         output = geometry.parent
         sidecars = _headless(manifest, step_name)
-        if sidecars and sidecars.native_clock_tree and schema_version != 2:
+        if sidecars and sidecars.native_tree and schema_version != 2:
             raise ValueError(
                 "Native PlaceOpt clock tree binaries require geometry schema_version=2"
             )

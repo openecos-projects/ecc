@@ -71,6 +71,47 @@ def test_workspace_configuration_update_is_revision_aware_and_idempotent(
     assert read_engineering_snapshot(updated)["workspaceRevision"] == 2
 
 
+@pytest.mark.parametrize("unset", ["geometry.snapshot", "geometry.mode"])
+def test_geometry_patches_share_a_baseline(tmp_path, minimal_ics55_pdk_factory, unset):
+    spec, bindings = workspace_spec_fixture()
+    bindings["pdk"]["root"] = str(minimal_ics55_pdk_factory(tmp_path / "pdk"))
+    root = tmp_path / "workspace"
+    ws = create_workspace_from_spec(root, spec, bindings)
+    original_steps = ws.flow.steps()
+    for patch in (
+        {"geometry.mode": "lazy", "geometry.snapshot": True},
+        {"geometry.snapshot": False, "geometry.mode": "eager"},
+    ):
+        with pytest.raises(WorkspaceLifecycleError, match="Conflicting geometry"):
+            update_workspace_configuration(root, 1, {"parameters": patch}, bindings)
+        with pytest.raises(WorkspaceLifecycleError, match="Conflicting geometry"):
+            apply_workspace_parameters(root, 1, patch, ())
+    with pytest.raises(WorkspaceLifecycleError, match="set and unset"):
+        apply_workspace_parameters(root, 1, {"geometry.mode": "lazy"}, ("geometry.snapshot",))
+    lazy = update_workspace_configuration(
+        root, 1, {"parameters": {"geometry.mode": "lazy"}}, bindings
+    )
+    assert lazy.flow.data["options"]["geometry"] == {
+        "mode": "lazy",
+        "snapshot": True,
+        "clock_tree": True,
+    }
+    for revision, patch, mode in [
+        (2, {"geometry.snapshot": True}, "eager"),
+        (3, {"geometry.mode": "off", "geometry.snapshot": False}, "off"),
+        (4, {"geometry.mode": "lazy"}, "lazy"),
+    ]:
+        updated = apply_workspace_parameters(root, revision, patch, ())
+        assert updated.parameters.data["geometry"] == {"mode": mode}
+        assert updated.parameters.data["workspace_param_overrides"] == [
+            {"key": "geometry.mode", "baseline": "eager", "value": mode}
+        ]
+    restored = apply_workspace_parameters(root, 5, {}, (unset,))
+    assert restored.parameters.data["geometry"] == {"mode": "eager"}
+    assert "workspace_param_overrides" not in restored.parameters.data
+    assert restored.flow.steps() == original_steps
+
+
 def _target_density(workspace: Any) -> object:
     """The placement step's target density, as its PlaceOpt config build will see it."""
     return workspace_param_value(workspace, lookup_schema("place.target_density"), step="placement")

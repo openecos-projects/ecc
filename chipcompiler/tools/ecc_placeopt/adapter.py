@@ -411,12 +411,14 @@ def execute_workspace_step(
         ok = ecc_runner.run_routing(workspace=workspace, step=step, ecc_module=ecc_module)
         return StepReport(step.name, attempt, ToolName.PLACEOPT.value, "ok" if ok else "failed")
 
-    from chipcompiler.replay.capture import capture_native, capture_step_database
+    capture = os.environ.get("ECC_REPLAY_CAPTURE_DIR")
+    if capture and not (Path(capture) / "native-input.json").is_file():
+        from chipcompiler.replay.capture import capture_native, capture_step_database
 
-    if ecc_module is not None:
-        capture_native(ecc_module, final=False)
-    else:
-        capture_step_database(workspace, step, final=False)
+        if ecc_module is not None:
+            capture_native(ecc_module, final=False)
+        else:
+            capture_step_database(workspace, step, final=False)
     sub_flow = None
     if step.name in _RUN_STAGES and step.subflow.path is not None:
         sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
