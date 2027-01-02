@@ -65,6 +65,8 @@ def sta_measurements(workspace: Workspace, step: EccStep) -> dict | None:
     hold_tns_corner = ""
     frequency = None
     frequency_corner = ""
+    reg2reg_frequency = None
+    reg2reg_frequency_corner = ""
     setup_violation_count = None
     hold_violation_count = None
 
@@ -86,6 +88,11 @@ def sta_measurements(workspace: Workspace, step: EccStep) -> dict | None:
         ):
             frequency = summary.frequency_mhz
             frequency_corner = summary.corner
+        if summary.reg2reg_frequency_mhz is not None and (
+            reg2reg_frequency is None or summary.reg2reg_frequency_mhz < reg2reg_frequency
+        ):
+            reg2reg_frequency = summary.reg2reg_frequency_mhz
+            reg2reg_frequency_corner = summary.corner
     if summaries and len(summaries) == len(qor_paths):
         if all(summary.setup_nvp is not None for summary in summaries):
             setup_violation_count = sum(s.setup_nvp for s in summaries if s.setup_nvp is not None)
@@ -97,6 +104,7 @@ def sta_measurements(workspace: Workspace, step: EccStep) -> dict | None:
     _add_number_metric(metrics, "min_WNS", hold_wns)
     _add_number_metric(metrics, "min_TNS", hold_tns)
     _add_number_metric(metrics, "Frequency [MHz]", frequency)
+    _add_number_metric(metrics, "Reg2Reg Frequency [MHz]", reg2reg_frequency)
     # Retarget suggestion (calibration.suggested_frequency_mhz): emitted only
     # when the worst setup WNS leaves the over-provision guard band, so an
     # in-band target reports no metric rather than a redundant number. The QoR
@@ -139,6 +147,8 @@ def sta_measurements(workspace: Workspace, step: EccStep) -> dict | None:
         metrics["sta_worst_hold_tns_corner"] = hold_tns_corner
     if frequency_corner:
         metrics["sta_worst_frequency_corner"] = frequency_corner
+    if reg2reg_frequency_corner:
+        metrics["sta_worst_reg2reg_frequency_corner"] = reg2reg_frequency_corner
 
     loaded_corners = {summary.corner for summary in summaries}
     expected_corners = [corner for corner, _ in qor_paths]
@@ -159,6 +169,8 @@ def sta_measurements(workspace: Workspace, step: EccStep) -> dict | None:
         hold_violation_count=hold_violation_count,
         frequency=frequency,
         frequency_corner=frequency_corner,
+        reg2reg_frequency=reg2reg_frequency,
+        reg2reg_frequency_corner=reg2reg_frequency_corner,
         drv_counts=drv_counts,
     )
     corner_contexts = {

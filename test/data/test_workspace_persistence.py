@@ -90,6 +90,7 @@ def test_step_config_keys_return_workspace_config_keys():
     assert data_api.step_config_keys(StepEnum.PRE_FLOORPLAN, "ecc") == (
         "db",
         StepEnum.FLOORPLAN.value,
+        StepEnum.ROUTING.value,
     )
     assert data_api.step_config_keys(StepEnum.MACRO_PLACEMENT, "ecc") == (
         "db",
@@ -127,6 +128,8 @@ def test_step_config_keys_return_workspace_config_keys():
         "db",
         "cts",
         "optimization",
+        "placeopt",
+        "routing",
         "rcx",
         "sta",
     )
@@ -134,6 +137,7 @@ def test_step_config_keys_return_workspace_config_keys():
         "db",
         "routing",
         "optimization",
+        "placeopt",
         "rcx",
         "sta",
     )
@@ -208,14 +212,23 @@ def test_step_config_paths_return_expected_and_existing_paths(tmp_path):
         config_dir / "sta_ecc.json",
         config_dir / "routing_ecc.json",
     )
-    for step in ("cts", "routing"):
-        assert data_api.step_config_paths(workspace_dir, step, "placeopt") == (
-            config_dir / "db_ecc.json",
-            config_dir / f"{step}_ecc.json",
-            config_dir / "optimization.json",
-            config_dir / "rcx_ecc.json",
-            config_dir / "sta_ecc.json",
-        )
+    assert data_api.step_config_paths(workspace_dir, "cts", "placeopt") == (
+        config_dir / "db_ecc.json",
+        config_dir / "cts_ecc.json",
+        config_dir / "optimization.json",
+        config_dir / "placement.json",
+        config_dir / "routing_ecc.json",
+        config_dir / "rcx_ecc.json",
+        config_dir / "sta_ecc.json",
+    )
+    assert data_api.step_config_paths(workspace_dir, "routing", "placeopt") == (
+        config_dir / "db_ecc.json",
+        config_dir / "routing_ecc.json",
+        config_dir / "optimization.json",
+        config_dir / "placement.json",
+        config_dir / "rcx_ecc.json",
+        config_dir / "sta_ecc.json",
+    )
     assert data_api.step_config_paths(workspace_dir, "cts", "placeopt", existing_only=True) == (
         config_dir / "cts_ecc.json",
     )

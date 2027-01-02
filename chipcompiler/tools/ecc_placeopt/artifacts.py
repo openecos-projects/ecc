@@ -177,16 +177,22 @@ def reload_and_publish_step_artifacts(
             if step.name == StepEnum.CTS and not has_native_ct
             else None
         )
+        save_kwargs = {"skip_clock_tree": True} if has_native_ct else {}
         if not ecc_runner.save_data(
             workspace=workspace,
             step=step,
             ecc_module=reloaded,
             feature_step=False,
             clock_tree_graph=graph,
+            **save_kwargs,
         ):
             return False
         if has_native_ct and clock_tree_dir is not None:
             _publish_clock_tree_binary(step, clock_tree_dir)
+        elif step.name == StepEnum.CTS and step.output.geometry is not None:
+            stale_ct = step.output.geometry / "clock_tree"
+            if stale_ct.is_dir() and not stale_ct.is_symlink():
+                shutil.rmtree(stale_ct)
         if step.name == StepEnum.PLACEMENT:
             # EarlyRouter may clear wires. Capture all final database artifacts first.
             reloaded.feature_placement_map(json_path=step.feature.map or "")
@@ -299,6 +305,20 @@ def _records(
     )
 
 
+def _clear_stale_routing_facts(step: EccStep) -> None:
+    if step.name != StepEnum.ROUTING.value or step.feature.step is None:
+        return
+    if not step.feature.step.is_file():
+        return
+    try:
+        existing = json_read_strict(step.feature.step)
+    except (OSError, JsonReadError):
+        return
+    if isinstance(existing, dict) and StepEnum.ROUTING.value in existing:
+        existing.pop(StepEnum.ROUTING.value, None)
+        json_write(file_path=step.feature.step, data=existing)
+
+
 def _save_outputs(
     workspace: Workspace,
     step: EccStep,
@@ -308,6 +328,7 @@ def _save_outputs(
     version: str,
 ) -> bool:
     telemetry = _read_telemetry(workspace, plan)
+    _clear_stale_routing_facts(step)
     outputs = materialize_isolated_outputs(
         plan.raw_output_def,
         plan.raw_output_verilog,

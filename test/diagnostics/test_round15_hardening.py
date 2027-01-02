@@ -136,14 +136,17 @@ def test_f01_gc_rejects_nested_active_generation_swap(tmp_path: Path, monkeypatc
 def test_f02_immutability_sealing_blocks_eperm_hardlink_and_retained_write_fd(
     tmp_path: Path, monkeypatch
 ):
-    # 1. EPERM on artifact descriptor fchmod(0o444) fails closed
+    from chipcompiler.utility.file import default_file_mode
+
+    # 1. EPERM on artifact descriptor fchmod fails closed
     s_eperm = GenerationStore(tmp_path / "eperm_step", "synthesis")
     stg1 = s_eperm.prepare_staging("G1")
     write_staged_bytes_nofollow(stg1, ("out.v",), b"good")
     real_fchmod = os.fchmod
+    expected_mode = default_file_mode()
 
     def _eperm_fchmod(fd, mode, *a, **kw):
-        if mode == 0o444:
+        if mode == expected_mode:
             raise PermissionError(errno.EPERM, "Operation not permitted")
         return real_fchmod(fd, mode, *a, **kw)
 

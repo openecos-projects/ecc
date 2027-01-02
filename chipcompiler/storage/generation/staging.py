@@ -18,6 +18,8 @@ from chipcompiler.storage.generation.paths import (
     validate_single_component,
     verify_dir_fd_identity,
 )
+from chipcompiler.storage.generation.reflink import try_ficlone
+from chipcompiler.utility.file import default_file_mode
 
 _TMPFILE_UNSUPPORTED_ERRNOS = frozenset(
     {
@@ -122,7 +124,8 @@ def _stage_to_parent_fd(
 
     def _populate(wfd: int) -> None:
         if src_fd is not None:
-            _stream_fd_to_fd(src_fd, wfd, leaf)
+            if not try_ficlone(src_fd, wfd):
+                _stream_fd_to_fd(src_fd, wfd, leaf)
         else:
             _write_all_bytes(wfd, raw_bytes or b"", leaf)
 
@@ -209,10 +212,11 @@ def write_staged_bytes_nofollow(
     relative_parts: Sequence[str],
     raw_bytes: bytes,
     *,
-    mode: int = 0o644,
+    mode: int | None = None,
     error_cls: type[WorkspaceError] = WorkspaceError,
 ) -> None:
     """Write *raw_bytes* into *staging_dir* using ``dir_fd`` + ``O_NOFOLLOW`` + ``O_TMPFILE``."""
+    target_mode = default_file_mode() if mode is None else mode
     if not relative_parts:
         raise error_cls(
             "artifact.path_traversal",
@@ -239,7 +243,7 @@ def write_staged_bytes_nofollow(
             parent_fd,
             leaf,
             raw_bytes=raw_bytes,
-            mode=mode,
+            mode=target_mode,
             error_cls=error_cls,
         )
     finally:
@@ -251,10 +255,11 @@ def copy_file_to_staging_nofollow(
     relative_parts: Sequence[str],
     src_file: Path,
     *,
-    mode: int = 0o444,
+    mode: int | None = None,
     error_cls: type[WorkspaceError] = WorkspaceError,
 ) -> None:
     """Copy *src_file* into *staging_dir* with strict parent/leaf ``O_NOFOLLOW`` isolation."""
+    target_mode = default_file_mode() if mode is None else mode
     if not relative_parts:
         raise error_cls(
             "artifact.path_traversal",
@@ -301,7 +306,7 @@ def copy_file_to_staging_nofollow(
                 leaf,
                 src_fd=rfd,
                 src_ino=src_st.st_ino,
-                mode=mode,
+                mode=target_mode,
                 error_cls=error_cls,
             )
         finally:
@@ -325,7 +330,7 @@ def write_json_in_dir_fd(
     *,
     expected_dir_path: Path | None = None,
     pre_replace_check: Callable[[], None] | None = None,
-    mode: int = 0o644,
+    mode: int | None = None,
     error_cls: type[WorkspaceError] = WorkspaceError,
 ) -> tuple[int, int]:
     """Atomically write a JSON file directly inside an already-locked ``dir_fd`` (R11-02/R18-02).
@@ -334,6 +339,7 @@ def write_json_in_dir_fd(
     directory entries and zero error-path ``os.unlink`` calls. Fallback uses exclusive ``O_CREAT |
     O_EXCL | O_NOFOLLOW`` with zero error-path ``os.unlink``. Returns the persisted ``(dev, ino)``.
     """
+    target_mode = default_file_mode() if mode is None else mode
     safe_name = validate_single_component(
         filename,
         label="json filename",
@@ -350,7 +356,7 @@ def write_json_in_dir_fd(
     if o_tmpfile:
         tfd = -1
         try:
-            tfd = os.open(".", o_tmpfile | os.O_WRONLY, mode, dir_fd=dir_fd)
+            tfd = os.open(".", o_tmpfile | os.O_WRONLY, target_mode, dir_fd=dir_fd)
         except OSError as exc:
             if exc.errno not in _TMPFILE_UNSUPPORTED_ERRNOS:
                 raise
@@ -358,7 +364,7 @@ def write_json_in_dir_fd(
         if tfd >= 0:
             linked = False
             try:
-                tmp_inode = _write_all_fchmod_fsync(tfd, raw, mode)
+                tmp_inode = _write_all_fchmod_fsync(tfd, raw, target_mode)
                 if expected_dir_path is not None:
                     verify_dir_fd_identity(dir_fd, expected_dir_path, error_cls=error_cls)
                 if pre_replace_check is not None:
@@ -382,9 +388,9 @@ def write_json_in_dir_fd(
                 return tmp_inode
 
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    wfd = os.open(tmp_name, flags, mode, dir_fd=dir_fd)
+    wfd = os.open(tmp_name, flags, target_mode, dir_fd=dir_fd)
     try:
-        tmp_inode = _write_all_fchmod_fsync(wfd, raw, mode)
+        tmp_inode = _write_all_fchmod_fsync(wfd, raw, target_mode)
     finally:
         os.close(wfd)
     if expected_dir_path is not None:

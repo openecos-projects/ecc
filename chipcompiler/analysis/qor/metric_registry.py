@@ -64,6 +64,7 @@ METRIC_REGISTRY = {
     "sta_hold_wns": ("ns", "higher_is_better"),
     "sta_hold_tns": ("ns", "higher_is_better"),
     "sta_frequency_mhz": ("MHz", "higher_is_better"),
+    "sta_reg2reg_frequency_mhz": ("MHz", "higher_is_better"),
     "sta_target_frequency_mhz": ("MHz", "trend_only"),
     "sta_suggested_frequency_mhz": ("MHz", "trend_only"),
     "sta_setup_violation_count": ("count", "lower_is_better"),
@@ -90,6 +91,7 @@ METRIC_VALID_RANGE = {
     "place_rudy_utilization_max": _NON_NEGATIVE,
     "place_lutrudy_utilization_max": _NON_NEGATIVE,
     "sta_frequency_mhz": (0.0, None, False),
+    "sta_reg2reg_frequency_mhz": (0.0, None, False),
     "sta_suggested_frequency_mhz": (0.0, None, False),
     **{
         metric_id: _NON_NEGATIVE
@@ -97,6 +99,12 @@ METRIC_VALID_RANGE = {
         if unit in ("um^2", "um", "count", "uW", "fF")
     },
 }
+
+
+def placeopt_metric_scope(step_name: str, *, pre_dr: bool = False) -> str:
+    """Canonical step-qualified scope for PlaceOpt telemetry metrics."""
+    suffix = "_placeopt_pre_dr" if pre_dr else "_placeopt"
+    return f"{step_name}{suffix}"
 
 
 def metric_range_violation(metric_id, value):

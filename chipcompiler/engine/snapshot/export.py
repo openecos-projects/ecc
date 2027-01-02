@@ -10,6 +10,7 @@ from chipcompiler.engine.snapshot.store import (
     EngineeringSnapshotError,
     read_engineering_snapshot_from_directory,
 )
+from chipcompiler.utility.file import default_file_mode
 
 
 class SnapshotDestinationError(ValueError):
@@ -54,6 +55,7 @@ def save_engineering_snapshot(directory: str | Path, output_path: str | Path) ->
         with os.fdopen(descriptor, "wb") as stream:
             stream.write(content)
             stream.flush()
+            os.fchmod(stream.fileno(), default_file_mode())
             os.fsync(stream.fileno())
         os.link(temporary, destination)
     finally:

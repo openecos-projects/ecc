@@ -13,21 +13,118 @@ from chipcompiler.analysis.qor.calibration import (
     suggested_frequency_mhz as _suggest_frequency_mhz,
 )
 from chipcompiler.data.types import StepEnum
+from chipcompiler.engine.signoff.frequency import (
+    corner_setup_wns,
+    resolve_sta_frequencies,
+    stage_rejected_corners,
+)
 from chipcompiler.engine.signoff.inputs import (
     _is_record,
     _parse_corner_attributes,
     _parse_number,
+    is_postsyn_corner,
 )
 from chipcompiler.engine.signoff.report_data import (
     PARAMETERS_STAGE,
     ClockMetrics,
     CornerTimingRecord,
+    EvidenceProvenanceRecord,
     TimingMetrics,
 )
 from chipcompiler.utility import JsonObject
 
 
-def _extract_corner_records(store, inputs) -> list[CornerTimingRecord]:
+def _build_corner_record(
+    corner_name: str, corner_data: dict, rejected: frozenset[str]
+) -> CornerTimingRecord | None:
+    process, temperature, voltage, rc_corner = _parse_corner_attributes(corner_name)
+    corner_fields = JsonObject(corner_data)
+    setup_obj, hold_obj = corner_fields.get_obj("setup"), corner_fields.get_obj("hold")
+    summary_obj = corner_fields.get_obj("summary")
+    summary_setup, summary_hold = summary_obj.get_obj("setup"), summary_obj.get_obj("hold")
+    saw_rejected = False
+    accepted_owners: list[str] = []
+    c_top = (corner_data,)
+
+    def _pick(ckey: str | None, *entries: tuple[object, tuple[dict | JsonObject, ...]]):
+        nonlocal saw_rejected
+        for candidate, owners in entries:
+            if candidate is None:
+                continue
+            owner = corner_name
+            if rejected:
+                chain = (candidate, *owners) if isinstance(candidate, dict) else owners
+                for rec in chain:
+                    for key in (ckey, "corner") if ckey else ("corner",):
+                        if isinstance(val := rec.get(key), str) and val:
+                            owner = val
+                            break
+                    else:
+                        continue
+                    break
+                if owner in rejected:
+                    saw_rejected = True
+                    continue
+            if (number := _parse_number(candidate)) is not None:
+                if ckey is not None and owner not in accepted_owners:
+                    accepted_owners.append(owner)
+                return number
+        return None
+
+    def _mode(ckey: str, top_keys: tuple[str, ...], sub_key: str, sub, sum_sub):
+        return _pick(
+            ckey,
+            *((corner_data.get(k), c_top) for k in top_keys),
+            (sub.get(sub_key), (sub, corner_data)),
+            (sum_sub.get(sub_key), (sum_sub, summary_obj, corner_data)),
+        )
+
+    setup_wns = _mode(
+        "sta_worst_setup_corner", ("setup_wns", "wns"), "wns", setup_obj, summary_setup
+    )
+    hold_wns = _mode("sta_worst_hold_corner", ("hold_wns",), "wns", hold_obj, summary_hold)
+    setup_tns = _mode(
+        "sta_worst_setup_tns_corner", ("setup_tns", "tns"), "tns", setup_obj, summary_setup
+    )
+    hold_tns = _mode("sta_worst_hold_tns_corner", ("hold_tns",), "tns", hold_obj, summary_hold)
+    setup_nvp = _mode(
+        "sta_corner_scope", ("violating_endpoints_setup",), "nvp", setup_obj, summary_setup
+    )
+    hold_nvp = _mode(
+        "sta_corner_scope", ("violating_endpoints_hold",), "nvp", hold_obj, summary_hold
+    )
+    if (saw_rejected or corner_name in rejected) and all(
+        v is None for v in (setup_wns, hold_wns, setup_tns, hold_tns, setup_nvp, hold_nvp)
+    ):
+        return None
+    measured = [s for s in (setup_wns, hold_wns) if s is not None]
+    status = "fail" if any(s < 0 for s in measured) else ("pass" if measured else "unknown")
+    display = accepted_owners[0] if corner_name in rejected and accepted_owners else corner_name
+
+    def _attr(*vals):
+        return _pick(None, *((v, c_top) for v in vals))
+
+    return CornerTimingRecord(
+        corner=display,
+        process_corner=corner_fields.get_str("process", process),
+        voltage_v=_attr(corner_data.get("voltage"), corner_data.get("voltage_v"), voltage),
+        temperature_c=_attr(
+            corner_data.get("temperature"), corner_data.get("temperature_c"), temperature
+        ),
+        rc_corner=corner_fields.get_str("rc", rc_corner),
+        setup_wns_ns=setup_wns,
+        setup_tns_ns=setup_tns,
+        hold_wns_ns=hold_wns,
+        hold_tns_ns=hold_tns,
+        violating_endpoints_setup=setup_nvp,
+        violating_endpoints_hold=hold_nvp,
+        status=status,
+    )
+
+
+def _extract_corner_records(
+    store, inputs, *, rejected: frozenset[str] = frozenset()
+) -> list[CornerTimingRecord]:
     """Merge STA corner payloads from stage stores and corner reports."""
     merged_corners: dict[str, dict] = {}
     corner_sources = []
@@ -42,81 +139,15 @@ def _extract_corner_records(store, inputs) -> list[CornerTimingRecord]:
         for corner_name, corner_data in source.items():
             if _is_record(corner_data):
                 merged_corners.setdefault(corner_name, {}).update(corner_data)
-
-    records = []
-    for corner_name, corner_data in merged_corners.items():
-        process, temperature, voltage, rc_corner = _parse_corner_attributes(corner_name)
-        corner_fields = JsonObject(corner_data)
-        setup_obj = corner_fields.get_obj("setup")
-        hold_obj = corner_fields.get_obj("hold")
-        summary_obj = corner_fields.get_obj("summary")
-        summary_setup = summary_obj.get_obj("setup")
-        summary_hold = summary_obj.get_obj("hold")
-
-        def pick(*candidates):
-            for candidate in candidates:
-                number = _parse_number(candidate)
-                if number is not None:
-                    return number
-            return None
-
-        corner_setup_wns = pick(
-            corner_data.get("setup_wns"),
-            corner_data.get("wns"),
-            setup_obj.get("wns"),
-            summary_setup.get("wns"),
-        )
-        corner_hold_wns = pick(
-            corner_data.get("hold_wns"), hold_obj.get("wns"), summary_hold.get("wns")
-        )
-        # Missing evidence is never a pass: a corner only passes when a
-        # measured slack exists and is non-negative; with no slack at all
-        # the corner stays unknown.
-        measured = [s for s in (corner_setup_wns, corner_hold_wns) if s is not None]
-        if any(s < 0 for s in measured):
-            corner_status = "fail"
-        elif measured:
-            corner_status = "pass"
-        else:
-            corner_status = "unknown"
-        records.append(
-            CornerTimingRecord(
-                corner=corner_name,
-                process_corner=corner_fields.get_str("process", process),
-                voltage_v=pick(corner_data.get("voltage"), corner_data.get("voltage_v"), voltage),
-                temperature_c=pick(
-                    corner_data.get("temperature"), corner_data.get("temperature_c"), temperature
-                ),
-                rc_corner=corner_fields.get_str("rc", rc_corner),
-                setup_wns_ns=corner_setup_wns,
-                setup_tns_ns=pick(
-                    corner_data.get("setup_tns"),
-                    corner_data.get("tns"),
-                    setup_obj.get("tns"),
-                    summary_setup.get("tns"),
-                ),
-                hold_wns_ns=corner_hold_wns,
-                hold_tns_ns=pick(
-                    corner_data.get("hold_tns"), hold_obj.get("tns"), summary_hold.get("tns")
-                ),
-                violating_endpoints_setup=pick(
-                    corner_data.get("violating_endpoints_setup"),
-                    setup_obj.get("nvp"),
-                    summary_setup.get("nvp"),
-                ),
-                violating_endpoints_hold=pick(
-                    corner_data.get("violating_endpoints_hold"),
-                    hold_obj.get("nvp"),
-                    summary_hold.get("nvp"),
-                ),
-                status=corner_status,
-            )
-        )
-    return records
+    return [
+        rec
+        for name, data in merged_corners.items()
+        if (rec := _build_corner_record(name, data, rejected)) is not None
+    ]
 
 
-def _rollup_from_corners(corners, values: dict) -> None:
-    """Fill missing top-level timing slack from the multi-corner records."""
+def _rollup_from_corners(corners, values: dict, *, has_rejected: bool = False) -> None:
+    """Fill missing top-level timing slack from eligible multi-corner records."""
     if not corners:
         return
     for key, attr in (
@@ -126,9 +157,12 @@ def _rollup_from_corners(corners, values: dict) -> None:
         ("hold_tns_ns", "hold_tns_ns"),
     ):
         if values.get(key) is None:
-            valid = [
-                getattr(corner, attr) for corner in corners if getattr(corner, attr) is not None
-            ]
+            pool = (
+                [c for c in corners if not has_rejected and is_postsyn_corner(c.corner)]
+                if key == "setup_wns_ns"
+                else corners
+            )
+            valid = [getattr(corner, attr) for corner in pool if getattr(corner, attr) is not None]
             values[key] = min(valid) if valid else None
     if values.get("violating_endpoints_setup") is None:
         # Aggregate only measured counts: summing absent values as zero
@@ -148,10 +182,47 @@ def _rollup_from_corners(corners, values: dict) -> None:
         values["violating_endpoints_hold"] = float(sum(measured_hold)) if measured_hold else None
 
 
-def _timing_targets(q, inputs):
+def _timing_targets(q, inputs, *, store=None, provenance=None):
     """Resolve the target clock period / frequency pair."""
-    period_value = q(
-        "Timing",
+    sta_rejected = stage_rejected_corners(inputs, store, StepEnum.STA) if store else frozenset()
+
+    def _target(metric: str, stages: list, aliases: list[str]) -> float | None:
+        if store is None:
+            return q(
+                "Timing",
+                metric,
+                stages,
+                aliases,
+                exclude_postsyn=True,
+                corner_keys=("sta_worst_frequency_corner", "corner"),
+            )[0]
+        for stage in stages:
+            if stage == PARAMETERS_STAGE:
+                val = q(
+                    "Timing",
+                    metric,
+                    [PARAMETERS_STAGE],
+                    aliases,
+                    exclude_postsyn=True,
+                    corner_keys=("sta_worst_frequency_corner", "corner"),
+                )[0]
+            else:
+                val = store.query(
+                    "Timing",
+                    metric,
+                    [stage],
+                    aliases,
+                    "",
+                    provenance,
+                    exclude_postsyn=True,
+                    corner_keys=("sta_worst_frequency_corner", "corner"),
+                    excluded_corners=stage_rejected_corners(inputs, store, stage, sta_rejected),
+                )[0]
+            if val is not None:
+                return val
+        return None
+
+    period_value = _target(
         "Target Clock Period",
         [
             StepEnum.STA,
@@ -176,29 +247,32 @@ def _timing_targets(q, inputs):
             "summary.setup.clock_period",
             "summary.target_clock_period",
         ],
-    )[0]
+    )
     if period_value is not None and period_value > 0:
         return period_value, round(1000 / period_value, 2)
-    freq_value = q(
-        "Timing",
+    target_freq_aliases = [
+        "Frequency max [MHz]",
+        "Frequency max",
+        "frequency_max_mhz",
+        "frequency_max",
+        "CLOCK_FREQ_MHZ",
+        "sta_target_frequency_mhz",
+        "target_frequency_mhz",
+        "clock_frequency_mhz",
+        "target_frequency",
+        "frequencyTarget",
+    ]
+    freq_value = _target(
         "Target Frequency",
         [StepEnum.STA, PARAMETERS_STAGE, StepEnum.SYNTHESIS],
-        [
-            "Frequency max [MHz]",
-            "Frequency max",
-            "Frequency [MHz]",
-            "Frequency",
-            "frequency_max_mhz",
-            "frequency_max",
-            "CLOCK_FREQ_MHZ",
-            "target_frequency_mhz",
-            "clock_frequency_mhz",
-            "target_frequency",
-            "frequencyTarget",
-            "FREQUENCY",
-            "frequency",
-        ],
-    )[0]
+        target_freq_aliases,
+    )
+    if freq_value is None:
+        freq_value = _target(
+            "Target Frequency",
+            [PARAMETERS_STAGE, StepEnum.SYNTHESIS],
+            ["Frequency [MHz]", "Frequency", "FREQUENCY", "frequency"],
+        )
     frequency_target = inputs.get("frequency_target")
     if freq_value is not None and freq_value > 0:
         return round(1000 / freq_value, 3), freq_value
@@ -207,225 +281,259 @@ def _timing_targets(q, inputs):
     return None, None
 
 
-def _sta_frequency_unavailable(inputs: dict) -> bool:
-    """Distinguish explicit STA unavailability from legacy reports with no Fmax field."""
-    corner_sources = [JsonObject(inputs.get("sta_corner_reports"))]
-    for source in ("step_metrics", "step_summaries"):
-        stage = JsonObject(inputs.get(source)).get_obj(StepEnum.STA)
-        # Workspace feature files wrap the STA facts under a second "sta" key.
-        for facts in (stage, stage.get_obj("sta")):
-            frequency = facts.get_obj("signoff_metrics").get_obj("frequency")
-            if frequency.get("status") == "unavailable":
-                return True
-        corner_sources.append(stage.get_obj("corners"))
-
-    saw_null = False
-    for corners in corner_sources:
-        for name, payload in corners.items():
-            if name == "POST_SYNTHESIS":
-                continue
-            corner = JsonObject(payload)
-            # JSON summaries nest setup metrics, while parsed text reports use flat keys.
-            for fields in (corner.get_obj("summary").get_obj("setup"), corner):
-                if "frequency_mhz" in fields and fields["frequency_mhz"] is None:
-                    saw_null = True
-                if (fields.get_number("frequency_mhz") or 0) > 0:
-                    return False
-    return saw_null
+_SETUP_WNS_ALIASES = (
+    "sta_setup_wns",
+    "setup_wns",
+    "setup.wns",
+    "summary.setup.wns",
+    "summary.wns",
+    "worst_negative_slack_setup",
+    "worst_negative_slack",
+    "worstSetup.wns",
+    "wns",
+)
 
 
-def _extract_timing(q, inputs, corners) -> TimingMetrics:
-    target_clock_period_ns, target_frequency_mhz = _timing_targets(q, inputs)
+def _validated_setup_wns(inputs, store, provenance, sta_rejected: frozenset[str]) -> float | None:
+    """Resolve signoff/PnR setup WNS: STA stage -> STA corners -> earlier PnR stages."""
 
-    values = {
-        "setup_wns_ns": q(
+    def _query_stage(stage_name: StepEnum) -> float | None:
+        if store is None:
+            return None
+        stage_excl = (
+            sta_rejected
+            if stage_name == StepEnum.STA
+            else stage_rejected_corners(inputs, store, stage_name, sta_rejected)
+        )
+        return store.query(
             "Timing",
             "Setup WNS",
-            [StepEnum.STA, StepEnum.ROUTING, StepEnum.CTS, StepEnum.PLACEMENT, StepEnum.SYNTHESIS],
-            [
-                "sta_setup_wns",
-                "setup_wns",
-                "setup.wns",
-                "summary.setup.wns",
-                "summary.wns",
-                "worst_negative_slack_setup",
-                "worst_negative_slack",
-                "worstSetup.wns",
-                "wns",
-            ],
-        )[0],
-        "setup_tns_ns": q(
-            "Timing",
-            "Setup TNS",
-            [StepEnum.STA, StepEnum.ROUTING, StepEnum.CTS, StepEnum.PLACEMENT, StepEnum.SYNTHESIS],
-            [
-                "sta_setup_tns",
-                "setup_tns",
-                "setup.tns",
-                "summary.setup.tns",
-                "summary.tns",
-                "total_negative_slack_setup",
-                "total_negative_slack",
-                "tns",
-            ],
-        )[0],
-        "hold_wns_ns": q(
-            "Timing",
-            "Hold WNS",
-            [StepEnum.STA, StepEnum.ROUTING, StepEnum.CTS, StepEnum.PLACEMENT],
-            [
-                "sta_hold_wns",
-                "hold_wns",
-                "hold.wns",
-                "summary.hold.wns",
-                "hold_worst_negative_slack",
-                "worstHold.wns",
-            ],
-        )[0],
-        "hold_tns_ns": q(
-            "Timing",
-            "Hold TNS",
-            [StepEnum.STA, StepEnum.ROUTING, StepEnum.CTS, StepEnum.PLACEMENT],
-            [
-                "sta_hold_tns",
-                "hold_tns",
-                "hold.tns",
-                "summary.hold.tns",
-                "hold_total_negative_slack",
-            ],
-        )[0],
-        "violating_endpoints_setup": q(
-            "Timing",
-            "Setup Violating Endpoints",
-            [StepEnum.STA, StepEnum.ROUTING],
-            [
-                "violating_endpoints_setup",
-                "setup.nvp",
-                "summary.setup.nvp",
-                "setup_violating_endpoints",
-                "setup_nvp",
-                "setupViolationCount",
-                "nvp",
-            ],
-        )[0],
-        "violating_endpoints_hold": q(
-            "Timing",
-            "Hold Violating Endpoints",
-            [StepEnum.STA, StepEnum.ROUTING],
-            [
-                "violating_endpoints_hold",
-                "hold.nvp",
-                "summary.hold.nvp",
-                "hold_violating_endpoints",
-                "hold_nvp",
-                "holdViolationCount",
-            ],
-        )[0],
-    }
-    _rollup_from_corners(corners, values)
-    setup_wns_ns = values["setup_wns_ns"]
-
-    sta_fmax_unavailable = _sta_frequency_unavailable(inputs)
-    fmax_mhz = None
-    if not sta_fmax_unavailable:
-        fmax_mhz = q(
-            "Timing",
-            "Achieved Fmax",
-            [StepEnum.STA, StepEnum.ROUTING, StepEnum.CTS],
-            [
-                "sta_frequency_mhz",
-                "frequency_mhz",
-                "fmax",
-                "achieved_frequency",
-                "summary.setup.frequency_mhz",
-                "setup.frequency_mhz",
-                "summary.frequency_mhz",
-            ],
+            [stage_name],
+            list(_SETUP_WNS_ALIASES),
+            "ns",
+            provenance,
+            exclude_postsyn=True,
+            corner_keys=("sta_worst_setup_corner", "corner"),
+            skip_subkeys=frozenset({"hold"}),
+            excluded_corners=stage_excl,
         )[0]
-        if fmax_mhz is None and target_clock_period_ns is not None:
-            min_period = target_clock_period_ns - (setup_wns_ns or 0)
-            if min_period > 0:
-                fmax_mhz = round(1000 / min_period, 2)
+
+    if (sta_wns := _query_stage(StepEnum.STA)) is not None:
+        return sta_wns
+    if (hit := corner_setup_wns(inputs, store, sta_rejected)) is not None:
+        val, corner, src = hit
+        if provenance is not None:
+            provenance.append(
+                EvidenceProvenanceRecord(
+                    "Timing",
+                    "Setup WNS",
+                    val,
+                    "ns",
+                    "VERIFIED",
+                    StepEnum.STA,
+                    corner,
+                    StepEnum.STA,
+                    src,
+                    getattr(store, "run_id", None) or "run_latest",
+                    getattr(store, "timestamp", ""),
+                )
+            )
+        return val
+    for stage_name in (StepEnum.ROUTING, StepEnum.CTS, StepEnum.PLACEMENT):
+        if (stage_wns := _query_stage(stage_name)) is not None:
+            return stage_wns
+    return None
+
+
+def _extract_timing(
+    q,
+    inputs,
+    corners,
+    *,
+    store=None,
+    provenance=None,
+    sta_rejected: frozenset[str] | None = None,
+) -> TimingMetrics:
+    if sta_rejected is None:
+        sta_rejected = (
+            stage_rejected_corners(inputs, store, StepEnum.STA)
+            if store is not None
+            else frozenset()
+        )
+    target_clock_period_ns, target_frequency_mhz = _timing_targets(
+        q, inputs, store=store, provenance=provenance
+    )
+    derived_setup_wns_ns = _validated_setup_wns(inputs, store, provenance, sta_rejected)
+    frequencies = resolve_sta_frequencies(
+        inputs,
+        store=store,
+        provenance=provenance,
+        target_clock_period_ns=target_clock_period_ns,
+        setup_wns_ns=derived_setup_wns_ns,
+    )
+    setup_wns_ns = (
+        derived_setup_wns_ns
+        if derived_setup_wns_ns is not None
+        else (
+            None
+            if sta_rejected
+            else q("Timing", "Setup WNS", [StepEnum.SYNTHESIS], list(_SETUP_WNS_ALIASES))[0]
+        )
+    )
+
+    def _query_timing(
+        attr: str,
+        metric: str,
+        stages: list[StepEnum],
+        aliases: list[str],
+        *,
+        corner_keys: tuple[str, ...] = ("corner",),
+        skip_subkeys: frozenset[str] = frozenset(),
+    ) -> float | None:
+        if store is None:
+            return q("Timing", metric, stages, aliases)[0]
+        has_corner = any(getattr(c, attr) is not None for c in corners)
+        for stage_name in stages:
+            if stage_name == StepEnum.SYNTHESIS and sta_rejected:
+                continue
+            stage_excl = (
+                sta_rejected
+                if stage_name == StepEnum.STA
+                else stage_rejected_corners(inputs, store, stage_name, sta_rejected)
+            )
+            val = store.query(
+                "Timing",
+                metric,
+                [stage_name],
+                aliases,
+                "",
+                provenance,
+                corner_keys=corner_keys,
+                skip_subkeys=skip_subkeys,
+                excluded_corners=stage_excl,
+            )[0]
+            if val is not None:
+                return val
+            if stage_name == StepEnum.STA and has_corner:
+                return None
+        return None
+
+    _setup_tns_keys = ("sta_worst_setup_tns_corner", "corner")
+    _hold_wns_keys = ("sta_worst_hold_corner", "corner")
+    _hold_tns_keys = ("sta_worst_hold_tns_corner", "corner")
+    _scope_keys = ("sta_corner_scope", "corner")
+    _all_stages = [
+        StepEnum.STA,
+        StepEnum.ROUTING,
+        StepEnum.CTS,
+        StepEnum.PLACEMENT,
+        StepEnum.SYNTHESIS,
+    ]
+    _pnr_stages, _end_stages = _all_stages[:-1], [StepEnum.STA, StepEnum.ROUTING]
+    _skip_hold, _skip_setup = frozenset({"hold"}), frozenset({"setup"})
+    _specs = (
+        (
+            "setup_tns_ns",
+            "Setup TNS",
+            _all_stages,
+            "sta_setup_tns setup_tns setup.tns summary.setup.tns summary.tns "
+            "total_negative_slack_setup total_negative_slack tns",
+            _setup_tns_keys,
+            _skip_hold,
+        ),
+        (
+            "hold_wns_ns",
+            "Hold WNS",
+            _pnr_stages,
+            "sta_hold_wns hold_wns hold.wns summary.hold.wns hold_worst_negative_slack "
+            "worstHold.wns",
+            _hold_wns_keys,
+            _skip_setup,
+        ),
+        (
+            "hold_tns_ns",
+            "Hold TNS",
+            _pnr_stages,
+            "sta_hold_tns hold_tns hold.tns summary.hold.tns hold_total_negative_slack",
+            _hold_tns_keys,
+            _skip_setup,
+        ),
+        (
+            "violating_endpoints_setup",
+            "Setup Violating Endpoints",
+            _end_stages,
+            "violating_endpoints_setup setup.nvp summary.setup.nvp setup_violating_endpoints "
+            "setup_nvp setupViolationCount nvp",
+            _scope_keys,
+            _skip_hold,
+        ),
+        (
+            "violating_endpoints_hold",
+            "Hold Violating Endpoints",
+            _end_stages,
+            "violating_endpoints_hold hold.nvp summary.hold.nvp hold_violating_endpoints "
+            "hold_nvp holdViolationCount",
+            _scope_keys,
+            _skip_setup,
+        ),
+    )
+    values = {"setup_wns_ns": setup_wns_ns}
+    for attr, metric, stages, alias_str, ckeys, skip in _specs:
+        values[attr] = _query_timing(
+            attr, metric, stages, alias_str.split(), corner_keys=ckeys, skip_subkeys=skip
+        )
+    _rollup_from_corners(corners, values, has_rejected=bool(sta_rejected))
+
+    fmax_mhz = frequencies.fmax_mhz
+    reg2reg_fmax_mhz = frequencies.reg2reg_fmax_mhz
+    sta_fmax_unavailable = frequencies.sta_fmax_unavailable
 
     # Retarget suggestion: the same over-provision guard band as the
     # sta_suggested_frequency_mhz metric (calibration.suggested_frequency_mhz).
     # Inside the band there is nothing to suggest, so both fields stay None.
     suggestion_mhz = (
-        _suggest_frequency_mhz(target_clock_period_ns, setup_wns_ns, OVER_PROVISION_FRACTION)
-        if target_clock_period_ns is not None and setup_wns_ns is not None
+        _suggest_frequency_mhz(
+            target_clock_period_ns, derived_setup_wns_ns, OVER_PROVISION_FRACTION
+        )
+        if target_clock_period_ns is not None and derived_setup_wns_ns is not None
         else None
     )
     suggested_frequency_mhz = round(suggestion_mhz, 2) if suggestion_mhz else None
     suggested_period_ns = round(1000 / suggestion_mhz, 3) if suggestion_mhz else None
 
-    slew_violations = q(
-        "Timing",
-        "Max Slew Violations",
-        [StepEnum.STA, StepEnum.ROUTING, StepEnum.CTS, StepEnum.SYNTHESIS],
-        [
-            "slew_violations",
-            "max_slew_violations",
-            "slew_viols",
-            "trans_violations",
-            "transition_violations",
-            "max_transition_violations",
-            "slew_violation_count",
-            "summary.slew.violations",
-            "slew.violations",
-            "check_slew",
-        ],
-    )[0]
-    cap_violations = q(
-        "Timing",
-        "Max Cap Violations",
-        [StepEnum.STA, StepEnum.ROUTING, StepEnum.CTS, StepEnum.SYNTHESIS],
-        [
-            "cap_violations",
-            "max_cap_violations",
-            "cap_viols",
-            "capacitance_violations",
-            "max_capacitance_violations",
-            "cap_violation_count",
-            "summary.cap.violations",
-            "cap.violations",
-            "check_cap",
-        ],
-    )[0]
-    fanout_violations = q(
-        "Timing",
-        "Max Fanout Violations",
-        [StepEnum.STA, StepEnum.ROUTING, StepEnum.CTS, StepEnum.SYNTHESIS],
-        [
-            "fanout_violations",
-            "max_fanout_violations",
-            "fanout_viols",
-            "fanout_violation_count",
-            "summary.fanout.violations",
-            "fanout.violations",
-            "check_fanout",
-        ],
-    )[0]
+    _drv_stages = [StepEnum.STA, StepEnum.ROUTING, StepEnum.CTS, StepEnum.SYNTHESIS]
+    _drv_specs = (
+        (
+            "Max Slew Violations",
+            "slew_violations max_slew_violations slew_viols trans_violations transition_violations "
+            "max_transition_violations slew_violation_count summary.slew.violations "
+            "slew.violations check_slew",
+        ),
+        (
+            "Max Cap Violations",
+            "cap_violations max_cap_violations cap_viols capacitance_violations "
+            "max_capacitance_violations cap_violation_count summary.cap.violations "
+            "cap.violations check_cap",
+        ),
+        (
+            "Max Fanout Violations",
+            "fanout_violations max_fanout_violations fanout_viols fanout_violation_count "
+            "summary.fanout.violations fanout.violations check_fanout",
+        ),
+        (
+            "Critical Path Delay",
+            "critical_path_delay critical_path_delay_ns crit_path_delay data_path_delay "
+            "arrival_time data_arrival_time path_delay worst_path_delay",
+        ),
+    )
     # A met setup slack does not prove the DRC limits were checked: leave
     # unmeasured violation counts unknown instead of inventing zeros.
-
-    critical_path_delay_ns = q(
-        "Timing",
-        "Critical Path Delay",
-        [StepEnum.STA, StepEnum.ROUTING, StepEnum.CTS, StepEnum.SYNTHESIS],
-        [
-            "critical_path_delay",
-            "critical_path_delay_ns",
-            "crit_path_delay",
-            "data_path_delay",
-            "arrival_time",
-            "data_arrival_time",
-            "path_delay",
-            "worst_path_delay",
-        ],
-    )[0]
-    if critical_path_delay_ns is None:
-        if target_clock_period_ns is not None and setup_wns_ns is not None:
-            derived = target_clock_period_ns - setup_wns_ns
+    slew_violations, cap_violations, fanout_violations, critical_path_delay_ns = (
+        q("Timing", label, _drv_stages, raw.split())[0] for label, raw in _drv_specs
+    )
+    if critical_path_delay_ns is None and not sta_fmax_unavailable:
+        if target_clock_period_ns is not None and derived_setup_wns_ns is not None:
+            derived = target_clock_period_ns - derived_setup_wns_ns
             if derived > 0:
                 critical_path_delay_ns = round(derived, 3)
         elif fmax_mhz is not None and fmax_mhz > 0:
@@ -435,6 +543,7 @@ def _extract_timing(q, inputs, corners) -> TimingMetrics:
         target_clock_period_ns=target_clock_period_ns,
         target_frequency_mhz=target_frequency_mhz,
         fmax_mhz=fmax_mhz,
+        reg2reg_fmax_mhz=reg2reg_fmax_mhz,
         suggested_frequency_mhz=suggested_frequency_mhz,
         suggested_period_ns=suggested_period_ns,
         slew_violations=slew_violations,

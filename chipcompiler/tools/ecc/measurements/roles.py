@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from chipcompiler.analysis.qor.evidence import feature_data
+from chipcompiler.analysis.qor.metric_registry import placeopt_metric_scope
 from chipcompiler.data.artifacts.names import STA_QOR_SUMMARY_FILENAME
 from chipcompiler.data.step import StepMetrics
 from chipcompiler.data.types import StepEnum
@@ -15,6 +16,7 @@ STA_QOR_CORNER_FIELDS = {
     "min_WNS": "sta_worst_hold_corner",
     "min_TNS": "sta_worst_hold_tns_corner",
     "Frequency [MHz]": "sta_worst_frequency_corner",
+    "Reg2Reg Frequency [MHz]": "sta_worst_reg2reg_frequency_corner",
     "setup_violation_count": "sta_corner_scope",
     "hold_violation_count": "sta_corner_scope",
     "sta_corner_count": "sta_corner_scope",
@@ -74,11 +76,7 @@ def _normalise_feature_paths(step: WorkspaceStep, value):
 
 def _metric_scope_and_roles(step: WorkspaceStep, metric_id: str) -> tuple[str, str, str]:
     if metric_id.startswith("placeopt_"):
-        scope = (
-            "placeopt_pre_dr"
-            if metric_id.startswith("placeopt_pre_dr_")
-            else "placeopt_optimization"
-        )
+        scope = placeopt_metric_scope(step.name, pre_dr=metric_id.startswith("placeopt_pre_dr_"))
         return scope, "trend", "secondary"
 
     scope = step.name.lower().replace(" ", "_")
@@ -208,7 +206,7 @@ def _metric_analysis_group_and_rating(
             return "sta_drv_closure", {"gate": True, "score": False, "trend": True}
         if metric_id == "sta_frequency_mhz":
             return "sta_frequency_margin", {"gate": False, "score": True, "trend": True}
-        if metric_id == "sta_suggested_frequency_mhz":
+        if metric_id in {"sta_reg2reg_frequency_mhz", "sta_suggested_frequency_mhz"}:
             return "sta_frequency_margin", {"gate": False, "score": False, "trend": True}
     return group, rating
 

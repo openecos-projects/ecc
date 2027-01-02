@@ -263,3 +263,57 @@ def test_lock_serializes_callers_and_rereads_ledger(tmp_path, monkeypatch, nativ
     step.output.def_.unlink()
     with pytest.raises(ValueError, match="DEF"):
         materialize_step_geometry(tmp_path, step.name, force=True)
+
+
+@pytest.mark.parametrize("with_legacy_request", [False, True])
+def test_headless_materialization_preserves_native_placeopt_clock_tree_binaries(
+    tmp_path, native, monkeypatch, with_legacy_request
+):
+    workspace, step = _step(tmp_path, "cts", monkeypatch)
+    assert step.output.geometry is not None
+    assert step.output.geometry_manifest is not None
+    assert _save_geometry_snapshot(workspace, step, native, skip_clock_tree=not with_legacy_request)
+    ct_dir = step.output.geometry / "clock_tree"
+    ct_dir.mkdir(parents=True)
+    for key in CLOCK_TREE_FILES:
+        part = key.removeprefix("clock_tree_")
+        (ct_dir / f"geometry.clock_tree.{part}.bin").write_bytes(b"NATIVE_" + part.encode())
+
+    cold = materialize_step_geometry(tmp_path, "cts")
+    assert cold["cache_hit"] is False
+    kwargs = native.geometry_snapshot_save.call_args.kwargs
+    assert (kwargs["clock_tree_stage"], kwargs["clock_tree_graph"]) == (None, None)
+    fields = validate_manifest(step.output.geometry_manifest)
+    assert fields["clock_tree_schema_version"] == "1"
+    for key in CLOCK_TREE_FILES:
+        part = key.removeprefix("clock_tree_")
+        assert (step.output.geometry / fields[key]).read_bytes() == b"NATIVE_" + part.encode()
+
+    assert materialize_step_geometry(tmp_path, "cts")["cache_hit"] is True
+    native.geometry_snapshot_save.assert_called_once()
+
+    # Mutating a native clock-tree binary via atomic replace invalidates the cache.
+    timing_bin = ct_dir / "geometry.clock_tree.timing.bin"
+    timing_bin.unlink()
+    timing_bin.write_bytes(b"UPDATED_TIMING")
+    refreshed = materialize_step_geometry(tmp_path, "cts")
+    assert refreshed["cache_hit"] is False
+    updated_fields = validate_manifest(step.output.geometry_manifest)
+    assert (step.output.geometry / updated_fields["clock_tree_timing"]).read_bytes() == (
+        b"UPDATED_TIMING"
+    )
+
+    # Schema v1 materialization must fail closed when native v2 clock-tree binaries exist.
+    with pytest.raises(ValueError, match="schema_version=2"):
+        materialize_step_geometry(tmp_path, "cts", schema_version=1)
+
+    # Corrupt/partial native clock-tree directory fails closed instead of silently dropping timing.
+    (ct_dir / "geometry.clock_tree.nodes.bin").unlink()
+    with pytest.raises(ValueError, match="native clock tree"):
+        materialize_step_geometry(tmp_path, "cts")
+
+    # Deleting the entire declared native clock-tree directory fails closed when marker requires it.
+    shutil.rmtree(ct_dir)
+    if not with_legacy_request:
+        with pytest.raises(ValueError, match="Missing native clock tree directory"):
+            materialize_step_geometry(tmp_path, "cts")

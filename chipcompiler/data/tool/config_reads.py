@@ -26,22 +26,25 @@ class ConfigRead(NamedTuple):
         return key == self.key and tuple(path[:shared]) == self.path[:shared]
 
 
+_MACRO_ROUTING_LAYERS = (
+    ConfigRead("routing", ("RT", "-bottom_routing_layer")),
+    ConfigRead("routing", ("RT", "-top_routing_layer")),
+)
+
 #: The workspace configs each ECC-Tools step reads (``ToolModule``).
 ECC_READS: dict[str, tuple[ConfigRead, ...]] = {
-    StepEnum.PRE_FLOORPLAN: (ConfigRead("db"), ConfigRead("floorplan")),
+    StepEnum.PRE_FLOORPLAN: (ConfigRead("db"), ConfigRead("floorplan"), *_MACRO_ROUTING_LAYERS),
     StepEnum.MACRO_PLACEMENT: (
         ConfigRead("db"),
         ConfigRead("floorplan", ("macro_placer",)),
         ConfigRead("floorplan", ("io_placer",)),
-        ConfigRead("routing", ("RT", "-bottom_routing_layer")),
-        ConfigRead("routing", ("RT", "-top_routing_layer")),
+        *_MACRO_ROUTING_LAYERS,
         ConfigRead("macro_location"),
     ),
     StepEnum.POST_FLOORPLAN: (
         ConfigRead("db"),
         ConfigRead("floorplan"),
-        ConfigRead("routing", ("RT", "-bottom_routing_layer")),
-        ConfigRead("routing", ("RT", "-top_routing_layer")),
+        *_MACRO_ROUTING_LAYERS,
         ConfigRead("macro_location"),
     ),
     StepEnum.PLACEMENT: (ConfigRead("db"),),
@@ -106,6 +109,10 @@ PLACEOPT_READS: dict[str, tuple[ConfigRead, ...]] = {
         ConfigRead("db"),
         ConfigRead("cts"),
         *_PLACEOPT_SHARED_OPT_READS,
+        ConfigRead("placeopt", ("gpugr_bottom_routing_layer",)),
+        ConfigRead("placeopt", ("gpugr_top_routing_layer",)),
+        ConfigRead("routing", ("RT", "-bottom_routing_layer")),
+        ConfigRead("routing", ("RT", "-top_routing_layer")),
         ConfigRead("rcx", ("corners",)),
         ConfigRead("sta"),
     ),
@@ -113,6 +120,8 @@ PLACEOPT_READS: dict[str, tuple[ConfigRead, ...]] = {
         ConfigRead("db"),
         ConfigRead("routing"),
         *_PLACEOPT_SHARED_OPT_READS,
+        ConfigRead("placeopt", ("gpugr_bottom_routing_layer",)),
+        ConfigRead("placeopt", ("gpugr_top_routing_layer",)),
         ConfigRead("optimization", ("placeopt", "dr_mode")),
         ConfigRead("optimization", ("placeopt", "enable_wcl_setup_guard")),
         ConfigRead("rcx", ("corners",)),

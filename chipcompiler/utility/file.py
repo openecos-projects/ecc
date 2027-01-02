@@ -12,6 +12,19 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
+from chipcompiler.utility.permissions import (
+    default_dir_mode as default_dir_mode,
+)
+from chipcompiler.utility.permissions import (
+    default_file_mode as default_file_mode,
+)
+from chipcompiler.utility.permissions import (
+    ensure_path_user_rw as ensure_path_user_rw,
+)
+from chipcompiler.utility.permissions import (
+    ensure_user_rw_mode as ensure_user_rw_mode,
+)
+
 
 class PostReplaceFsyncError(OSError):
     """Raised when ``os.replace`` succeeded but parent-directory ``fsync`` failed (R15-06)."""
@@ -21,9 +34,9 @@ def write_bytes_atomic(path: str | Path, data: bytes) -> None:
     """Replace the file at `path` with `data` via a sibling temp file + os.replace."""
     directory = os.path.dirname(os.path.abspath(path))
     try:
-        mode = os.stat(path).st_mode & 0o7777
+        mode = ensure_user_rw_mode(os.stat(path).st_mode)
     except OSError:
-        mode = 0o666 & ~_current_umask()
+        mode = default_file_mode()
     fd, tmp_path = tempfile.mkstemp(
         dir=directory, prefix=f".{os.path.basename(path)}.", suffix=".tmp"
     )
@@ -31,8 +44,8 @@ def write_bytes_atomic(path: str | Path, data: bytes) -> None:
         with os.fdopen(fd, "wb") as file:
             file.write(data)
             file.flush()
+            os.fchmod(file.fileno(), mode)
             os.fsync(file.fileno())
-        os.chmod(tmp_path, mode)
         os.replace(tmp_path, path)
     except BaseException:
         os.unlink(tmp_path)
@@ -61,13 +74,6 @@ def write_text_atomic(path: str | Path, text: str) -> None:
     produced.
     """
     write_bytes_atomic(path, text.encode("utf-8"))
-
-
-def _current_umask() -> int:
-    """Read the process umask (querying requires setting it back)."""
-    mask = os.umask(0o022)
-    os.umask(mask)
-    return mask
 
 
 def read_text_and_mode(path: str | Path) -> tuple[str, int]:
@@ -483,13 +489,13 @@ class PinnedDirectoryCache:
         if existing_st is not None and stat.S_ISDIR(existing_st.st_mode):
             raise OSError(f"publish target is a directory: {dest}")
 
-        mode = stat.S_IMODE(src_st.st_mode)
+        mode = ensure_user_rw_mode(src_st.st_mode)
         if (
             preserve_existing_mode
             and existing_st is not None
             and not stat.S_ISLNK(existing_st.st_mode)
         ):
-            mode = stat.S_IMODE(existing_st.st_mode)
+            mode = ensure_user_rw_mode(existing_st.st_mode)
 
         tmp_fd, tmp_name = _open_unique_temp_in_dir(parent_fd, ".ecc-new-")
         bak_name: str | None = None

@@ -5,7 +5,7 @@ A step-scoped parameter holds one project value per step,
 ``resolve_parameters`` returns each set step value as its own record.
 """
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
@@ -154,6 +154,17 @@ def plain_support_fields(
     return result
 
 
+def resolve_floorplan_step_alias(selected_step: str, flow_steps: Collection[str]) -> str:
+    """Map the shared floorplan config key to pre_floorplan in split-floorplan flows."""
+    if (
+        selected_step == StepEnum.FLOORPLAN.value
+        and StepEnum.FLOORPLAN.value not in flow_steps
+        and StepEnum.PRE_FLOORPLAN.value in flow_steps
+    ):
+        return StepEnum.PRE_FLOORPLAN.value
+    return selected_step
+
+
 def project_list_records(
     ctx: CommandContext,
     resolved: Sequence[ResolvedParam],
@@ -165,6 +176,7 @@ def project_list_records(
 ) -> list[dict]:
     flow_step_names = project_preset_step_names(ctx.config) or []
     flow_steps = set(flow_step_names)
+    selected_step = resolve_floorplan_step_alias(selected_step, flow_steps)
     first_flow_step = flow_step_names[0] if flow_step_names else ""
     if selected_step and selected_step != "pdk" and flow_steps and selected_step not in flow_steps:
         return []

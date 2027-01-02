@@ -15,6 +15,16 @@ def test_param_list_synthesis_includes_global_parameters(
     ] == synthesis_parameter_ids
 
 
+def test_param_list_floorplan_alias_matches_pre_floorplan(capsys, create_cli_project):
+    args = ["param", "list", "--project", create_cli_project(), "--plain", "--step"]
+
+    assert cli_main.run([*args, "pre_floorplan"]) == 0
+    expected = capsys.readouterr().out
+    assert "floorplan.core_util" in expected
+    assert cli_main.run([*args, "floorplan"]) == 0
+    assert capsys.readouterr().out == expected
+
+
 def test_param_set_rejects_parameter_outside_project_flow(
     tmp_path, capsys, create_cli_project, plain_records
 ):

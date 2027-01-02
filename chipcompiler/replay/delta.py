@@ -102,6 +102,8 @@ def write_frame_with_size(directory, relative, payload):
         # Older v2 readers reject the explicit encoding instead of silently
         # treating this compact checkpoint as the complete physical scene.
         encoding += "+base"
+    from chipcompiler.utility.file import default_file_mode
+
     path = directory / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
@@ -109,6 +111,8 @@ def write_frame_with_size(directory, relative, payload):
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name, delete=False) as stream:
             temporary = Path(stream.name)
             stream.write(data)
+            stream.flush()
+            os.fchmod(stream.fileno(), default_file_mode())
         temporary.replace(path)
     finally:
         if temporary is not None:
@@ -149,13 +153,16 @@ def classify_clip(previous, frame, objects, upsert, removed):
     if previous is None and frame["state_domain"] == "native_input":
         return "hold", 0.35
     boundary = previous is None or any(previous[k] != frame[k] for k in ("phase", "subflow"))
-    motion = (
-        not removed
+    motion_domain = (
+        frame["phase"] == "pre_optimizer_step"
         and previous is not None
-        and not boundary
-        and frame["phase"] == "pre_optimizer_step"
         and previous["state_domain"] == frame["state_domain"] == "algorithm_state"
+    ) or (
+        frame["phase"] == "global_placement"
+        and previous is not None
+        and previous["state_domain"] == frame["state_domain"] == "gp_iteration"
     )
+    motion = not removed and not boundary and motion_domain
     largest_move = 0.0
     groups = Counter()
     for key, obj in upsert.items():

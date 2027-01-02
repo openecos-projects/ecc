@@ -292,42 +292,46 @@ def run_filler(
 
         from chipcompiler.replay.capture import anchor_native_capture
 
-        repaired = False
+        active_stage = EccSubFlowEnum.repair_antenna
 
-        def _run_filler_and_repair() -> bool:
-            nonlocal repaired
-            if (
-                ecc_module.run_filler(config=workspace.config.get(f"{StepEnum.FILLER.value}", ""))
-                is False
-            ):
-                return False
-            # Antenna repair belongs to the filler step so the checkers that
-            # follow (LVS, DRC, antenna check) verify the repaired layout.
+        def _repair_and_run_filler() -> bool:
+            nonlocal active_stage
+            # Repair antennas before filler insertion so iMJ::AntennaRepairer
+            # sees open row sites for diode placement; filler insertion then
+            # fills the remaining sites around the inserted diodes before LVS,
+            # DRC and the antenna check verify the published layout.
             from .antenna import repair_antennas
 
             repaired = repair_antennas(workspace, step, ecc_module)
             if not repaired:
                 workspace._runtime_publication_degraded = True
-            return True
-
-        if not run_native_lifecycle(
-            lambda: ecc_module.init_mj(
-                output_dir=(step.data.steps or {}).get(StepEnum.FILLER.value, "")
-            ),
-            _run_filler_and_repair,
-            ecc_module.destroy_mj,
-            before_run=anchor_native_capture,
-        ):
             sub_flow.update_step(
-                step_name=EccSubFlowEnum.run_filler.value, state=StateEnum.Imcomplete
+                step_name=EccSubFlowEnum.repair_antenna.value,
+                state=StateEnum.Success if repaired else StateEnum.Imcomplete,
             )
+            active_stage = EccSubFlowEnum.run_filler
+            anchor_native_capture()
+            return (
+                ecc_module.run_filler(config=workspace.config.get(f"{StepEnum.FILLER.value}", ""))
+                is not False
+            )
+
+        try:
+            completed = run_native_lifecycle(
+                lambda: ecc_module.init_mj(
+                    output_dir=(step.data.steps or {}).get(StepEnum.FILLER.value, "")
+                ),
+                _repair_and_run_filler,
+                ecc_module.destroy_mj,
+            )
+        except Exception:
+            sub_flow.update_step(step_name=active_stage.value, state=StateEnum.Imcomplete)
+            raise
+        if not completed:
+            sub_flow.update_step(step_name=active_stage.value, state=StateEnum.Imcomplete)
             return False
 
         sub_flow.update_step(step_name=EccSubFlowEnum.run_filler.value, state=StateEnum.Success)
-        sub_flow.update_step(
-            step_name=EccSubFlowEnum.repair_antenna.value,
-            state=StateEnum.Success if repaired else StateEnum.Imcomplete,
-        )
 
         clock_tree_graph = None
         if clock_tree_stage_for_step(workspace, step.name) == "filler":

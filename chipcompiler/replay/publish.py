@@ -174,7 +174,7 @@ def publish(
         )
         if scope == "access":
             current = {k: v for k, v in objects.items() if v["kind"] != "access_point"}
-        if scope in {"shared_geometry", "patch"}:
+        if scope in {"shared_geometry", "patch", "placement_positions"}:
             current = objects.copy()
         if scope == "routing":
             current = {
@@ -199,12 +199,19 @@ def publish(
         current.update(
             {k: v for k, v in incoming.items() if not (scope and k == "die" and k in current)}
         )
-        if scope in {"instances", "macros"}:
+        if scope in {"instances", "macros", "placement_positions"}:
             for key in incoming:
                 if key in objects and key in current:
                     current[key] = {**objects[key], **current[key]}
                     if "pins" in objects[key] and "pins" not in incoming[key]:
                         offset = translation_offset(objects[key], current[key])
+                        if (
+                            offset is None
+                            and scope == "placement_positions"
+                            and objects[key].get("orient") == current[key].get("orient")
+                        ):
+                            a, b = objects[key]["bbox"], current[key]["bbox"]
+                            offset = [b[0] - a[0], b[1] - a[1]]
                         pins = current[key].pop("pins")
                         if offset is not None:
                             current[key]["pins"] = translated_pins(pins, *offset)
@@ -320,6 +327,10 @@ def publish(
         clip_kind, clip_seconds = classify_clip(
             frames[-1] if frames else None, sample, objects, upsert, removed
         )
+        metrics = sample.get("metrics")
+        iteration = sample.get("iteration")
+        if iteration is None and isinstance(metrics, dict):
+            iteration = metrics.get("iteration")
         frames.append(
             {
                 "sequence": sequence,
@@ -336,9 +347,9 @@ def publish(
                 "encoding": encoding,
                 "object_count": len(current),
                 "checkpoint": checkpoint,
-                "iteration": sanitize_floats(sample.get("iteration")),
+                "iteration": sanitize_floats(iteration),
                 "logical": sanitize_floats(sample.get("logical")),
-                "metrics": sanitize_floats(sample.get("metrics", {})),
+                "metrics": sanitize_floats(metrics if isinstance(metrics, dict) else {}),
             }
         )
         objects = current

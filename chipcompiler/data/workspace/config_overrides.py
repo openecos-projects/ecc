@@ -11,6 +11,8 @@ import os
 import tempfile
 from pathlib import Path
 
+from chipcompiler.utility.file import default_file_mode, ensure_user_rw_mode
+
 CONFIG_OVERRIDES_KEY = "config_overrides"
 
 
@@ -66,11 +68,13 @@ def _read_json_strict(path: Path) -> dict:
 
 
 def _atomic_write_bytes(path: Path, content: bytes) -> None:
+    target_mode = ensure_user_rw_mode(path.stat().st_mode) if path.exists() else default_file_mode()
     fd, tmp_path = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as file:
             file.write(content)
             file.flush()
+            os.fchmod(file.fileno(), target_mode)
             os.fsync(file.fileno())
         os.replace(tmp_path, path)
     except BaseException:
@@ -79,12 +83,14 @@ def _atomic_write_bytes(path: Path, content: bytes) -> None:
 
 
 def _write_json_strict(path: Path, config: dict) -> None:
+    target_mode = ensure_user_rw_mode(path.stat().st_mode) if path.exists() else default_file_mode()
     fd, tmp_path = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as file:
             json.dump(config, file, indent=2)
             file.write("\n")
             file.flush()
+            os.fchmod(file.fileno(), target_mode)
             os.fsync(file.fileno())
         os.replace(tmp_path, path)
     except BaseException:

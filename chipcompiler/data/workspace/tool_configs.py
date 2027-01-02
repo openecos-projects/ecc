@@ -104,6 +104,7 @@ def write_missing_tool_configs(workspace: "Workspace") -> None:
     import shutil
 
     from chipcompiler.utility import json_write
+    from chipcompiler.utility.file import ensure_path_user_rw
 
     root_dir = Path(__file__).resolve().parent.parent.parent
     config_dir = workspace.config["dir"]
@@ -119,6 +120,7 @@ def write_missing_tool_configs(workspace: "Workspace") -> None:
             json_write(destination, _workspace_tool_config(ecc_configs_dir, name, workspace.pdk))
         else:
             shutil.copy2(source, destination)
+            ensure_path_user_rw(destination)
 
     placeopt_configs_dir = root_dir / "tools" / "ecc_placeopt" / "configs"
     for key in ("placeopt", "optimization"):

@@ -367,3 +367,175 @@ def test_repair_antennas_reports_a_repair_that_did_not_complete(tmp_path):
     assert repair_antennas(workspace, step, module) is False
     items = {item["id"]: item for item in _step_artifact_items(workspace, step)}
     assert items["quality.antenna.repair"]["state"] == "warning"
+
+
+def _filler_case(
+    tmp_path,
+    monkeypatch,
+    *,
+    init_ok: bool = True,
+    repair_ok: bool = True,
+    filler_ok: bool = True,
+    filler_error: Exception | None = None,
+):
+    from chipcompiler.tools.ecc.subflow import EccSubFlow
+    from test.tools.ecc.fakes import _fake_logger
+
+    class FakeFillerModule:
+        def __init__(self):
+            self.calls: list[tuple] = []
+
+        def init_mj(self, output_dir):
+            self.calls.append(("init_mj", output_dir))
+            return init_ok
+
+        def repair_antenna(self, **_kwargs):
+            self.calls.append(("repair_antenna",))
+            return repair_ok
+
+        def run_filler(self, config):
+            self.calls.append(("run_filler", config))
+            if filler_error is not None:
+                raise filler_error
+            return filler_ok
+
+        def destroy_mj(self):
+            self.calls.append(("destroy_mj",))
+
+        def gds_save(self, **_kwargs):
+            self.calls.append(("gds_save",))
+            return True
+
+    filler_config = tmp_path / "config" / "filler_ecc.json"
+    filler_data_dir = tmp_path / "filler_ecc" / "data" / "mj"
+    workspace = Workspace(
+        directory=tmp_path,
+        logger=_fake_logger(),
+        config={StepEnum.FILLER.value: filler_config},
+    )
+    step = EccStep(
+        name=StepEnum.FILLER.value,
+        directory=tmp_path / "filler_ecc",
+        data=EccData(steps={StepEnum.FILLER.value: filler_data_dir}),
+    )
+    step.subflow.path = tmp_path / "filler_ecc" / "subflow.json"
+    module = FakeFillerModule()
+    saved = Mock(return_value=True)
+
+    monkeypatch.setattr(runner, "EccSubFlow", EccSubFlow)
+    monkeypatch.setattr(runner, "get_eda_instance", lambda **_kwargs: module)
+    monkeypatch.setattr(runner, "clock_tree_stage_for_step", lambda *_args: None)
+    monkeypatch.setattr(runner, "merge_pdk_cell_layouts", lambda *_args: True)
+    monkeypatch.setattr(runner, "save_data", saved)
+    monkeypatch.setattr(runner, "run_analysis", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        "chipcompiler.replay.capture.anchor_native_capture",
+        lambda: module.calls.append(("anchor_native_capture",)),
+    )
+    return workspace, step, module, saved, filler_config, filler_data_dir
+
+
+@pytest.mark.parametrize("repair_ok", [True, False])
+def test_run_filler_orders_repair_anchor_and_degradation_flags(tmp_path, monkeypatch, repair_ok):
+    from chipcompiler.data import StateEnum
+    from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
+
+    workspace, step, module, saved, filler_config, filler_data_dir = _filler_case(
+        tmp_path, monkeypatch, repair_ok=repair_ok
+    )
+
+    assert runner.run_filler(workspace, step) is True
+    assert workspace._runtime_publication_degraded is (not repair_ok)
+    saved.assert_called_once()
+    assert module.calls == [
+        ("init_mj", filler_data_dir),
+        ("repair_antenna",),
+        ("anchor_native_capture",),
+        ("run_filler", filler_config),
+        ("destroy_mj",),
+        ("gds_save",),
+    ]
+    assert [(item["name"], item["state"]) for item in step.subflow.steps] == [
+        (EccSubFlowEnum.load_data.value, StateEnum.Success.value),
+        (
+            EccSubFlowEnum.repair_antenna.value,
+            StateEnum.Success.value if repair_ok else StateEnum.Imcomplete.value,
+        ),
+        (EccSubFlowEnum.run_filler.value, StateEnum.Success.value),
+        (EccSubFlowEnum.save_data.value, StateEnum.Success.value),
+        (EccSubFlowEnum.analysis.value, StateEnum.Unstart.value),
+    ]
+
+
+@pytest.mark.parametrize("init_ok", [True, False])
+def test_run_filler_records_subflow_failure_without_saving(tmp_path, monkeypatch, init_ok):
+    from chipcompiler.data import StateEnum
+    from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
+
+    workspace, step, module, saved, filler_config, filler_data_dir = _filler_case(
+        tmp_path, monkeypatch, init_ok=init_ok, filler_ok=False
+    )
+
+    assert runner.run_filler(workspace, step) is False
+    saved.assert_not_called()
+    if init_ok:
+        assert module.calls == [
+            ("init_mj", filler_data_dir),
+            ("repair_antenna",),
+            ("anchor_native_capture",),
+            ("run_filler", filler_config),
+            ("destroy_mj",),
+        ]
+        assert [(item["name"], item["state"]) for item in step.subflow.steps] == [
+            (EccSubFlowEnum.load_data.value, StateEnum.Success.value),
+            (EccSubFlowEnum.repair_antenna.value, StateEnum.Success.value),
+            (EccSubFlowEnum.run_filler.value, StateEnum.Imcomplete.value),
+            (EccSubFlowEnum.save_data.value, StateEnum.Unstart.value),
+            (EccSubFlowEnum.analysis.value, StateEnum.Unstart.value),
+        ]
+    else:
+        assert module.calls == [("init_mj", filler_data_dir)]
+        assert [(item["name"], item["state"]) for item in step.subflow.steps] == [
+            (EccSubFlowEnum.load_data.value, StateEnum.Success.value),
+            (EccSubFlowEnum.repair_antenna.value, StateEnum.Imcomplete.value),
+            (EccSubFlowEnum.run_filler.value, StateEnum.Unstart.value),
+            (EccSubFlowEnum.save_data.value, StateEnum.Unstart.value),
+            (EccSubFlowEnum.analysis.value, StateEnum.Unstart.value),
+        ]
+
+
+@pytest.mark.parametrize("repair_ok", [True, False])
+def test_run_filler_marks_filler_incomplete_and_destroys_on_exception(
+    tmp_path, monkeypatch, repair_ok
+):
+    from chipcompiler.data import StateEnum
+    from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
+
+    workspace, step, module, saved, filler_config, filler_data_dir = _filler_case(
+        tmp_path,
+        monkeypatch,
+        repair_ok=repair_ok,
+        filler_error=RuntimeError("filler crash"),
+    )
+
+    with pytest.raises(RuntimeError, match="filler crash"):
+        runner.run_filler(workspace, step)
+
+    saved.assert_not_called()
+    assert module.calls == [
+        ("init_mj", filler_data_dir),
+        ("repair_antenna",),
+        ("anchor_native_capture",),
+        ("run_filler", filler_config),
+        ("destroy_mj",),
+    ]
+    assert [(item["name"], item["state"]) for item in step.subflow.steps] == [
+        (EccSubFlowEnum.load_data.value, StateEnum.Success.value),
+        (
+            EccSubFlowEnum.repair_antenna.value,
+            StateEnum.Success.value if repair_ok else StateEnum.Imcomplete.value,
+        ),
+        (EccSubFlowEnum.run_filler.value, StateEnum.Imcomplete.value),
+        (EccSubFlowEnum.save_data.value, StateEnum.Unstart.value),
+        (EccSubFlowEnum.analysis.value, StateEnum.Unstart.value),
+    ]

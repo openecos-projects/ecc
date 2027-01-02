@@ -356,6 +356,7 @@ def _extract_congestion(q) -> CongestionMetrics:
             [StepEnum.ROUTING, StepEnum.PLACEMENT],
             [
                 "route_la_total_overflow",
+                "placeopt_gr_overflow",
                 "place_congestion_egr_overflow_total",
                 "global_overflow",
                 "global_overflow_total",
@@ -501,8 +502,8 @@ def _extract_verification(q) -> VerificationMetrics:
         antenna_violations=q(
             "Verification",
             "Antenna Violations",
-            [StepEnum.DRC, StepEnum.ROUTING],
-            ["antenna_violations", "antenna_errors", "antenna_count"],
+            [StepEnum.ANTENNA_CHECK, StepEnum.DRC, StepEnum.ROUTING],
+            ["antenna_violation_count", "antenna_violations", "antenna_errors", "antenna_count"],
         )[0],
         erc_violations=q(
             "Verification",

@@ -7,6 +7,7 @@ from chipcompiler.cli.command_handlers.param_step_values import (
     ParameterContext,
     parameter_metadata,
     plain_support_fields,
+    resolve_floorplan_step_alias,
     support_fields,
     workspace_context,
 )
@@ -23,7 +24,7 @@ from chipcompiler.data.step_parameters import (
     step_values,
 )
 from chipcompiler.data.types import StepEnum
-from chipcompiler.data.workspace.parameters import workspace_param_default
+from chipcompiler.data.workspace.parameters import parameter_flow_steps, workspace_param_default
 from chipcompiler.params import (
     list_schemas,
     parse_value,
@@ -92,32 +93,16 @@ def param_list(args, ctx: CommandContext) -> CommandResult:
 
 
 def _list_workspace_params(args, ctx: CommandContext, workspace) -> CommandResult:
-    selected_step = str(args.step or "")
-    canonical_step = str(args.step or "")
+    flow_step_names = [name for name, _ in parameter_flow_steps(workspace)]
+    canonical_step = resolve_floorplan_step_alias(str(args.step or ""), flow_step_names)
+    if canonical_step and canonical_step not in flow_step_names:
+        return CommandResult.err([error_record("unknown_step", step=args.step)], exit_code=1)
+    first_step = flow_step_names[0] if flow_step_names else ""
     overrides = {
         record["key"]
         for record in workspace_param_diff(workspace)
         if record.get("step") in (None, canonical_step or None)
     }
-    # ``load_workspace`` keeps the flow ledger lazy; use the accessor so
-    # persisted steps are hydrated before validating the requested step.
-    steps_accessor = getattr(workspace.flow, "steps", None)
-    raw_steps = (
-        steps_accessor() if callable(steps_accessor) else workspace.flow.data.get("steps", [])
-    )
-    flow_steps = (
-        [step for step in raw_steps if isinstance(step, dict)]
-        if isinstance(raw_steps, list)
-        else []
-    )
-    flow_step_names = {
-        str(step.get("name", ""))
-        for step in flow_steps
-        if isinstance(step, dict) and step.get("name")
-    }
-    if selected_step and selected_step not in flow_step_names:
-        return CommandResult.err([error_record("unknown_step", step=args.step)], exit_code=1)
-    first_step = str(flow_steps[0]["name"]) if flow_steps else ""
     pdk = str(workspace.parameters.data.get("pdk") or "") or None
     context = (
         workspace_context(workspace)
@@ -128,7 +113,7 @@ def _list_workspace_params(args, ctx: CommandContext, workspace) -> CommandResul
     for schema in list_schemas():
         if schema.pdk_target is not None:
             continue
-        if not selected_step and is_step_scoped(schema):
+        if not canonical_step and is_step_scoped(schema):
             # Without a step, a step-scoped parameter lists its step values.
             for step in _listed_steps(workspace, schema, show_all=bool(args.all)):
                 records.append(
@@ -137,7 +122,7 @@ def _list_workspace_params(args, ctx: CommandContext, workspace) -> CommandResul
             continue
         if not args.all and schema.param not in overrides:
             continue
-        if selected_step and not schema.listed_at(selected_step, first_step):
+        if canonical_step and not schema.listed_at(canonical_step, first_step):
             continue
         try:
             records.append(

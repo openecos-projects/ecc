@@ -38,5 +38,5 @@ def stage_placeopt_evidence(directory: Path, staging: Path, step: str, attempt: 
         or not files.unchanged()
     ):
         return
-    write_staged_bytes_nofollow(staging, _EFFECTIVE.parts, effective, mode=0o444)
-    write_staged_bytes_nofollow(staging, RECEIPT.parts, receipt, mode=0o444)
+    write_staged_bytes_nofollow(staging, _EFFECTIVE.parts, effective)
+    write_staged_bytes_nofollow(staging, RECEIPT.parts, receipt)

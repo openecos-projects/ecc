@@ -44,6 +44,7 @@ from chipcompiler.project.retention import (
     clear_workspace_unregistration,
     is_intentionally_unregistered,
 )
+from chipcompiler.utility.file import default_file_mode, ensure_user_rw_mode
 
 logger = logging.getLogger(__name__)
 
@@ -197,9 +198,8 @@ def write_manifest_if_absent(project_dir: str, document: dict) -> bool:
             tmp_path = f.name
             f.write(content)
             f.flush()
+            os.fchmod(f.fileno(), default_file_mode())
             os.fsync(f.fileno())
-        # Mode stays the tempfile default (0600), matching json_write's
-        # convention for newly created state files.
         os.link(tmp_path, path)
         return True
     except FileExistsError:
@@ -281,6 +281,9 @@ def _update_manifest_locked(path: str, mutator, *, dir_fd: int | None = None) ->
         return _write_manifest_in_dir(path, target.name, document, dir_fd)
     tmp_path = None
     try:
+        target_mode = (
+            ensure_user_rw_mode(target.stat().st_mode) if target.exists() else default_file_mode()
+        )
         with tempfile.NamedTemporaryFile(
             "w",
             dir=target.parent,
@@ -293,11 +296,8 @@ def _update_manifest_locked(path: str, mutator, *, dir_fd: int | None = None) ->
             json.dump(document, f, indent=2)
             f.write("\n")
             f.flush()
+            os.fchmod(f.fileno(), target_mode)
             os.fsync(f.fileno())
-        # Preserve the existing manifest's permissions: mkstemp's 0600 must
-        # not silently narrow a shared project.json.
-        if target.exists():
-            os.chmod(tmp_path, target.stat().st_mode & 0o7777)
         os.replace(tmp_path, target)
         return True
     except OSError as exc:
@@ -338,9 +338,11 @@ def _write_manifest_in_dir(path: str, leaf_name: str, document: dict, dir_fd: in
             json.dump(document, f, indent=2)
             f.write("\n")
             f.flush()
-            os.fsync(f.fileno())
+            target_mode = default_file_mode()
             with suppress(FileNotFoundError):
-                os.fchmod(f.fileno(), os.stat(leaf_name, dir_fd=dir_fd).st_mode & 0o7777)
+                target_mode = ensure_user_rw_mode(os.stat(leaf_name, dir_fd=dir_fd).st_mode)
+            os.fchmod(f.fileno(), target_mode)
+            os.fsync(f.fileno())
         os.replace(tmp_name, leaf_name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
         return True
     except OSError as exc:

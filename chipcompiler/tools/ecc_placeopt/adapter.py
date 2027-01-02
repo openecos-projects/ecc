@@ -411,6 +411,12 @@ def execute_workspace_step(
         ok = ecc_runner.run_routing(workspace=workspace, step=step, ecc_module=ecc_module)
         return StepReport(step.name, attempt, ToolName.PLACEOPT.value, "ok" if ok else "failed")
 
+    from chipcompiler.replay.capture import capture_native, capture_step_database
+
+    if ecc_module is not None:
+        capture_native(ecc_module, final=False)
+    else:
+        capture_step_database(workspace, step, final=False)
     sub_flow = None
     if step.name in _RUN_STAGES and step.subflow.path is not None:
         sub_flow = EccSubFlow(workspace=workspace, workspace_step=step)
@@ -426,6 +432,10 @@ def execute_workspace_step(
             )
         elif caps.ecc_tools_placeopt_api_version >= 2:
             tool_result_path = plan.scratch_dir / "tool-result.v1.json"
+        # ecc-placeopt already measures elapsed time from ECC_REPLAY_START_NS;
+        # clear any inherited offset so startup duration is never double-counted.
+        if os.environ.get("ECC_REPLAY_START_NS"):
+            os.environ.pop("ECC_REPLAY_OFFSET_NS", None)
         prepared = adapter.prepare(
             {
                 "staging_dir": plan.scratch_dir,

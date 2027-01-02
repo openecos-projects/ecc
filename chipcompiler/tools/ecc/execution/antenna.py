@@ -90,11 +90,12 @@ def antenna_check_metrics(step_json: str | Path | None) -> dict[str, int]:
 def repair_antennas(workspace: Workspace, step: EccStep, ecc_module: ECCToolsModule) -> bool:
     """Insert antenna diodes and stubs into the filler step's layout.
 
-    Repair runs after filler insertion and before the design is published, so
-    LVS, DRC and the antenna check all verify the repaired layout. A repair
-    that does not complete is surfaced by the filler checklist and by the
-    antenna check, which still measures what remains: it never stops the flow
-    on its own.
+    Repair runs before filler insertion so iMJ::AntennaRepairer has open row
+    sites for diode placement; filler insertion then fills the remaining sites
+    before the design is published, so LVS, DRC and the antenna check all
+    verify the repaired layout. A repair that does not complete is surfaced by
+    the filler checklist and by the antenna check, which still measures what
+    remains: it never stops the flow on its own.
     """
     data_dir = (step.data.steps or {}).get(StepEnum.FILLER.value)
     if not data_dir:

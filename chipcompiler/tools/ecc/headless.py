@@ -29,6 +29,7 @@ def save_headless(
     graph: dict | None,
     *,
     skip_thumbnail: bool = False,
+    native_clock_tree: bool = False,
 ) -> bool:
     manifest = step.output.geometry_manifest
     if not step.directory or not manifest or not step.output.def_:
@@ -65,7 +66,7 @@ def save_headless(
         write_text_atomic(
             sidecars / "clock_tree_request.json", json.dumps({"stage": stage, "graph": graph})
         )
-    marker = {
+    marker: dict[str, object] = {
         "mode": "headless",
         "schema_version": 2,
         "step": step.name,
@@ -74,6 +75,8 @@ def save_headless(
         "sidecars_dir": sidecars.relative_to(output).as_posix(),
         "ready": True,
     }
+    if native_clock_tree:
+        marker["native_clock_tree"] = True
     manifest.parent.mkdir(exist_ok=True)
     # An earlier eager or materialized attempt must not win display discovery.
     manifest.unlink(missing_ok=True)

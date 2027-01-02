@@ -18,7 +18,13 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from chipcompiler.utility.file import publish_staged_files, read_text_and_mode
+from chipcompiler.utility.file import (
+    default_file_mode,
+    ensure_path_user_rw,
+    ensure_user_rw_mode,
+    publish_staged_files,
+    read_text_and_mode,
+)
 from chipcompiler.utility.filelist import (
     MaterializedFilelist,
     disambiguate_name,
@@ -192,9 +198,11 @@ def prepare_filelist_freeze(
     stats = {"copied": 0, "missing": 0, "incdir_copied": 0, "incdir_skipped": 0}
 
     try:
-        raw_text, filelist_mode = (
-            read_text_and_mode(filelist_str) if rendered_input is None else (rendered_input, 0o644)
-        )
+        if rendered_input is None:
+            raw_text, raw_mode = read_text_and_mode(filelist_str)
+            filelist_mode = ensure_user_rw_mode(raw_mode)
+        else:
+            raw_text, filelist_mode = rendered_input, default_file_mode()
         source_files = parse_filelist_content(raw_text)
         incdir_paths = parse_incdir_content(raw_text)
     except Exception as e:
@@ -474,6 +482,7 @@ def stage_filelist_freeze(
         stage_index += 1
         try:
             shutil.copy2(real_abs, staged)
+            ensure_path_user_rw(staged)
         except OSError as e:
             if logger:
                 logger.error(f"Error copying {src_path}: {e}")
@@ -492,6 +501,7 @@ def stage_filelist_freeze(
         stage_index += 1
         try:
             shutil.copy2(src_real, staged)
+            ensure_path_user_rw(staged)
         except OSError as e:
             if logger:
                 logger.error(f"Error copying {context}: {e}")
@@ -501,7 +511,7 @@ def stage_filelist_freeze(
 
     staged_filelist = stage_root / f"stage_{stage_index}"
     staged_filelist.write_bytes(plan.rendered_filelist.encode("utf-8"))
-    os.chmod(staged_filelist, plan.filelist_mode)
+    os.chmod(staged_filelist, ensure_user_rw_mode(plan.filelist_mode))
     staged_files.append((staged_filelist, plan.new_filelist))
 
     extra_dirs = [plan.origin_dir / rel_dir for rel_dir in plan.planned_dirs]

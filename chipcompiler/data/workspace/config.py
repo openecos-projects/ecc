@@ -532,9 +532,15 @@ def _unlink_best_effort(path: Path) -> None:
 
 def _stage_config_bytes(target: Path, content: bytes) -> Path | None:
     """Write and fsync content at a temp path next to target (not installed)."""
+    from chipcompiler.utility.file import default_file_mode, ensure_user_rw_mode
+
     tmp_path = None
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
+        existing_mode = target.stat().st_mode if target.exists() else None
+        target_mode = (
+            ensure_user_rw_mode(existing_mode) if existing_mode is not None else default_file_mode()
+        )
         with tempfile.NamedTemporaryFile(
             "wb",
             dir=target.parent,
@@ -545,6 +551,7 @@ def _stage_config_bytes(target: Path, content: bytes) -> Path | None:
             tmp_path = Path(f.name)
             f.write(content)
             f.flush()
+            os.fchmod(f.fileno(), target_mode)
             os.fsync(f.fileno())
         return tmp_path
     except OSError:

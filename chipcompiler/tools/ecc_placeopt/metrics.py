@@ -1,16 +1,55 @@
-"""Keep optimization observations separate from route and signoff QoR."""
+"""Keep optimization observations separate from signoff timing while publishing DR routing facts."""
 
 from typing import TYPE_CHECKING
 
+from chipcompiler.analysis.qor.evidence import feature_data
 from chipcompiler.data.step import StepMetrics
+from chipcompiler.data.types import StepEnum
 from chipcompiler.data.workspace.layout import EccStep
 from chipcompiler.data.workspace.models import Workspace
 
 from .config import analysis_path
-from .telemetry import parse_telemetry_file
+from .telemetry import PlaceOptTelemetry, parse_telemetry_file
 
 if TYPE_CHECKING:
     from chipcompiler.tools.ecc.subflow import EccSubFlow
+
+
+def _placeopt_routing_facts(telemetry: PlaceOptTelemetry) -> dict[str, object] | None:
+    has_dr = any(
+        value is not None
+        for value in (
+            telemetry.dr_total_violations,
+            telemetry.dr_patch_count,
+            telemetry.dr_wirelength_um,
+            telemetry.dr_via_count,
+        )
+    )
+    if not has_dr:
+        return None
+    dr_row: dict[str, object] = {"iter": 0}
+    if telemetry.dr_total_violations is not None:
+        dr_row["total_violation_num"] = telemetry.dr_total_violations
+    if telemetry.dr_patch_count is not None:
+        dr_row["total_patch_num"] = telemetry.dr_patch_count
+    if telemetry.dr_wirelength_um is not None:
+        dr_row["total_wire_length"] = telemetry.dr_wirelength_um
+    if telemetry.dr_via_count is not None:
+        dr_row["total_via_num"] = telemetry.dr_via_count
+    if telemetry.dr_within_net_violations is not None:
+        dr_row["within_net_violations"] = telemetry.dr_within_net_violations
+    if telemetry.dr_among_net_violations is not None:
+        dr_row["among_net_violations"] = telemetry.dr_among_net_violations
+    if telemetry.dr_drc_clean is not None:
+        dr_row["drc_clean"] = telemetry.dr_drc_clean
+    # PlaceOpt exposes pre-DR GR overflow via placeopt_gr_overflow rather than iRT LA metrics.
+    return {
+        "source": "placeopt",
+        "stage_measured": {"DR": True, "LA": False},
+        "wirelength_unit": "um",
+        "committed_dr_iter": 0,
+        "DR": [dr_row],
+    }
 
 
 def build_step_metrics(
@@ -18,11 +57,27 @@ def build_step_metrics(
 ) -> StepMetrics | None:
     from chipcompiler.tools.ecc import metrics as ecc_metrics
 
-    metrics = ecc_metrics.build_step_metrics(workspace=workspace, step=step, subflow=subflow)
     path = analysis_path(step, "telemetry.json")
-    if metrics is None or not path.is_file():
+    telemetry = parse_telemetry_file(path) if path.is_file() else None
+    if telemetry is not None and step.name == StepEnum.ROUTING.value and step.feature.step:
+        existing = feature_data(step, step.feature.step)
+        existing_route = (
+            existing.get(StepEnum.ROUTING.value) if isinstance(existing, dict) else None
+        )
+        if existing_route is None or (
+            isinstance(existing_route, dict) and existing_route.get("source") == "placeopt"
+        ):
+            routing_facts = _placeopt_routing_facts(telemetry)
+            if routing_facts is not None:
+                step.feature.step.parent.mkdir(parents=True, exist_ok=True)
+                if not ecc_metrics.save_step_feature_facts(
+                    step, StepEnum.ROUTING.value, routing_facts
+                ):
+                    raise OSError(f"Cannot save PlaceOpt routing facts to {step.feature.step}")
+
+    metrics = ecc_metrics.build_step_metrics(workspace=workspace, step=step, subflow=subflow)
+    if metrics is None or telemetry is None:
         return metrics
-    telemetry = parse_telemetry_file(path)
     extra: dict[str, float] = {}
     if telemetry.gr_overflow is not None:
         extra["placeopt_gr_overflow"] = telemetry.gr_overflow

@@ -23,6 +23,13 @@ class PlaceOptStageTelemetry:
     wall_ms: float | None = None
     executed_gp: bool | None = None
     invoked_icts: bool | None = None
+    dr_drc_clean: bool | None = None
+    dr_within_net_violations: int | None = None
+    dr_among_net_violations: int | None = None
+    dr_total_violations: int | None = None
+    dr_via_count: int | None = None
+    dr_patch_count: int | None = None
+    dr_wirelength_um: float | None = None
 
 
 @dataclass(frozen=True)
@@ -49,6 +56,13 @@ class PlaceOptTelemetry:
     min_corner_active: bool | None = None
     clock_tree_exported: bool | None = None
     clock_tree_out_dir: str = ""
+    dr_drc_clean: bool | None = None
+    dr_within_net_violations: int | None = None
+    dr_among_net_violations: int | None = None
+    dr_total_violations: int | None = None
+    dr_via_count: int | None = None
+    dr_patch_count: int | None = None
+    dr_wirelength_um: float | None = None
 
 
 def _number(value: object) -> float | None:
@@ -57,12 +71,22 @@ def _number(value: object) -> float | None:
     return None
 
 
+def _nonneg_int(value: object) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+
+def _nonneg_number(value: object) -> float | None:
+    number = _number(value)
+    return number if number is not None and number >= 0 else None
+
+
 def _stage(row: dict) -> PlaceOptStageTelemetry:
     def ns(key: str) -> float | None:
         ps = _number(row.get(key + "_ps"))
         return ps * 1e-3 if ps is not None else _number(row.get(key + "_ns"))
 
     violations = row.get("legal_violations")
+    dr_drc_clean = row.get("dr_drc_clean")
     return PlaceOptStageTelemetry(
         stage=row.get("stage", ""),
         metrics_stage=row.get("metrics_stage") or ("pre_dr" if row.get("dr_mode") else ""),
@@ -76,6 +100,13 @@ def _stage(row: dict) -> PlaceOptStageTelemetry:
         wall_ms=_number(row.get("wall_ms")),
         executed_gp=row.get("executed_gp"),
         invoked_icts=row.get("invoked_icts"),
+        dr_drc_clean=dr_drc_clean if isinstance(dr_drc_clean, bool) else None,
+        dr_within_net_violations=_nonneg_int(row.get("dr_within_net_violations")),
+        dr_among_net_violations=_nonneg_int(row.get("dr_among_net_violations")),
+        dr_total_violations=_nonneg_int(row.get("dr_total_violations")),
+        dr_via_count=_nonneg_int(row.get("dr_via_count")),
+        dr_patch_count=_nonneg_int(row.get("dr_patch_count")),
+        dr_wirelength_um=_nonneg_number(row.get("dr_wirelength_um")),
     )
 
 
@@ -128,7 +159,9 @@ def parse_telemetry_file(path: Path) -> PlaceOptTelemetry:
     if not all(isinstance(row, dict) for row in rows):
         raise ValueError("Invalid PlaceOpt telemetry stage")
     stages = tuple(_stage(row) for row in rows)
-    last = _stage((rows[-1] if rows else {}) | data)
+    merged_last = dict(rows[-1]) if rows else {}
+    merged_last.update({k: v for k, v in data.items() if v is not None})
+    last = _stage(merged_last)
     provenance = _parse_rc_provenance(data.get("rc_provenance", {}))
     if data.get("rc_fallback"):
         provenance["fallback"] = True
@@ -174,6 +207,13 @@ def parse_telemetry_file(path: Path) -> PlaceOptTelemetry:
             else None
         ),
         clock_tree_out_dir=str(data.get("clock_tree_out_dir") or ""),
+        dr_drc_clean=last.dr_drc_clean,
+        dr_within_net_violations=last.dr_within_net_violations,
+        dr_among_net_violations=last.dr_among_net_violations,
+        dr_total_violations=last.dr_total_violations,
+        dr_via_count=last.dr_via_count,
+        dr_patch_count=last.dr_patch_count,
+        dr_wirelength_um=last.dr_wirelength_um,
     )
 
 

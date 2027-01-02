@@ -24,6 +24,7 @@ def _save_geometry_snapshot(
     ecc_module: ECCToolsModule,
     *,
     clock_tree_graph: dict | None = None,
+    skip_clock_tree: bool = False,
     clock_tree_stage_for_step,
     deduplicate_step_geometry,
 ) -> bool:
@@ -31,11 +32,16 @@ def _save_geometry_snapshot(
     if step.name not in SNAPSHOT_STEPS or geometry_dir is None:
         return True
 
-    stage = clock_tree_stage_for_step(workspace, step.name)
+    stage = None if skip_clock_tree else clock_tree_stage_for_step(workspace, step.name)
     skip_thumbnail = skip_display_plots_requested(workspace)
     if headless_requested():
         return save_headless(
-            step, ecc_module, stage, clock_tree_graph, skip_thumbnail=skip_thumbnail
+            step,
+            ecc_module,
+            stage,
+            clock_tree_graph,
+            skip_thumbnail=skip_thumbnail,
+            native_clock_tree=skip_clock_tree and step.name == StepEnum.CTS.value,
         )
     (geometry_dir / "headless.json").unlink(missing_ok=True)
     exporter = getattr(getattr(ecc_module, "ecc", None), "export_geometry_drc_display", None)
@@ -71,6 +77,7 @@ def save_data(
     json_read,
     feature_step: bool = True,
     clock_tree_graph: dict | None = None,
+    skip_clock_tree: bool = False,
 ) -> bool:
     """
     module is ecc module from db engine,
@@ -88,7 +95,13 @@ def save_data(
     from chipcompiler.replay.capture import capture_native
 
     capture_native(ecc_module, final=True)
-    if not _save_geometry_snapshot(workspace, step, ecc_module, clock_tree_graph=clock_tree_graph):
+    if not _save_geometry_snapshot(
+        workspace,
+        step,
+        ecc_module,
+        clock_tree_graph=clock_tree_graph,
+        skip_clock_tree=skip_clock_tree,
+    ):
         return False
     # View JSON serialization is intentionally skipped. The GUI reads the
     # geometry snapshot generated above instead.

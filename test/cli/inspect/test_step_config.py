@@ -240,8 +240,27 @@ class TestConfigStepResolved:
                     "routing_ecc.json",
                 ],
             ),
-            ("cts", ["db_ecc.json", "cts_ecc.json", "optimization.json", "sta_ecc.json"]),
-            ("routing", ["db_ecc.json", "routing_ecc.json", "optimization.json", "sta_ecc.json"]),
+            (
+                "cts",
+                [
+                    "db_ecc.json",
+                    "cts_ecc.json",
+                    "optimization.json",
+                    "placement.json",
+                    "routing_ecc.json",
+                    "sta_ecc.json",
+                ],
+            ),
+            (
+                "routing",
+                [
+                    "db_ecc.json",
+                    "routing_ecc.json",
+                    "optimization.json",
+                    "placement.json",
+                    "sta_ecc.json",
+                ],
+            ),
         ],
     )
     def test_config_lists_placeopt_inputs_in_read_order(

@@ -13,7 +13,7 @@ from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
 from chipcompiler.tools.ecc.builder import QOR_METRICS_FILENAME, QOR_SUMMARY_FILENAME
 from chipcompiler.tools.ecc.measurements.expectations import (
     QOR_ANALYSIS_REVISION,
-    QOR_EXPECTED_METRICS_BY_STEP,
+    expected_qor_metrics_for_step,
 )
 from chipcompiler.tools.ecc.measurements.records import build_qor_metrics_payload
 from chipcompiler.tools.ecc.measurements.sources import _metric_feature_source
@@ -111,7 +111,7 @@ def _qor_blocking_issue(record: dict) -> dict | None:
 
 
 def _qor_missing_metrics(step: WorkspaceStep, records: list[dict]) -> list[str]:
-    expected_metrics = QOR_EXPECTED_METRICS_BY_STEP.get(step.name, [])
+    expected_metrics = expected_qor_metrics_for_step(step.name, getattr(step, "tool", None))
     if step.name == StepEnum.ROUTING.value:
         data = feature_data(step, getattr(step.feature, "step", None) or "")
         route = data.get("routing") if isinstance(data, dict) else None

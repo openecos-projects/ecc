@@ -2,10 +2,12 @@
 
 import json
 import math
+import os
 import tempfile
 from pathlib import Path
 
 from chipcompiler.utility.compressed_io import open_text_maybe_gzip
+from chipcompiler.utility.file import default_file_mode
 from chipcompiler.utility.path import resolve_within
 from chipcompiler.utility.workspace_lock import workspace_lock
 
@@ -44,6 +46,8 @@ def atomic_json(path: Path, value: object) -> None:
         ) as stream:
             temporary = Path(stream.name)
             json.dump(value, stream, ensure_ascii=False, allow_nan=False)
+            stream.flush()
+            os.fchmod(stream.fileno(), default_file_mode())
         temporary.replace(path)
     finally:
         if temporary is not None:

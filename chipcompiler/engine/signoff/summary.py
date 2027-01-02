@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 
 from chipcompiler.data.types import StepEnum
+from chipcompiler.engine.signoff.frequency import stage_rejected_corners
 from chipcompiler.engine.signoff.inputs import (
     StepMetricStore,
     _first_str,
@@ -61,7 +62,15 @@ def extract_design_report_data(inputs) -> DesignReportData:
     store = StepMetricStore()
     store.run_id = run_id
     store.timestamp = timestamp
-    for source in ("step_metrics", "step_summaries", "step_hotspots"):
+    raw_sources = inputs.get("step_metric_sources")
+    for stage, payload in (inputs.get("step_metrics") or {}).items():
+        parts = raw_sources.get(stage) if isinstance(raw_sources, dict) else None
+        if isinstance(parts, list) and parts:
+            for part in parts:
+                store.add(stage, part)
+        else:
+            store.add(stage, payload)
+    for source in ("step_summaries", "step_hotspots"):
         for stage, payload in (inputs.get(source) or {}).items():
             store.add(stage, payload)
     if _is_record(inputs.get("sta_timing_issues")):
@@ -69,14 +78,35 @@ def extract_design_report_data(inputs) -> DesignReportData:
     if params:
         store.add(PARAMETERS_STAGE, params)
 
-    def q(category, display_name, stage_priority, aliases, unit=""):
+    def q(
+        category,
+        display_name,
+        stage_priority,
+        aliases,
+        unit="",
+        *,
+        exclude_postsyn: bool = False,
+        corner_keys=("corner",),
+    ):
         return _query(
-            store, params, provenance, category, display_name, stage_priority, aliases, unit
+            store,
+            params,
+            provenance,
+            category,
+            display_name,
+            stage_priority,
+            aliases,
+            unit,
+            exclude_postsyn=exclude_postsyn,
+            corner_keys=corner_keys,
         )
 
     physical = _extract_physical(q, warnings, store=store, provenance=provenance)
-    corners = _extract_corner_records(store, inputs)
-    timing = _extract_timing(q, inputs, corners)
+    sta_rejected = stage_rejected_corners(inputs, store, StepEnum.STA)
+    corners = _extract_corner_records(store, inputs, rejected=sta_rejected)
+    timing = _extract_timing(
+        q, inputs, corners, store=store, provenance=provenance, sta_rejected=sta_rejected
+    )
     clock = _extract_clock(q)
     routing = _extract_routing(q)
     congestion = _extract_congestion(q)

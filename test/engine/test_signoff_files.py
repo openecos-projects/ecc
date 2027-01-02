@@ -208,3 +208,40 @@ def test_package_copies_nonempty_discovered_files_and_skips_empty_debug_files(tm
     assert sizes["final/reports/synthesis/report/synthesis_timing_cells.rpt"] > 0
     assert sizes["debug/routing_ecc/feature/route.json"] > 0
     assert "debug/routing_ecc/feature/empty.rpt" not in sizes
+
+
+def test_debug_collection_includes_placeopt_and_non_ecc_step_artifacts(tmp_path):
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    outside_dir = tmp_path / "outside_dir"
+    outside_dir.mkdir()
+    (outside_dir / "leak.json").write_text("secret", encoding="utf-8")
+
+    files = PackageFiles(ws, tmp_path / "package", materialize=False)
+    expected = (
+        "05_placement_placeopt/feature/placement.step.json",
+        "05_placement_placeopt/subflow.json",
+        "07_routing_placeopt/analysis/telemetry.json",
+        "07_routing_placeopt/analysis/effective-config.json",
+        "07_routing_placeopt/analysis/parameter-consumption.v1.json",
+        "07_routing_placeopt/output/route_db/state.bin",
+        "01_synthesis_yosys/feature/synthesis.stat.json",
+        "12_post_route_lec_kepler_formal/feature/lec.step.json",
+        "09_drc_klayout/feature/drc.step.json",
+    )
+    for rel in expected:
+        _write(ws / rel, "data")
+    _write(ws / "07_routing_placeopt/feature/empty.json", "")
+    (ws / "07_routing_placeopt/feature/symlink_file.json").symlink_to(outside)
+    (ws / "07_routing_placeopt/feature/symlink_dir").symlink_to(outside_dir)
+
+    files.collect_debug_files()
+
+    destinations = {entry["destination"] for entry in files.copied}
+    for rel in expected:
+        assert f"debug/{rel}" in destinations
+    assert "debug/07_routing_placeopt/feature/empty.json" not in destinations
+    assert "debug/07_routing_placeopt/feature/symlink_file.json" not in destinations
+    assert "debug/07_routing_placeopt/feature/symlink_dir/leak.json" not in destinations

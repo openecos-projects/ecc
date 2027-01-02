@@ -32,6 +32,10 @@ from chipcompiler.engine.step.worker.arbitration import (
 )
 from chipcompiler.runtime.protocol.worker import RESULT_SCHEMA_VERSION
 from chipcompiler.storage.artifacts.handshake import load_verified_response, write_response
+from chipcompiler.storage.generation.reflink import (
+    project_generation_to_live,
+    unlink_shared_live_artifacts,
+)
 
 
 class _CheckInputs(Protocol):
@@ -70,7 +74,6 @@ def _write_staged_text_safe(target_path: Path, text: str) -> None:
         target_path.parent,
         (target_path.name,),
         text.encode("utf-8"),
-        mode=0o644,
         error_cls=GenerationCommitError,
     )
 
@@ -161,6 +164,8 @@ def run_step_worker(
     try:
         request = bind_design_inputs(request, pins)
         step = operations.build_step(workspace, request)
+        if step.directory:
+            unlink_shared_live_artifacts(Path(step.directory))
         raw_init_upstream = getattr(step, "upstream_generation_ids", None)
         initial_step_upstream: dict[str, str] = (
             {str(k): str(v) for k, v in raw_init_upstream.items() if k and v}
@@ -541,7 +546,6 @@ def run_step_worker(
                             staging_dir,
                             ("output", *rel.parts),
                             src_file,
-                            mode=0o444,
                             error_cls=GenerationCommitError,
                         )
                 if recorded and log_start is not None and step.log.file is not None:
@@ -598,13 +602,12 @@ def run_step_worker(
                         continue
                     if source.is_file():
                         copy_file_to_staging_nofollow(
-                            staging_dir, parts, source, mode=0o644, error_cls=GenerationCommitError
+                            staging_dir, parts, source, error_cls=GenerationCommitError
                         )
                 write_staged_bytes_nofollow(
                     staging_dir,
                     (RSP_FILE,),
                     serialize_response(pending_response).encode("utf-8"),
-                    mode=0o644,
                     error_cls=GenerationCommitError,
                 )
                 write_staged_bytes_nofollow(
@@ -621,7 +624,6 @@ def run_step_worker(
                         )
                         + "\n"
                     ).encode("utf-8"),
-                    mode=0o644,
                     error_cls=GenerationCommitError,
                 )
                 commit_res = gen_store.commit_generation(
@@ -633,6 +635,10 @@ def run_step_worker(
                 result["manifest_sha256"] = commit_res.head.manifest_sha256
                 result["committed"] = True
                 committed_pending_response = pending_response
+                with suppress(OSError):
+                    project_generation_to_live(
+                        step_dir, commit_res.generation_dir, commit_res.manifest
+                    )
         except Exception as commit_exc:
             ok = False
             outputs_complete = False

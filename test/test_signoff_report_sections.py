@@ -380,3 +380,19 @@ class TestFormatTextReport:
         assert "IO Pins" not in report
         assert "UNRUN" in report
         assert "Die Area" in report  # unconditional rows stay with placeholders
+
+
+def test_verification_reads_antenna_check_step_before_legacy_fallbacks():
+    data = extract_design_report_data(
+        {
+            "step_metrics": {
+                "antenna_check": {
+                    "metrics": [{"id": "antenna_violation_count", "value": 3, "unit": "count"}]
+                },
+                "drc": {"antenna_violations": 99},
+            }
+        }
+    )
+    assert data.verification.antenna_violations == 3.0
+    fallback = extract_design_report_data({"step_metrics": {"drc": {"antenna_violations": 7}}})
+    assert fallback.verification.antenna_violations == 7.0

@@ -284,6 +284,7 @@ def verify_artifact_entry_file(
     *,
     sink: BinaryIO | None = None,
     require_sealed_inode: bool = False,
+    allow_shared_inode: bool = False,
 ) -> Path:
     """Open, ``fstat``, and stream-hash *entry* through ONE ``O_NOFOLLOW`` descriptor.
 
@@ -334,8 +335,7 @@ def verify_artifact_entry_file(
                 category="concurrency",
             )
         if require_sealed_inode and (
-            st.st_nlink != 1
-            or (st.st_mode & 0o222) != 0
+            (not allow_shared_inode and st.st_nlink != 1)
             or (st.st_dev, st.st_ino) != (entry.dev, entry.ino)
         ):
             raise WorkspaceError(
@@ -354,6 +354,20 @@ def verify_artifact_entry_file(
             hasher.update(chunk)
             if sink is not None and sink.write(chunk) != len(chunk):
                 raise OSError("short write while copying artifact")
+        post_st = os.fstat(fd)
+        if (
+            (post_st.st_dev, post_st.st_ino) != (st.st_dev, st.st_ino)
+            or post_st.st_size != st.st_size
+            or post_st.st_ctime_ns != st.st_ctime_ns
+            or post_st.st_mtime_ns != st.st_mtime_ns
+            or (require_sealed_inode and not allow_shared_inode and post_st.st_nlink != 1)
+        ):
+            raise WorkspaceError(
+                "workspace.revision_conflict",
+                f"Artifact '{entry.relative_path}' mutated concurrently during verification "
+                f"in '{generation_id}'.",
+                category="concurrency",
+            )
     except OSError as exc:
         raise WorkspaceError(
             "artifact.corrupt_or_stale",

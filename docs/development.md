@@ -850,7 +850,7 @@ netlist) with the filler gate netlist.
 
 The `antenna_check` step is report-only: it calls iMJ's `init_mj → check_antenna →
 destroy_mj` and does not insert diodes. Antenna repair belongs to the filler
-step, which runs iMJ `repair_antenna` right after filler insertion (sub-flow
+step, which runs iMJ `repair_antenna` right before filler insertion (sub-flow
 stage `repair antenna`, result in `NN_filler_ecc/data/mj/antenna_repairer/`) so
 LVS, DRC and the antenna check all verify the repaired layout. A repair that
 does not complete is a warning checklist item (`quality.antenna.repair`) and

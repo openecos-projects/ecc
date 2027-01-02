@@ -45,6 +45,7 @@ _STA_FEATURE_SELECTORS = {
     "sta_hold_wns": "/summary/hold/wns",
     "sta_hold_tns": "/summary/hold/tns",
     "sta_frequency_mhz": "/summary/setup/frequency_mhz",
+    "sta_reg2reg_frequency_mhz": "/summary/setup/reg2reg_frequency_mhz",
 }
 
 _STA_AGGREGATE_FEATURE_SELECTORS = {

@@ -25,9 +25,11 @@ from chipcompiler.data.types import StateEnum
 from chipcompiler.diagnostics.core.model import WorkspaceError
 from chipcompiler.storage.generation.nfs import GenerationCommitError
 from chipcompiler.storage.generation.paths import (
+    open_dir_nofollow,
     validate_single_component,
     verify_dir_fd_identity,
 )
+from chipcompiler.storage.generation.reflink import PROJECTABLE_DIRS
 from chipcompiler.storage.generation.tree import rmtree_in_dir_fd, snapshot_tree_inodes
 from chipcompiler.storage.generation.verify import (
     HEAD_NAME,
@@ -292,7 +294,9 @@ def _validate_quarantined_candidate(
             )
         if stat.S_ISDIR(est.st_mode):
             continue
-        if not stat.S_ISREG(est.st_mode) or est.st_nlink > 1:
+        if not stat.S_ISREG(est.st_mode) or (
+            est.st_nlink > 1 and (not rel or rel[0] not in PROJECTABLE_DIRS)
+        ):
             raise GenerationCommitError(
                 "workspace.revision_conflict",
                 f"Candidate generation '{gen_id}' contains shared/non-regular file "
@@ -501,6 +505,7 @@ def collect_garbage_locked(
                     expected_subtree_ids=subtree_ids,
                     forbidden_ids=protected_inode_ids,
                     reject_shared_files=True,
+                    shared_allowed_top_dirs=frozenset(PROJECTABLE_DIRS),
                     allow_chmod_readonly=True,
                     error_cls=GenerationCommitError,
                 )
@@ -528,4 +533,63 @@ def collect_garbage_locked(
         store.pin_registry.finalize_deleted(gen_id)
         deleted.append(gen_id)
 
+    _prune_committed_staging_dirs(
+        store,
+        protected_inode_ids=protected_inode_ids,
+        committed_ids=set(candidate_map.keys()) | set(deleted),
+    )
     return deleted, retained
+
+
+def _prune_committed_staging_dirs(
+    store: GenerationStoreProtocol,
+    *,
+    protected_inode_ids: AbstractSet[tuple[int, int]],
+    committed_ids: AbstractSet[str],
+) -> None:
+    """Reclaim orphaned ``.staging/<attempt_id>`` trees for already-committed generations."""
+    staging_root = store.staging_root
+    if not committed_ids or staging_root.is_symlink() or not staging_root.is_dir():
+        return
+    uncertain_dir = store.generations_root / ".uncertain"
+    with suppress(OSError, WorkspaceError):
+        sroot_fd = open_dir_nofollow(
+            staging_root.parent,
+            (staging_root.name,),
+            create=False,
+            error_cls=GenerationCommitError,
+            category="contract",
+        )
+        try:
+            pruned_any = False
+            for entry_name in sorted(os.listdir(sroot_fd)):
+                if entry_name.startswith(".") or entry_name not in committed_ids:
+                    continue
+                if (uncertain_dir / f"{entry_name}.json").exists():
+                    continue
+                try:
+                    st = os.lstat(entry_name, dir_fd=sroot_fd)
+                except OSError:
+                    continue
+                if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+                    continue
+                target_id = (st.st_dev, st.st_ino)
+                if target_id in protected_inode_ids:
+                    continue
+                with suppress(OSError, WorkspaceError):
+                    rmtree_in_dir_fd(
+                        sroot_fd,
+                        entry_name,
+                        expected_parent_path=staging_root,
+                        expected_target_id=target_id,
+                        forbidden_ids=protected_inode_ids,
+                        reject_shared_files=True,
+                        allow_chmod_readonly=True,
+                        missing_ok=True,
+                        error_cls=GenerationCommitError,
+                    )
+                    pruned_any = True
+            if pruned_any:
+                os.fsync(sroot_fd)
+        finally:
+            os.close(sroot_fd)

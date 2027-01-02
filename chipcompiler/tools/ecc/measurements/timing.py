@@ -4,7 +4,11 @@ from operator import itemgetter
 from pathlib import Path
 from typing import Literal
 
-from chipcompiler.analysis.qor.sta import StaQorSummary, sta_violation_coverage
+from chipcompiler.analysis.qor.sta import (
+    StaQorSummary,
+    positive_frequency_mhz,
+    sta_violation_coverage,
+)
 from chipcompiler.data.artifacts.names import STA_QOR_SUMMARY_FILENAME
 from chipcompiler.data.types import StepEnum
 from chipcompiler.data.workspace.models import Workspace, WorkspaceStep
@@ -13,6 +17,22 @@ from chipcompiler.tools.ecc.qor_gates import (
     qor_number as _qor_number,
 )
 from chipcompiler.utility import json_read, json_write
+
+_FREQUENCY_FIELDS = frozenset({"frequency_mhz", "reg2reg_frequency_mhz"})
+_PATH_GROUP_FIELDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("setup", ("wns", "tns", "nvp", "frequency_mhz", "reg2reg_frequency_mhz")),
+    ("hold", ("wns", "tns", "nvp")),
+)
+_AGGREGATE_KEYS = {
+    "frequency_mhz": "minimum_frequency_mhz",
+    "reg2reg_frequency_mhz": "minimum_reg2reg_frequency_mhz",
+}
+
+
+def _path_group_value(field: str, raw: object) -> int | float | None:
+    if field in _FREQUENCY_FIELDS:
+        return positive_frequency_mhz(raw)
+    return _qor_number(raw)
 
 
 def _sta_path_group_metrics(summaries, corner_contexts: dict[str, dict] | None = None) -> dict:
@@ -37,16 +57,13 @@ def _sta_path_group_metrics(summaries, corner_contexts: dict[str, dict] | None =
             context = corner_contexts.get(summary.corner)
             if isinstance(context, dict):
                 record["corner_context"] = context
-            for analysis_type, fields in (
-                ("setup", ("wns", "tns", "nvp", "frequency_mhz")),
-                ("hold", ("wns", "tns", "nvp")),
-            ):
+            for analysis_type, fields in _PATH_GROUP_FIELDS:
                 analysis = path_group.get(analysis_type)
                 analysis = analysis if isinstance(analysis, dict) else {}
                 values = {
                     field: number
                     for field in fields
-                    if (number := _qor_number(analysis.get(field))) is not None
+                    if (number := _path_group_value(field, analysis.get(field))) is not None
                 }
                 if values:
                     record[analysis_type] = values
@@ -60,16 +77,16 @@ def _sta_path_group_metrics(summaries, corner_contexts: dict[str, dict] | None =
             "path_group": name,
             "corner_count": len(group_records),
         }
-        for analysis_type, fields in (
-            ("setup", ("wns", "tns", "frequency_mhz", "nvp")),
-            ("hold", ("wns", "tns", "nvp")),
-        ):
+        for analysis_type, fields in _PATH_GROUP_FIELDS:
             analysis = {}
             for field in fields:
                 values = [
-                    (record, record.get(analysis_type, {}).get(field))
+                    (record, number)
                     for record in group_records
-                    if _qor_number(record.get(analysis_type, {}).get(field)) is not None
+                    if (
+                        number := _path_group_value(field, record.get(analysis_type, {}).get(field))
+                    )
+                    is not None
                 ]
                 if not values:
                     continue
@@ -77,7 +94,7 @@ def _sta_path_group_metrics(summaries, corner_contexts: dict[str, dict] | None =
                     analysis["nvp_total"] = sum(value for _, value in values)
                     continue
                 worst_record, worst_value = min(values, key=lambda item: item[1])
-                key = "minimum_frequency_mhz" if field == "frequency_mhz" else f"worst_{field}"
+                key = _AGGREGATE_KEYS.get(field, f"worst_{field}")
                 analysis[key] = worst_value
                 analysis[f"{key}_corner"] = worst_record["corner"]
             if analysis:

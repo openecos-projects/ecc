@@ -71,6 +71,7 @@ class TimingMetrics:
     cap_violations: float | None = None
     fanout_violations: float | None = None
     critical_path_delay_ns: float | None = None
+    reg2reg_fmax_mhz: float | None = None
 
 
 @dataclasses.dataclass

@@ -35,6 +35,13 @@ def test_a_multi_step_parameter_picks_the_earliest_matching_flow_step() -> None:
     assert workspace_param_step(schema, _workspace("placement", "macro_placement")) == "placement"
 
 
+@pytest.mark.parametrize("param", ["macro.engine", "macro.placements"])
+def test_macro_edits_in_a_partial_flow_start_at_macro_placement(param) -> None:
+    workspace = _workspace("macro_placement", "post_floorplan", "placement")
+
+    assert workspace_param_step(_schema(param), workspace) == "macro_placement"
+
+
 def test_a_flow_wide_parameter_is_settable_without_a_workspace() -> None:
     assert workspace_param_step(_schema("flow.run_analysis")) == "all"
 
@@ -76,6 +83,6 @@ def test_a_workspace_value_invalidates_from_the_first_step_reading_one_of_its_co
         for param in ("route.bottom_layer", "route.top_layer", "cts.max_fanout")
     } == {
         "route.bottom_layer": "pre_floorplan",
-        "route.top_layer": "macro_placement",
+        "route.top_layer": "pre_floorplan",
         "cts.max_fanout": "cts",
     }

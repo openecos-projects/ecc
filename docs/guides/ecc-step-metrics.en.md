@@ -164,7 +164,7 @@ Only legacy reports lacking both `stage_measured` and `committed_dr_iter` may fa
 
 ## 13. `filler` · ECC
 
-Distinguish the last iMJ insertion before antenna repair (`/filler` in the step file) from the DB at step completion.
+Distinguish the last iMJ filler insertion after antenna repair (`/filler` in the step file) from the DB at step completion.
 
 | Metric ID | Interpretation |
 |---|---|

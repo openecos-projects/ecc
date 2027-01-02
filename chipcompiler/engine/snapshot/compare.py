@@ -1,7 +1,11 @@
 """Pure comparison of committed Snapshot facts, not live workspace contents."""
 
-from chipcompiler.analysis.qor.metric_registry import METRIC_REGISTRY
+from collections import defaultdict
+
+from chipcompiler.analysis.qor.metric_registry import METRIC_REGISTRY, placeopt_metric_scope
 from chipcompiler.utility import finite_number
+
+_METRIC_KEYS = ("id", "scope", "corner", "analysis_group")
 
 
 class SnapshotComparisonError(ValueError):
@@ -89,6 +93,73 @@ def _context_reasons(baseline: dict, current: dict) -> list[str]:
     return reasons
 
 
+def _is_legacy_placeopt_record(record: dict) -> bool:
+    metric_id = record.get("id")
+    return (
+        isinstance(metric_id, str)
+        and metric_id.startswith("placeopt_")
+        and record.get("analysis_group") == "placeopt_optimization"
+        and record.get("scope") in ("placeopt_optimization", "placeopt_pre_dr")
+    )
+
+
+def _legacy_placeopt_step(record: dict) -> str | None:
+    source = record.get("source")
+    if not isinstance(source, dict):
+        return None
+    path = source.get("path")
+    if (
+        not isinstance(path, str)
+        or not path.startswith("feature/")
+        or not path.endswith(".step.json")
+    ):
+        return None
+    stem = path[len("feature/") : -len(".step.json")]
+    if (
+        not stem.strip()
+        or stem == "."
+        or ".." in stem
+        or "/" in stem
+        or "\\" in stem
+        or not stem.isprintable()
+    ):
+        return None
+    return stem
+
+
+def _normalize_metric_records(records: object) -> object:
+    """Require every member of a repeated legacy identity to identify its step."""
+    if not isinstance(records, list):
+        return records
+    legacy = defaultdict(list)
+    for index, record in enumerate(records):
+        if isinstance(record, dict) and _is_legacy_placeopt_record(record):
+            legacy[_record_identity(record, _METRIC_KEYS)].append(index)
+
+    normalized = records.copy()
+    for identity, indices in legacy.items():
+        for index in indices:
+            record = records[index]
+            step = _legacy_placeopt_step(record)
+            if step is None:
+                if len(indices) > 1:
+                    raise SnapshotComparisonError(f"duplicate record identity: {identity}")
+                continue
+            scope = placeopt_metric_scope(step, pre_dr=record["scope"] == "placeopt_pre_dr")
+            normalized[index] = {**record, "scope": scope}
+    return normalized
+
+
+def _record_identity(record: dict, keys: tuple[str, ...]) -> tuple:
+    identity = tuple(record.get(key) for key in keys)
+    if any(
+        (not isinstance(value, str) or not value) and not (key == "corner" and value is None)
+        for key, value in zip(keys, identity, strict=True)
+    ):
+        raise SnapshotComparisonError(f"invalid record identity for {keys}")
+    return identity
+
+
 def _index(records: object, keys: tuple[str, ...]) -> dict:
     if not isinstance(records, list):
         raise SnapshotComparisonError(f"expected an array for {keys}")
@@ -96,12 +167,7 @@ def _index(records: object, keys: tuple[str, ...]) -> dict:
     for record in records:
         if not isinstance(record, dict):
             raise SnapshotComparisonError(f"expected an object for {keys}")
-        identity = tuple(record.get(key) for key in keys)
-        if any(
-            (not isinstance(value, str) or not value) and not (key == "corner" and value is None)
-            for key, value in zip(keys, identity, strict=True)
-        ):
-            raise SnapshotComparisonError(f"invalid record identity for {keys}")
+        identity = _record_identity(record, keys)
         if identity in indexed:
             raise SnapshotComparisonError(f"duplicate record identity: {identity}")
         indexed[identity] = record
@@ -180,13 +246,11 @@ def _numeric_pair(baseline: object, current: object, direction: str, reasons: li
 
 
 def _compare_metrics(baseline: dict, current: dict, context_reasons: list[str]) -> list[dict]:
-    keys = ("id", "scope", "corner", "analysis_group")
-    before = _index(
-        baseline.get("metrics", baseline.get("qorAssessment", {}).get("metrics", [])), keys
-    )
-    after = _index(
-        current.get("metrics", current.get("qorAssessment", {}).get("metrics", [])), keys
-    )
+    keys = _METRIC_KEYS
+    baseline_metrics = baseline.get("metrics", baseline.get("qorAssessment", {}).get("metrics", []))
+    current_metrics = current.get("metrics", current.get("qorAssessment", {}).get("metrics", []))
+    before = _index(_normalize_metric_records(baseline_metrics), keys)
+    after = _index(_normalize_metric_records(current_metrics), keys)
     result = []
     for identity in sorted(before.keys() | after.keys(), key=str):
         first = before.get(identity, {})
