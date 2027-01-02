@@ -2,7 +2,6 @@
 
 import json
 import os
-from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -503,24 +502,30 @@ class TestQorDeltaAndCliCompare:
         )
         monkeypatch.setattr("chipcompiler.analysis.qor.write_qor_report", lambda ws, a=None: None)
 
-        rc = cli_main.run(
-            [
-                "report",
-                "qor",
-                "--project",
-                str(project_dir),
-                "--workspace",
-                "default",
-                "--compare",
-                "ws_base",
-                "--json",
-            ]
-        )
-        assert rc == 0
+        args = [
+            "report",
+            "qor",
+            "--project",
+            str(project_dir),
+            "--workspace",
+            "default",
+            "--compare",
+            "ws_base",
+        ]
+        with mock.patch("chipcompiler.analysis.qor.delta.render_qor_delta") as render:
+            assert cli_main.run([*args, "--json"]) == 0
+            render.assert_not_called()
         records = json.loads(capsys.readouterr().out)
         assert records[0]["compare_verdict"] == "improved"
         assert records[0]["delta"]["verdict"] == "improved"
-        written = Path(records[0]["path"]).read_text()
+        assert records[0]["status"] == "ok"
+        assert "path" not in records[0]
+        assert not (curr_dir / "signoff").exists()
+        assert not (curr_dir / "home/qor_report.json").exists()
+
+        text = tmp_path / "comparison.txt"
+        assert cli_main.run([*args, "-o", str(text)]) == 0
+        written = text.read_text()
         assert "QoR DELTA COMPARISON" in written
         assert "TIMING_FAIL -> PASS" in written
         assert "Closure Gap" in written and "Setup -0.200 ns" in written
@@ -529,23 +534,7 @@ class TestQorDeltaAndCliCompare:
         assert "Setup -0.200 ns" in records[0]["baseline_closure_gap"]
         assert "FEASIBILITY STATUS : TIMING_FAIL" in render_qor_analysis(a_base, in_base)
         markdown = tmp_path / "comparison.md"
-        assert (
-            cli_main.run(
-                [
-                    "report",
-                    "qor",
-                    "--project",
-                    str(project_dir),
-                    "--workspace",
-                    "default",
-                    "--compare",
-                    "ws_base",
-                    "-o",
-                    str(markdown),
-                ]
-            )
-            == 0
-        )
+        assert cli_main.run([*args, "-o", str(markdown)]) == 0
         header = markdown.read_text().split("```")[0]
         assert "| Baseline | TIMING_FAIL | Setup -0.200 ns" in header
         assert "| Current | PASS |" in header

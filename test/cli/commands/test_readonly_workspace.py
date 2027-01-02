@@ -140,6 +140,7 @@ class TestWorkspaceViews:
         ["workspace", "list", "--json"],
         ["status", "--json"],
         ["report", "project", "--json"],
+        ["report", "qor", "--json"],
         ["project", "doctor", "--json"],
         ["project", "show", "--plain"],
     ],

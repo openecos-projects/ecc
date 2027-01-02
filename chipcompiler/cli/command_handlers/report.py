@@ -102,14 +102,10 @@ def qor(command_input, ctx: CommandContext) -> CommandResult:
     if failure is not None:
         return failure
 
-    from chipcompiler.analysis.qor.report import build_qor_report, generate_qor_report
+    from chipcompiler.analysis.qor.report import build_qor_report
 
     try:
-        # Build once and render that snapshot: a second traversal could read
-        # a changed workspace, so the record metadata would describe a
-        # different report than the one written.
         report = build_qor_report(workspace)
-        content = generate_qor_report(workspace, report)
     except Exception as exc:
         return CommandResult.err([error_record("report_failed", reason=str(exc))])
 
@@ -128,7 +124,7 @@ def qor(command_input, ctx: CommandContext) -> CommandResult:
                 ]
             )
         try:
-            from chipcompiler.analysis.qor.delta import compare_qor_analyses, render_qor_delta
+            from chipcompiler.analysis.qor.delta import compare_qor_analyses
             from chipcompiler.analysis.qor.loader import load_workspace_qor_inputs
 
             baseline_ws = _load_compare_workspace(baseline_dir)
@@ -146,7 +142,6 @@ def qor(command_input, ctx: CommandContext) -> CommandResult:
                 current_inputs=cur_inputs,
                 baseline_inputs=base_inputs,
             )
-            content = content + "\n\n" + render_qor_delta(delta_obj)
         except Exception as exc:
             return CommandResult.err(
                 [
@@ -157,13 +152,6 @@ def qor(command_input, ctx: CommandContext) -> CommandResult:
                     )
                 ]
             )
-
-    if command_input.output_path and str(command_input.output_path).lower().endswith(
-        (".md", ".markdown")
-    ):
-        from chipcompiler.analysis.qor.renderer import render_markdown
-
-        content = render_markdown(report, content, delta_obj)
 
     extra = {
         "design": report.design,
@@ -195,6 +183,25 @@ def qor(command_input, ctx: CommandContext) -> CommandResult:
         extra["qor"] = to_dict()
         if delta_obj is not None:
             extra["delta"] = delta_obj.to_dict()
+        if command_input.output_path is None:
+            return CommandResult.ok([{"report": "qor", "status": "ok", **extra}])
+
+    from chipcompiler.analysis.qor.report import generate_qor_report
+
+    try:
+        content = generate_qor_report(workspace, report)
+        if delta_obj is not None:
+            from chipcompiler.analysis.qor.delta import render_qor_delta
+
+            content += "\n\n" + render_qor_delta(delta_obj)
+        if command_input.output_path and str(command_input.output_path).lower().endswith(
+            (".md", ".markdown")
+        ):
+            from chipcompiler.analysis.qor.renderer import render_markdown
+
+            content = render_markdown(report, content, delta_obj)
+    except Exception as exc:
+        return CommandResult.err([error_record("report_failed", reason=str(exc))])
 
     result = _write_report(
         "qor",

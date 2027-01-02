@@ -15,7 +15,12 @@ from chipcompiler.data.config_params.floorplan import (
 from chipcompiler.data.parameter import get_design_parameters
 from chipcompiler.data.parameter_schema import build_config_overrides, resolve_parameters
 from chipcompiler.data.pdk import PDK, get_pdk
-from chipcompiler.data.workspace import _load_default_floorplan_config, refresh_workspace_config
+from chipcompiler.data.workspace import (
+    _load_default_floorplan_config,
+    load_workspace,
+    refresh_workspace_config,
+)
+from chipcompiler.data.workspace.config_manifest import derived_config_manifest_path
 from chipcompiler.data.workspace.floorplan_pdn import refresh_pdn_defaults
 from chipcompiler.data.workspace.tool_configs import tool_config
 from chipcompiler.params import (
@@ -201,10 +206,8 @@ def test_ics55_v2_adaptive_bondpad_and_ring_margin_while_reversible(floorplan, p
     assert floorplan["die_builder"]["margin"] == _margin_dict([140, 140])
 
 
-@pytest.mark.parametrize("reset_mode", [False, True])
-def test_workspace_unset_mode_params_restores_active_mode_defaults(
-    tmp_path, minimal_ics55_pdk_factory, reset_mode
-):
+@pytest.fixture
+def workspace(tmp_path, minimal_ics55_pdk_factory):
     rtl = tmp_path / "gcd.v"
     rtl.write_text("module gcd(input clk, output y); assign y = clk; endmodule\n")
     workspace = create_workspace(
@@ -216,7 +219,67 @@ def test_workspace_unset_mode_params_restores_active_mode_defaults(
         pdk_root=str(minimal_ics55_pdk_factory(tmp_path / "pdk")),
     )
     assert workspace is not None
+    return workspace
 
+
+@pytest.mark.parametrize("dirty_floorplan", [False, True])
+def test_unset_legacy_custom_stripe_restores_default_on_first_refresh(workspace, dirty_floorplan):
+    schema = lookup_schema("floorplan.pdn_generator.stripe")
+    assert schema is not None
+    default = pdn_defaults(workspace.pdk, "auto")["stripe"]
+    custom = deepcopy(default)
+    custom[0]["pitch_micron"] = 20
+    update_workspace_param_value(workspace, schema, custom)
+    assert save_parameter(workspace.parameters)
+    refresh_workspace_config(workspace)
+    assert workspace_param_value(workspace, schema) == custom
+
+    manifest = derived_config_manifest_path(workspace.directory)
+    manifest.write_text(json.dumps({"files": json_read(manifest)["files"]}))
+    if dirty_floorplan:
+        fp_path = workspace.config["floorplan"]
+        fp_data = json_read(fp_path)
+        fp_data["macro_placer"]["file_path"] = str(workspace.config["macro_location"])
+        fp_path.write_text(json.dumps(fp_data))
+    reloaded = load_workspace(workspace.directory)
+    assert reloaded is not None
+    assert unset_workspace_param(reloaded, schema) == (default, "pre_floorplan")
+    assert save_parameter(reloaded.parameters)
+    refresh_workspace_config(reloaded)
+    assert workspace_param_value(reloaded, schema) == default
+    assert "hand_edited_pdn_mesh" not in json_read(manifest)
+
+
+def test_hand_edited_mesh_survives_refresh_and_reload_until_explicitly_owned(workspace):
+    path = workspace.config["floorplan"]
+    config = json_read(path)
+    config["pdn_generator"]["stripe"][0]["pitch_micron"] = 20
+    config["pdn_generator"]["connect_layers"].pop()
+    path.write_text(json.dumps(config))
+    manifest = derived_config_manifest_path(workspace.directory)
+    for _ in range(2):
+        refresh_workspace_config(workspace)
+        workspace = load_workspace(workspace.directory)
+        assert workspace is not None
+        assert json_read(path)["pdn_generator"] == config["pdn_generator"]
+        assert set(json_read(manifest)["hand_edited_pdn_mesh"]) == {"stripe", "connect_layers"}
+
+    schema = lookup_schema("floorplan.pdn_generator.stripe")
+    assert schema is not None
+    update_workspace_param_value(workspace, schema, [])
+    assert save_parameter(workspace.parameters)
+    refresh_workspace_config(workspace)
+    assert json_read(manifest)["hand_edited_pdn_mesh"] == ["connect_layers"]
+    default = pdn_defaults(workspace.pdk, "auto")["stripe"]
+    assert unset_workspace_param(workspace, schema) == (default, "pre_floorplan")
+    assert save_parameter(workspace.parameters)
+    refresh_workspace_config(workspace)
+    config["pdn_generator"]["stripe"] = default
+    assert json_read(path)["pdn_generator"] == config["pdn_generator"]
+
+
+@pytest.mark.parametrize("reset_mode", [False, True])
+def test_workspace_unset_mode_params_restores_active_mode_defaults(workspace, reset_mode):
     mode_schema = lookup_schema("floorplan.io_placer.mode")
     connect_schema = lookup_schema("floorplan.pdn_generator.io_core_connect")
     margin_schema = lookup_schema("floorplan.core_margin")

@@ -83,6 +83,11 @@ class Workspace:
         default_factory=dict, init=False, repr=False, compare=False
     )
 
+    # Mesh resets select the final IO mode's defaults, not a fixed value at unset time.
+    _pending_pdn_resets: set[str] = field(
+        default_factory=set, init=False, repr=False, compare=False
+    )
+
     # Transient observer installed while a step runs; not part of the
     # persisted workspace document.
     _runtime_publication_degraded: bool = field(default=False, repr=False, compare=False)

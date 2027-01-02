@@ -155,6 +155,7 @@ def _refresh_floorplan_config(workspace: Workspace, step: WorkspaceStep | None =
         workspace.pdk,
         config_dir=Path(config_path).parent,
         workspace_dir=Path(workspace.directory) if workspace.directory else None,
+        reset_pdn_keys=workspace._pending_pdn_resets,
     )
     json_write(config_path, floorplan)
 
@@ -295,6 +296,7 @@ def refresh_workspace_config(workspace: Workspace) -> None:
     sync_bondpad_libraries(workspace, write_sdc=True)
     record_derived_config(workspace)
     workspace.pending_config_resets.clear()
+    workspace._pending_pdn_resets.clear()
 
 
 def update_step_config(workspace: Workspace, step: WorkspaceStep) -> None:

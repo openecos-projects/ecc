@@ -85,7 +85,9 @@ def snapshot_cmd(
     _finish("snapshot", command_input, snapshot_handlers.snapshot)
 
 
-@report_app.command("qor", help="Write a QoR report and optionally compare a baseline workspace")
+@report_app.command(
+    "qor", help="Write a QoR report or inspect it read-only with --json (unless -o is given)"
+)
 def qor_cmd(
     *,
     output_path: OutputPathOption = None,
@@ -108,7 +110,13 @@ def qor_cmd(
         output_path=output_path,
         compare=compare,
     )
-    _finish("qor", command_input, report_handlers.qor)
+    execute_command(
+        "report",
+        command_input,
+        report_handlers.qor,
+        render_key="report:qor",
+        read_only=bool(json_output and output_path is None),
+    )
 
 
 @report_app.command("checklist", help="Show the signoff checklist status report")

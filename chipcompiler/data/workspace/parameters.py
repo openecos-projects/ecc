@@ -204,6 +204,17 @@ def set_workspace_param(
     return baseline, workspace_param_step(schema, workspace, _scope(schema, step))
 
 
+_PDN_MESH_PARAMS = ("floorplan.pdn_generator.stripe", "floorplan.pdn_generator.connect_layers")
+
+
+def takes_pdn_mesh_ownership(workspace, schema: ParamSchema) -> bool:
+    """The first assignment replaces automatic or hand-edited mesh settings."""
+    if schema.param not in _PDN_MESH_PARAMS:
+        return False
+    path = (CONFIG_OVERRIDES_KEY, "floorplan", "pdn_generator", schema.name)
+    return _nested_value(workspace.parameters.data, path) is _MISSING
+
+
 def update_workspace_param_value(
     workspace, schema, value: object, *, step: str | None = None
 ) -> object:
@@ -217,10 +228,13 @@ def update_workspace_param_value(
     records = _override_records(workspace.parameters.data)
     record = _find_record(records, schema.param, scope)
     if record is None:
-        record = {
-            "key": schema.param,
-            "baseline": deepcopy(workspace_param_value(workspace, schema, step=scope)),
-        }
+        # A superseded hand edit is not an override to resurrect on unset.
+        baseline = (
+            workspace_param_default(workspace, schema)
+            if takes_pdn_mesh_ownership(workspace, schema)
+            else workspace_param_value(workspace, schema, step=scope)
+        )
+        record = {"key": schema.param, "baseline": deepcopy(baseline)}
         if scope is not None:
             record["step"] = scope
             # Unset removes the step value again unless the step already had one.
@@ -287,6 +301,8 @@ def unset_workspace_param(
     elif mode_reset or (scope is None and schema.has_direct_target and inherited):
         if mode_reset:
             restored = workspace_param_default(workspace, schema)
+            if schema.param in _PDN_MESH_PARAMS:
+                workspace._pending_pdn_resets.add(schema.name)
         else:
             workspace.pending_config_resets[schema.param] = restored
         if schema.param == "floorplan.core_margin":

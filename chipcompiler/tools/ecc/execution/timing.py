@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 
+from chipcompiler.data.artifacts.names import STA_QOR_SUMMARY_FILENAME
 from chipcompiler.data.types import StateEnum
 from chipcompiler.data.workspace.layout import EccStep
 from chipcompiler.data.workspace.models import Workspace
@@ -16,6 +17,7 @@ from chipcompiler.tools.ecc.sta_artifacts import (
 from chipcompiler.tools.ecc.subflow import EccSubFlowEnum
 
 from . import parallel
+from .frequency import normalize_sta_qor_summary, resolve_corner_clock_periods
 from .operations import StepOperations
 
 
@@ -50,8 +52,19 @@ def run_prepared_sta(
         for job in serial_corners(jobs, lambda: check_cancelled(workspace)):
             parallel.run_timing_corner(ecc_module, job)
 
+    # Both runners have published every corner. Normalize before saving facts or metrics.
     scenarios: dict[str, str] = {}
     for job in jobs:
+        summary = job.feature_dir / STA_QOR_SUMMARY_FILENAME
+        if summary.is_file():
+            periods = resolve_corner_clock_periods(
+                workspace,
+                job.sdc_path,
+                job.corner_name,
+                has_io_cells=job.has_io_cells,
+                liberty_files=job.liberty_key,
+            )
+            normalize_sta_qor_summary(summary, job.corner, periods)
         try:
             scenarios[job.corner] = job.sdc_path.relative_to(workspace.directory).as_posix()
         except ValueError:

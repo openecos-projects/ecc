@@ -25,6 +25,7 @@ from chipcompiler.utility.compressed_io import move_file_atomic
 from chipcompiler.utility.path import path_text
 
 from .operations import StepOperations
+from .pdn import prepare_post_floorplan_mesh
 
 
 def apply_macro_placer_runtime_fields(
@@ -288,13 +289,18 @@ def run_post_floorplan(
         floorplan["macro_placer"]["file_path"] = os.fspath(
             workspace.config.get("macro_location", "")
         )
+        use_mesh_copy = prepare_post_floorplan_mesh(workspace, step, floorplan)
         post_floorplan_config = floorplan_config
-        if use_ifp_protection:
+        if use_ifp_protection or use_mesh_copy:
             floorplan_path = Path(floorplan_config)
             post_floorplan_config = os.fspath(
                 floorplan_path.with_stem(f"{floorplan_path.stem}_post")
             )
-        json_write(post_floorplan_config, floorplan)
+        if not json_write(post_floorplan_config, floorplan):
+            workspace.logger.error(
+                "Failed to write post-floorplan config: %s", post_floorplan_config
+            )
+            return False
 
         from chipcompiler.replay.capture import anchor_native_capture
 
