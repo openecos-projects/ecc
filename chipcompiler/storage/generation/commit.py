@@ -139,23 +139,15 @@ def verify_published_generation_tree(
         )
     for item in final_manifest.files:
         try:
-            if inode_mode == "prior_generation":
-                verify_artifact_entry_file(
-                    target_dir,
-                    attempt_id,
-                    item,
-                    inode_mode="prior_generation",
-                )
-            else:
-                verify_artifact_entry_file(
-                    target_dir,
-                    attempt_id,
-                    item,
-                    inode_mode=inode_mode,
-                    allow_shared_inode=(
-                        allow_shared_payload and is_hardlink_projectable_relpath(item.relative_path)
-                    ),
-                )
+            verify_artifact_entry_file(
+                target_dir,
+                attempt_id,
+                item,
+                inode_mode=inode_mode,
+                allow_shared_inode=(
+                    allow_shared_payload and is_hardlink_projectable_relpath(item.relative_path)
+                ),
+            )
         except WorkspaceError as exc:
             raise GenerationCommitError(
                 "workspace.revision_conflict",
